@@ -128,25 +128,10 @@ ApplicationWindow {
     Rectangle {
         anchors.fill: parent
         color: theme.surface
-        border.width: 1
-        border.color: theme.borderStrong
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 1
         spacing: 0
-
-        // Signature 2px gradient strip
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 2
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: theme.accent }
-                GradientStop { position: 0.55; color: theme.accentSecondary }
-                GradientStop { position: 1.0; color: theme.accent }
-            }
-        }
 
         // Compact draggable header (no system titlebar)
         Item {

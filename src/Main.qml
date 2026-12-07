@@ -153,18 +153,6 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // Signature 2px gradient strip (Migaki style)
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 2
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: theme.accent }
-                    GradientStop { position: 0.55; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: theme.accent }
-                }
-            }
-
             // Header bar
             Rectangle {
                 Layout.fillWidth: true
