@@ -79,6 +79,7 @@ Item {
     }
 
     TapHandler {
+        gesturePolicy: TapHandler.ReleaseWithinBounds
         enabled: control.enabled
         onTapped: {
             control.checked = !control.checked

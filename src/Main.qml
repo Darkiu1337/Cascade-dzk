@@ -625,6 +625,14 @@ ApplicationWindow {
             border.color: theme.borderStrong
             z: 60
 
+            // Swallow clicks so they never reach widgets underneath the drawer
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+                hoverEnabled: true
+                onWheel: function(wheel) { wheel.accepted = true }
+            }
+
             DetailPane {
                 anchors.fill: parent
                 onCloseRequested: backend.selectDownload("")

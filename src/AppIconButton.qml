@@ -54,6 +54,7 @@ Item {
     }
 
     TapHandler {
+        gesturePolicy: TapHandler.ReleaseWithinBounds
         id: tap
         enabled: control.enabled
         onTapped: control.clicked()
