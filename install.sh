@@ -93,4 +93,7 @@ Cascade is installed.
 
   If the browser was open while installing, restart it once so it picks up
   the native host manifest. Settings -> Browser -> Repair rewrites it.
+
+  A background instance (started by the browser) stays windowless and uses
+  about 50 MB; the window is built only when you open it.
 EOF

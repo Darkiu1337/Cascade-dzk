@@ -1616,8 +1616,8 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
             downloadId = addDownload(payload);
         } else {
             m_pendingDownload = payload;
-            emit downloadRequested(payload);
             emit showRequested();
+            emit downloadRequested(payload);
         }
         answer.insert(QStringLiteral("accepted"), true);
         if (!downloadId.isEmpty())
@@ -1630,8 +1630,8 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         m_lastHello = QDateTime::currentMSecsSinceEpoch();
         emit browserChanged();
         const QVariantMap payload = message.toVariantMap();
-        emit batchRequested(payload);
         emit showRequested();
+        emit batchRequested(payload);
         answer.insert(QStringLiteral("accepted"), true);
         answer.insert(QStringLiteral("count"), message.value(QStringLiteral("items")).toArray().size());
         reply(answer);
@@ -1645,8 +1645,8 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         if (!payload.value(QStringLiteral("formatId")).toString().isEmpty()) {
             addVideoDownload(payload);
         } else {
-            emit videoRequested(payload);
             emit showRequested();
+            emit videoRequested(payload);
         }
         answer.insert(QStringLiteral("accepted"), true);
         reply(answer);

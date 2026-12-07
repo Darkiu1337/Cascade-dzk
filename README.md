@@ -25,8 +25,8 @@ No web view. No accounts. No telemetry. No AI. One small process, one window.
   `file{a-f}.zip` patterns.
 - **Site grabber**: walk a page to a chosen depth, filter by extension, pick
   what to download.
-- **Clipboard watch**, categories, queues, a global speed limit, and a live
-  inspector with per-connection file map and speed graph.
+- **Clipboard watch**, categories, queues, a global speed limit, a download
+  time window, and a live inspector with per-connection file map and speed graph.
 - **Follows Omarchy**: the whole palette, light and dark, window rounding,
   language and right-to-left layout are read live from the desktop.
 

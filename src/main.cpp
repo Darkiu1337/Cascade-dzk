@@ -11,6 +11,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <memory>
+
 #include "backend.h"
 #include "theme.h"
 #include "translator.h"
@@ -26,8 +28,6 @@ int main(int argc, char *argv[]) {
     const bool version = arguments.contains(QStringLiteral("--version")) || arguments.contains(QStringLiteral("-v"));
     const bool help = arguments.contains(QStringLiteral("--help")) || arguments.contains(QStringLiteral("-h"));
 
-    // QGuiApplication aborts without a display, before it has seen a single
-    // argument; a version or help question needs no window.
     if (version || help)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
@@ -53,7 +53,6 @@ int main(int argc, char *argv[]) {
 
     app.setDesktopFileName("cascade");
     app.setWindowIcon(QIcon::fromTheme("cascade", QIcon(":/cascade.svg")));
-
     QQuickStyle::setStyle("Material");
 
     // A running copy takes over; hand it the message rather than starting a
@@ -75,35 +74,51 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend;
 
-    QQmlApplicationEngine engine;
-    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
-    engine.rootContext()->setContextProperty("translator", &translator);
-    engine.rootContext()->setContextProperty("theme", &theme);
-    engine.rootContext()->setContextProperty("backend", &backend);
-    engine.rootContext()->setContextProperty("startHidden", background);
-    engine.load(QUrl("qrc:/Main.qml"));
-    if (engine.rootObjects().isEmpty())
-        return 1;
+    // The window and its QML engine are built only when someone needs to see
+    // them. A background instance that only serves the browser stays at the
+    // cost of the manager and its network thread, not a renderer.
+    std::unique_ptr<QQmlApplicationEngine> engine;
+    QQuickWindow *window = nullptr;
+    const auto loadWindow = [&]() -> QQuickWindow * {
+        if (engine)
+            return window;
+        engine = std::make_unique<QQmlApplicationEngine>();
+        QObject::connect(&translator, &Translator::changed, engine.get(), &QQmlEngine::retranslate);
+        engine->rootContext()->setContextProperty("translator", &translator);
+        engine->rootContext()->setContextProperty("theme", &theme);
+        engine->rootContext()->setContextProperty("backend", &backend);
+        engine->rootContext()->setContextProperty("startHidden", background);
+        engine->load(QUrl("qrc:/Main.qml"));
+        if (!engine->rootObjects().isEmpty())
+            window = qobject_cast<QQuickWindow *>(engine->rootObjects().constFirst());
+        return window;
+    };
 
-    if (QQuickWindow *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-        QObject::connect(&backend, &Backend::showRequested, window, [window] {
-            window->show();
-            window->raise();
-            window->requestActivate();
-        });
-    }
+    QObject::connect(&backend, &Backend::showRequested, &app, [&] {
+        if (QQuickWindow *view = loadWindow()) {
+            view->show();
+            view->raise();
+            view->requestActivate();
+        }
+    });
+
+    if (!background && !loadWindow())
+        return 1;
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
+        if (!loadWindow())
+            return 1;
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
-        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-            window && size.size() == 2)
+        if (window && size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(900 + i * 350, &app, [&engine, key = QKeySequence(keys[i])] {
-                for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
+                if (!engine || engine->rootObjects().isEmpty())
+                    return;
+                for (QObject *shortcut : engine->rootObjects().constFirst()->findChildren<QObject *>()) {
                     if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
                         && shortcut->property("enabled").toBool()
                         && QKeySequence(shortcut->property("sequence").toString()) == key) {
@@ -117,11 +132,12 @@ int main(int argc, char *argv[]) {
                               ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS")
                               : 1600;
         QTimer::singleShot(900 + keys.size() * 350 + delay, &app, [&engine, shot] {
-            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-                window->grabWindow().save(shot);
-                // The window asks before it quits while downloads run; a
-                // screenshot run has no user to answer that.
-                window->setProperty("quitConfirmed", true);
+            if (engine && !engine->rootObjects().isEmpty()) {
+                if (auto *view = qobject_cast<QQuickWindow *>(engine->rootObjects().constFirst())) {
+                    view->grabWindow().save(shot);
+                    // A screenshot run has no user to answer the quit prompt.
+                    view->setProperty("quitConfirmed", true);
+                }
             }
             QCoreApplication::quit();
         });
