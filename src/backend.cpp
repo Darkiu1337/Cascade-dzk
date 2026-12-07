@@ -1418,6 +1418,14 @@ bool Backend::isVideoSiteUrl(const QString &url) const {
     const QString host = parsed.host().toLower();
     if (host.isEmpty())
         return false;
+    // Direct images and X/Twitter photo links should never be routed to yt-dlp.
+    const QString path = parsed.path().toLower();
+    static const QRegularExpression directImage(QStringLiteral("\\.(jpe?g|png|webp|gif|bmp|svg|avif)$"));
+    if (directImage.match(path).hasMatch())
+        return false;
+    int photoIndex = 0;
+    if (LinkResolver::extractTwitterStatus(url, nullptr, nullptr, &photoIndex) && photoIndex > 0)
+        return false;
     const QVariantList sites = captureSettings().value(QStringLiteral("videoSites")).toList();
     for (const QVariant &v : sites) {
         const QString site = v.toString().trimmed().toLower();
@@ -1655,6 +1663,11 @@ void Backend::startRecord(Record &record) {
                 return;
             }
             rec->finalUrl = res.directUrl;
+            if (!res.fileName.isEmpty() && QFileInfo(rec->fileName).suffix().isEmpty()) {
+                rec->fileName = res.fileName;
+                rec->category = categoryFor(rec->fileName, {});
+                emitRow(id, {FileNameRole, CategoryRole});
+            }
             saveRecord(*rec, false);
             DownloadSpec spec = specFor(*rec);
             spec.url = res.directUrl;
@@ -2431,8 +2444,8 @@ void Backend::startGrab(const QString &url, int depth, const QString &extensions
     if (m_resolver)
         m_resolver->cancel();
 
-    // Known file-host folder / package URLs use their structured APIs directly.
-    if (m_resolver && LinkResolver::isSupportedFolderUrl(url)) {
+    // Known file-host folder / package URLs (and X/Twitter media posts) use their structured APIs directly.
+    if (m_resolver && (LinkResolver::isSupportedFolderUrl(url) || LinkResolver::extractTwitterStatus(url))) {
         m_grabActive = true;
         emit grabbingChanged();
         m_resolver->resolveFolder(url);

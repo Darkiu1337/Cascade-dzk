@@ -671,7 +671,10 @@ ApplicationWindow {
         onOpenGrabberRequested: function(url) { grabberDialog.openUrl(url) }
     }
     BatchDialog { id: batchDialog }
-    VideoDialog { id: videoDialog }
+    VideoDialog {
+        id: videoDialog
+        onOpenGrabberRequested: function(url) { grabberDialog.openUrl(url) }
+    }
     GrabberDialog { id: grabberDialog }
     SettingsDialog { id: settingsDialog }
     HelpDialog {

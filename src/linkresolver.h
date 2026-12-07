@@ -49,7 +49,11 @@ public:
     // Pure parsers exposed for deterministic unit tests.
     static QString extractMediaFireFolderKey(const QString &url);
     static QString extractMediaFireFileKey(const QString &url);
+    static bool extractTwitterStatus(const QString &url, QString *user = nullptr,
+                                     QString *statusId = nullptr, int *photoIndex = nullptr);
     static ResolveResult parseMediaFireFilePage(const QByteArray &html, int httpCode, bool cfMitigated);
+    static QList<FileEntry> parseFxTwitterJson(const QJsonObject &root, const QString &user,
+                                               const QString &statusId, QString *packageName = nullptr);
     static QList<FileEntry> parseMediaFireFilesJson(const QJsonObject &root, const QString &subFolder,
                                                     bool *hasMore = nullptr);
     static QList<QPair<QString, QString>> parseMediaFireFoldersJson(const QJsonObject &root,
@@ -92,6 +96,7 @@ private:
     void startGitHubReleases(const QString &url);
     void startArchiveOrg(const QString &identifier);
     void startHuggingFace(const QString &url);
+    void startTwitterStatus(const QString &user, const QString &statusId);
     void finishSuccess();
     void failWith(const QString &message);
     QNetworkRequest makeRequest(const QUrl &url, const QString &cookies = {}, const QString &referer = {}) const;

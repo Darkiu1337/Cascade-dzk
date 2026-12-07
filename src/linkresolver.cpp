@@ -81,12 +81,37 @@ QString LinkResolver::extractMediaFireFileKey(const QString &url) {
     return {};
 }
 
+bool LinkResolver::extractTwitterStatus(const QString &url, QString *user, QString *statusId, int *photoIndex) {
+    const QUrl parsed(url.trimmed());
+    if (!parsed.isValid() || (parsed.scheme() != QStringLiteral("http") && parsed.scheme() != QStringLiteral("https")))
+        return false;
+    const QString host = parsed.host().toLower();
+    const bool isX = host == QStringLiteral("x.com") || host.endsWith(QStringLiteral(".x.com"))
+                     || host == QStringLiteral("twitter.com") || host.endsWith(QStringLiteral(".twitter.com"));
+    if (!isX)
+        return false;
+    static const QRegularExpression re(QStringLiteral("^/([^/]+)/status/(\\d+)(?:/photo/(\\d+))?(?:/|$)"));
+    const auto m = re.match(parsed.path());
+    if (!m.hasMatch())
+        return false;
+    if (user)
+        *user = m.captured(1);
+    if (statusId)
+        *statusId = m.captured(2);
+    if (photoIndex)
+        *photoIndex = m.captured(3).isEmpty() ? 0 : m.captured(3).toInt();
+    return true;
+}
+
 bool LinkResolver::isSupportedFolderUrl(const QString &url) {
     return !providerName(url).isEmpty();
 }
 
 bool LinkResolver::isResolvableFileUrl(const QString &url) {
     if (!extractMediaFireFileKey(url).isEmpty())
+        return true;
+    int photoIndex = 0;
+    if (extractTwitterStatus(url, nullptr, nullptr, &photoIndex) && photoIndex > 0)
         return true;
     const QUrl parsed(url.trimmed());
     const QString host = parsed.host().toLower();
@@ -106,6 +131,9 @@ QString LinkResolver::providerName(const QString &url) {
 
     if (!extractMediaFireFolderKey(url).isEmpty())
         return QStringLiteral("MediaFire");
+    int photoIndex = 0;
+    if (extractTwitterStatus(url, nullptr, nullptr, &photoIndex) && photoIndex > 0)
+        return QStringLiteral("X / Twitter");
     if ((host == QStringLiteral("pixeldrain.com") || host.endsWith(QStringLiteral(".pixeldrain.com")))
         && (path.startsWith(QStringLiteral("/l/")) || path.startsWith(QStringLiteral("/u/")))) {
         return QStringLiteral("Pixeldrain");
@@ -180,6 +208,48 @@ LinkResolver::ResolveResult LinkResolver::parseMediaFireFilePage(const QByteArra
                     ? tr("MediaFire refused the request (HTTP %1).").arg(httpCode)
                     : tr("Could not find the direct download link on MediaFire.");
     return res;
+}
+
+QList<LinkResolver::FileEntry> LinkResolver::parseFxTwitterJson(const QJsonObject &root, const QString &user,
+                                                                const QString &statusId, QString *packageName) {
+    QList<FileEntry> out;
+    const QJsonObject tweet = root.value(QStringLiteral("tweet")).toObject();
+    const QString author = tweet.value(QStringLiteral("author")).toObject()
+                               .value(QStringLiteral("screen_name")).toString();
+    const QString handle = !author.isEmpty() ? author : user;
+    if (packageName)
+        *packageName = cleanPathPart(QStringLiteral("%1_%2").arg(handle, statusId));
+
+    const QJsonObject media = tweet.value(QStringLiteral("media")).toObject();
+    QJsonArray items = media.value(QStringLiteral("all")).toArray();
+    if (items.isEmpty()) {
+        for (const QJsonValue &v : media.value(QStringLiteral("photos")).toArray())
+            items.append(v);
+        for (const QJsonValue &v : media.value(QStringLiteral("videos")).toArray())
+            items.append(v);
+    }
+
+    int idx = 0;
+    for (const QJsonValue &val : items) {
+        const QJsonObject obj = val.toObject();
+        const QString url = obj.value(QStringLiteral("url")).toString();
+        if (url.isEmpty())
+            continue;
+        ++idx;
+        const QString type = obj.value(QStringLiteral("type")).toString();
+        QString ext = QFileInfo(QUrl(url).path()).suffix().toLower();
+        if (ext.isEmpty())
+            ext = (type == QStringLiteral("video") || type == QStringLiteral("gif"))
+                      ? QStringLiteral("mp4")
+                      : QStringLiteral("jpg");
+        FileEntry entry;
+        entry.url = url;
+        entry.fileName = cleanPathPart(QStringLiteral("%1_%2_%3.%4").arg(handle, statusId).arg(idx).arg(ext));
+        entry.size = static_cast<qint64>(obj.value(QStringLiteral("size")).toDouble(-1));
+        entry.referrer = QStringLiteral("https://x.com/");
+        out.append(entry);
+    }
+    return out;
 }
 
 QList<LinkResolver::FileEntry> LinkResolver::parseMediaFireFilesJson(const QJsonObject &root,
@@ -416,6 +486,10 @@ void LinkResolver::cancel() {
 void LinkResolver::resolveFolder(const QString &url, const QString &cookies) {
     cancel();
     m_provider = providerName(url);
+    QString twUser, twId;
+    const bool isTwitter = extractTwitterStatus(url, &twUser, &twId);
+    if (m_provider.isEmpty() && isTwitter)
+        m_provider = QStringLiteral("X / Twitter");
     if (m_provider.isEmpty()) {
         emit failed(tr("Unsupported folder link."));
         return;
@@ -430,6 +504,8 @@ void LinkResolver::resolveFolder(const QString &url, const QString &cookies) {
 
     if (m_provider == QStringLiteral("MediaFire")) {
         startMediaFireFolder(extractMediaFireFolderKey(url));
+    } else if (m_provider == QStringLiteral("X / Twitter")) {
+        startTwitterStatus(twUser, twId);
     } else if (m_provider == QStringLiteral("Pixeldrain")) {
         startPixeldrain(url);
     } else if (m_provider == QStringLiteral("Gofile")) {
@@ -779,6 +855,35 @@ void LinkResolver::startHuggingFace(const QString &url) {
     });
 }
 
+void LinkResolver::startTwitterStatus(const QString &user, const QString &statusId) {
+    if (statusId.isEmpty()) {
+        failWith(tr("Could not read the X post link."));
+        return;
+    }
+    const QString handle = user.isEmpty() ? QStringLiteral("i") : user;
+    const QUrl apiUrl(QStringLiteral("https://api.fxtwitter.com/%1/status/%2").arg(handle, statusId));
+    QNetworkReply *reply = m_net->get(makeRequest(apiUrl));
+    m_inflight.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, handle, statusId] {
+        reply->deleteLater();
+        m_inflight.removeAll(reply);
+        if (!m_active)
+            return;
+        ++m_pages;
+        if (reply->error() != QNetworkReply::NoError) {
+            failWith(tr("Could not read the X post: %1").arg(reply->errorString()));
+            return;
+        }
+        const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
+        m_items = parseFxTwitterJson(root, handle, statusId, &m_packageName);
+        if (m_items.isEmpty()) {
+            failWith(tr("No downloadable images or videos found in this post."));
+            return;
+        }
+        finishSuccess();
+    });
+}
+
 void LinkResolver::finishSuccess() {
     if (!m_active)
         return;
@@ -824,6 +929,40 @@ void LinkResolver::resolveFileUrl(const QString &url, const QString &cookies, co
         res.ok = !id.isEmpty();
         res.directUrl = QStringLiteral("https://pixeldrain.com/api/file/%1?download").arg(id);
         callback(res);
+        return;
+    }
+
+    // X / Twitter /photo/<n> -> resolve original-resolution image via FxTwitter public API
+    QString twUser, twId;
+    int twPhoto = 0;
+    if (extractTwitterStatus(url, &twUser, &twId, &twPhoto) && twPhoto > 0) {
+        const QString handle = twUser.isEmpty() ? QStringLiteral("i") : twUser;
+        const QUrl apiUrl(QStringLiteral("https://api.fxtwitter.com/%1/status/%2").arg(handle, twId));
+        QNetworkReply *reply = m_net->get(makeRequest(apiUrl));
+        connect(reply, &QNetworkReply::finished, this, [reply, handle, twId, twPhoto, callback] {
+            const QByteArray body = reply->readAll().left(2 * 1024 * 1024);
+            const QString errStr = reply->errorString();
+            const bool netErr = reply->error() != QNetworkReply::NoError && body.isEmpty();
+            reply->deleteLater();
+            ResolveResult res;
+            if (netErr) {
+                res.error = errStr;
+                callback(res);
+                return;
+            }
+            const QList<FileEntry> entries = parseFxTwitterJson(QJsonDocument::fromJson(body).object(), handle, twId);
+            if (entries.isEmpty()) {
+                res.error = tr("No downloadable images or videos found in this post.");
+                callback(res);
+                return;
+            }
+            const int idx = qBound(0, twPhoto - 1, entries.size() - 1);
+            res.ok = true;
+            res.directUrl = entries.at(idx).url;
+            res.fileName = entries.at(idx).fileName;
+            res.size = entries.at(idx).size;
+            callback(res);
+        });
         return;
     }
 

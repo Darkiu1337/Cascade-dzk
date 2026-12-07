@@ -11,6 +11,8 @@ AppDialog {
     acceptText: qsTr("Download")
     acceptEnabled: selectedKey !== "" && !probing
 
+    signal openGrabberRequested(string url)
+
     property bool browserMode: false
     property string pageUrl: ""
     property string cookies: ""
@@ -378,19 +380,38 @@ AppDialog {
     Rectangle {
         visible: dialog.errorText !== ""
         Layout.fillWidth: true
-        implicitHeight: errTextLabel.implicitHeight + 16
+        implicitHeight: errRow.implicitHeight + 16
         radius: theme.radiusSm
         color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.10)
         border.width: 1
         border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.35)
-        Label {
-            id: errTextLabel
+        readonly property bool canScanPost: (dialog.errorText.toLowerCase().indexOf("not a video") >= 0
+                                             || dialog.errorText.toLowerCase().indexOf("no video") >= 0)
+                                            && (urlField.text.toLowerCase().indexOf("x.com/") >= 0
+                                                || urlField.text.toLowerCase().indexOf("twitter.com/") >= 0)
+        RowLayout {
+            id: errRow
             anchors.fill: parent
             anchors.margins: 8
-            text: dialog.errorText
-            color: theme.danger
-            font.pixelSize: Math.max(10, theme.textSize - 1)
-            wrapMode: Text.Wrap
+            spacing: 10
+            Label {
+                Layout.fillWidth: true
+                text: dialog.errorText
+                color: theme.danger
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                wrapMode: Text.Wrap
+            }
+            AppButton {
+                visible: parent.parent.canScanPost
+                text: qsTr("Scan folder")
+                small: true
+                primary: true
+                onClicked: {
+                    const targetUrl = urlField.text.trim()
+                    dialog.close()
+                    dialog.openGrabberRequested(targetUrl)
+                }
+            }
         }
     }
 

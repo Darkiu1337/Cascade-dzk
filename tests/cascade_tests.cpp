@@ -807,6 +807,29 @@ private slots:
         QCOMPARE(aoPkg, QString("Old Pack"));
         QCOMPARE(aoItems.size(), 1);
         QCOMPARE(aoItems.first().subFolder, QString("sub"));
+
+        // X / Twitter photo links must NOT be treated as yt-dlp video pages,
+        // and must resolve cleanly via FxTwitter JSON.
+        QString twUser, twId;
+        int twPhoto = 0;
+        const QString xPhotoUrl = QStringLiteral("https://x.com/arhansinghal/status/2129737967459872865/photo/1");
+        QVERIFY(LinkResolver::extractTwitterStatus(xPhotoUrl, &twUser, &twId, &twPhoto));
+        QCOMPARE(twUser, QString("arhansinghal"));
+        QCOMPARE(twId, QString("2129737967459872865"));
+        QCOMPARE(twPhoto, 1);
+        QCOMPARE(LinkResolver::providerName(xPhotoUrl), QString("X / Twitter"));
+        QVERIFY(LinkResolver::isResolvableFileUrl(xPhotoUrl));
+
+        const QJsonObject fx = QJsonDocument::fromJson(
+            "{\"tweet\":{\"author\":{\"screen_name\":\"arhansinghal\"},\"media\":{\"all\":["
+            "{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/A.jpg?name=orig\"},"
+            "{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/B.jpg?name=orig\"}"
+            "]}}}").object();
+        QString fxPkg;
+        const auto fxItems = LinkResolver::parseFxTwitterJson(fx, twUser, twId, &fxPkg);
+        QCOMPARE(fxPkg, QString("arhansinghal_2129737967459872865"));
+        QCOMPARE(fxItems.size(), 2);
+        QCOMPARE(fxItems.first().fileName, QString("arhansinghal_2129737967459872865_1.jpg"));
     }
 
     void browserPromptWindowLoadsCleanly() {
