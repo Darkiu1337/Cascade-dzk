@@ -12,11 +12,13 @@ AppDialog {
     acceptEnabled: urlField.text.trim() !== ""
 
     signal openVideoRequested(string url)
+    signal openGrabberRequested(string url)
 
     property bool browserMode: false
     property bool showAdvanced: false
     property var context: ({})
     readonly property bool looksLikeVideo: !browserMode && urlField.text.trim() !== "" && backend.isVideoSiteUrl(urlField.text)
+    readonly property bool looksLikeFolder: !browserMode && urlField.text.trim() !== "" && backend.isFolderUrl(urlField.text)
     property var categories: [
         { key: "Auto", label: qsTr("Automatic") },
         { key: "Video", label: qsTr("Video") },
@@ -127,6 +129,43 @@ AppDialog {
                     const targetUrl = urlField.text.trim()
                     dialog.close()
                     dialog.openVideoRequested(targetUrl)
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: dialog.looksLikeFolder
+        Layout.fillWidth: true
+        implicitHeight: folderHintRow.implicitHeight + 18
+        radius: theme.radiusSm
+        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10)
+        border.width: 1
+        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
+
+        RowLayout {
+            id: folderHintRow
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 10
+            AppIcon { name: "folder"; size: 16; color: theme.accent }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This looks like a %1 folder link. Scan it to pick files and keep subfolders.")
+                      .arg(backend.folderProvider(urlField.text))
+                color: theme.foreground
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                wrapMode: Text.Wrap
+            }
+            AppButton {
+                text: qsTr("Scan folder")
+                small: true
+                primary: true
+                onClicked: {
+                    const targetUrl = urlField.text.trim()
+                    dialog.close()
+                    dialog.openGrabberRequested(targetUrl)
                 }
             }
         }
@@ -308,6 +347,10 @@ AppDialog {
 
     onAccepted: {
         const rawUrl = urlField.text.trim()
+        if (dialog.looksLikeFolder) {
+            dialog.openGrabberRequested(rawUrl)
+            return
+        }
         if (dialog.looksLikeVideo) {
             dialog.openVideoRequested(rawUrl)
             return

@@ -731,6 +731,84 @@ private slots:
         qunsetenv("CASCADE_CONFIG_DIR");
     }
 
+    void linkResolverParsesProvidersAndMediaFire() {
+        // Provider detection
+        QCOMPARE(LinkResolver::providerName("https://www.mediafire.com/folder/rw4h9lzh3ocvx/RJ01026177"),
+                 QString("MediaFire"));
+        QCOMPARE(LinkResolver::extractMediaFireFolderKey("https://www.mediafire.com/folder/rw4h9lzh3ocvx/RJ01026177"),
+                 QString("rw4h9lzh3ocvx"));
+        QCOMPARE(LinkResolver::providerName("https://pixeldrain.com/l/AbCd1234"), QString("Pixeldrain"));
+        QCOMPARE(LinkResolver::providerName("https://gofile.io/d/XyZ987"), QString("Gofile"));
+        QCOMPARE(LinkResolver::providerName("https://github.com/Darkiu1337/Cascade-dzk/releases"),
+                 QString("GitHub"));
+        QCOMPARE(LinkResolver::providerName("https://archive.org/details/sample-pack"), QString("Archive.org"));
+        QCOMPARE(LinkResolver::providerName("https://huggingface.co/datasets/org/repo/tree/main"),
+                 QString("Hugging Face"));
+        QVERIFY(!LinkResolver::isSupportedFolderUrl("https://example.com/file.zip"));
+
+        // MediaFire folder JSON parser
+        const QJsonObject mfFiles = QJsonDocument::fromJson(
+            "{\"response\":{\"folder_content\":{\"more_chunks\":\"yes\",\"files\":["
+            "{\"quickkey\":\"abc123\",\"filename\":\"part1.rar\",\"size\":\"2147483648\","
+            "\"links\":{\"normal_download\":\"https://www.mediafire.com/file/abc123/part1.rar/file\"}}"
+            "]}}}").object();
+        bool more = false;
+        const auto parsedMf = LinkResolver::parseMediaFireFilesJson(mfFiles, "Disc1", &more);
+        QVERIFY(more);
+        QCOMPARE(parsedMf.size(), 1);
+        QCOMPARE(parsedMf.first().fileName, QString("part1.rar"));
+        QCOMPARE(parsedMf.first().size, qint64(2147483648));
+        QCOMPARE(parsedMf.first().subFolder, QString("Disc1"));
+
+        // MediaFire file page parser (data-scrambled-url + Cloudflare challenge detection)
+        const QByteArray scrambled = QByteArray("https://download1234.mediafire.com/tok/part1.rar").toBase64();
+        const auto okPage = LinkResolver::parseMediaFireFilePage(
+            "<a id=\"downloadButton\" data-scrambled-url=\"" + scrambled + "\">Download</a>", 200, false);
+        QVERIFY(okPage.ok);
+        QCOMPARE(okPage.directUrl, QString("https://download1234.mediafire.com/tok/part1.rar"));
+
+        const auto cfPage = LinkResolver::parseMediaFireFilePage("<html>Just a moment...</html>", 403, true);
+        QVERIFY(!cfPage.ok);
+        QVERIFY(cfPage.challengeRequired);
+
+        // Pixeldrain list parser
+        const QJsonObject pdList = QJsonDocument::fromJson(
+            "{\"title\":\"Album\",\"files\":[{\"id\":\"p1\",\"name\":\"track.flac\",\"size\":12345}]}").object();
+        QString pdPkg;
+        const auto pdItems = LinkResolver::parsePixeldrainListJson(pdList, &pdPkg);
+        QCOMPARE(pdPkg, QString("Album"));
+        QCOMPARE(pdItems.size(), 1);
+        QCOMPARE(pdItems.first().url, QString("https://pixeldrain.com/api/file/p1?download"));
+
+        // Gofile parser
+        const QJsonObject gf = QJsonDocument::fromJson(
+            "{\"data\":{\"name\":\"Pack\",\"children\":{\"c1\":{\"type\":\"file\",\"name\":\"a.7z\",\"size\":999,\"link\":\"https://store1.gofile.io/download/a.7z\"}}}}").object();
+        QString gfPkg;
+        const auto gfItems = LinkResolver::parseGofileContentJson(gf, "tok123", "", &gfPkg);
+        QCOMPARE(gfPkg, QString("Pack"));
+        QCOMPARE(gfItems.size(), 1);
+        QCOMPARE(gfItems.first().cookies, QString("accountToken=tok123"));
+
+        // GitHub release parser
+        const QJsonDocument gh = QJsonDocument::fromJson(
+            "[{\"tag_name\":\"v1.0\",\"assets\":[{\"name\":\"app.AppImage\",\"size\":5000,\"browser_download_url\":\"https://github.com/a/b/releases/download/v1.0/app.AppImage\"}]}]");
+        QString ghTag;
+        const auto ghItems = LinkResolver::parseGitHubReleasesJson(gh, &ghTag);
+        QCOMPARE(ghTag, QString("v1.0"));
+        QCOMPARE(ghItems.size(), 1);
+
+        // Archive.org metadata parser
+        const QJsonObject ao = QJsonDocument::fromJson(
+            "{\"metadata\":{\"title\":\"Old Pack\"},\"files\":["
+            "{\"name\":\"sub/file.zip\",\"size\":\"4096\",\"source\":\"original\"},"
+            "{\"name\":\"id_meta.xml\",\"size\":\"100\",\"source\":\"metadata\"}]}").object();
+        QString aoPkg;
+        const auto aoItems = LinkResolver::parseArchiveOrgMetadataJson(ao, "old-pack", &aoPkg);
+        QCOMPARE(aoPkg, QString("Old Pack"));
+        QCOMPARE(aoItems.size(), 1);
+        QCOMPARE(aoItems.first().subFolder, QString("sub"));
+    }
+
     void browserPromptWindowLoadsCleanly() {
         QTemporaryDir data, config, themeDir;
         qputenv("CASCADE_DATA_DIR", data.path().toUtf8());

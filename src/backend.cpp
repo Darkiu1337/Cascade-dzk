@@ -449,6 +449,19 @@ void Backend::initialize() {
     }
 
     m_net = new QNetworkAccessManager(this);
+    m_resolver = new LinkResolver(m_net, this);
+    connect(m_resolver, &LinkResolver::progress, this, &Backend::grabProgress);
+    connect(m_resolver, &LinkResolver::finished, this,
+            [this](const QVariantList &items, const QString &packageName, const QString &provider) {
+                m_grabActive = false;
+                emit grabbingChanged();
+                emit grabFinished(items, packageName, provider);
+            });
+    connect(m_resolver, &LinkResolver::failed, this, [this](const QString &message) {
+        m_grabActive = false;
+        emit grabbingChanged();
+        emit grabFailed(message);
+    });
 
     m_browserTimer.setInterval(30000);
     connect(&m_browserTimer, &QTimer::timeout, this, [this] {
@@ -1609,7 +1622,6 @@ void Backend::pumpQueue() {
 }
 
 void Backend::startRecord(Record &record) {
-    const DownloadSpec spec = specFor(record);
     record.status = QStringLiteral("probing");
     record.error.clear();
     record.speed = 0;
@@ -1618,6 +1630,41 @@ void Backend::startRecord(Record &record) {
     refreshVisible();
     emitRow(record.id, {StatusRole, ErrorRole, SpeedRole});
     emit countsChanged();
+
+    // Just-in-time file host resolution (e.g. MediaFire file page / Pixeldrain /u/<id>).
+    if (record.kind == QStringLiteral("http") && record.finalUrl.isEmpty()
+        && m_resolver && LinkResolver::isResolvableFileUrl(record.url)) {
+        const QString id = record.id;
+        const QString ua = record.userAgent.isEmpty()
+                               ? m_settings.value(QStringLiteral("customUserAgent")).toString().trimmed()
+                               : record.userAgent;
+        m_resolver->resolveFileUrl(record.url, record.cookies, ua, [this, id](const LinkResolver::ResolveResult &res) {
+            Record *rec = this->record(id);
+            if (!rec || rec->status != QStringLiteral("probing"))
+                return;
+            if (!res.ok || res.directUrl.isEmpty()) {
+                rec->status = QStringLiteral("failed");
+                rec->error = res.error.isEmpty() ? tr("Could not resolve the download link.") : res.error;
+                saveRecord(*rec, false);
+                refreshVisible();
+                emitRow(id, {StatusRole, ErrorRole, PausedRole});
+                emit countsChanged();
+                if (id == m_selected)
+                    updateDetail();
+                pumpQueue();
+                return;
+            }
+            rec->finalUrl = res.directUrl;
+            saveRecord(*rec, false);
+            DownloadSpec spec = specFor(*rec);
+            spec.url = res.directUrl;
+            QMetaObject::invokeMethod(m_engine, [engine = m_engine, spec] { engine->enqueue(spec); },
+                                      Qt::QueuedConnection);
+        });
+        return;
+    }
+
+    const DownloadSpec spec = specFor(record);
     QMetaObject::invokeMethod(m_engine, [engine = m_engine, spec] { engine->enqueue(spec); }, Qt::QueuedConnection);
 }
 
@@ -2363,8 +2410,16 @@ void Backend::runStreamProbe(const QString &url, const QJsonObject &message, Ipc
 // ---------------------------------------------------------------------------
 // Site grabber.
 
+bool Backend::isFolderUrl(const QString &url) const {
+    return LinkResolver::isSupportedFolderUrl(url);
+}
+
+QString Backend::folderProvider(const QString &url) const {
+    return LinkResolver::providerName(url);
+}
+
 void Backend::startGrab(const QString &url, int depth, const QString &extensions, bool sameHost) {
-    const QUrl start(url);
+    const QUrl start(url.trimmed());
     if (!start.isValid() || start.scheme().isEmpty()
         || !(start.scheme() == QStringLiteral("http") || start.scheme() == QStringLiteral("https"))) {
         emit grabFailed(tr("That is not a web page address."));
@@ -2373,6 +2428,17 @@ void Backend::startGrab(const QString &url, int depth, const QString &extensions
     m_grabQueue.clear();
     m_grabSeen.clear();
     m_grabResults.clear();
+    if (m_resolver)
+        m_resolver->cancel();
+
+    // Known file-host folder / package URLs use their structured APIs directly.
+    if (m_resolver && LinkResolver::isSupportedFolderUrl(url)) {
+        m_grabActive = true;
+        emit grabbingChanged();
+        m_resolver->resolveFolder(url);
+        return;
+    }
+
     m_grabPages = 0;
     m_grabDepth = qBound(0, depth, 4);
     m_grabHost = start.host();
@@ -2393,10 +2459,12 @@ void Backend::startGrab(const QString &url, int depth, const QString &extensions
 
 void Backend::cancelGrab() {
     m_grabQueue.clear();
+    if (m_resolver)
+        m_resolver->cancel();
     if (m_grabActive) {
         m_grabActive = false;
         emit grabbingChanged();
-        emit grabFinished(QVariantList{});
+        emit grabFinished(QVariantList{}, QString(), QString());
     }
 }
 
@@ -2472,11 +2540,37 @@ void Backend::finishGrab() {
         results << item;
     }
     emit grabbingChanged();
-    emit grabFinished(results);
+    emit grabFinished(results, QString(), QString());
 }
 
-void Backend::addGrabResults(const QVariantList &urls) {
-    int count = addBatchItems(urls);
+void Backend::addGrabResults(const QVariantList &urls, const QString &packageFolder) {
+    QString cleanPkg = packageFolder.trimmed();
+    cleanPkg.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|\\x00-\\x1f]")), QStringLiteral("_"));
+    while (cleanPkg.startsWith('.'))
+        cleanPkg.remove(0, 1);
+
+    const QString baseRoot = cleanPkg.isEmpty() ? downloadDir() : QDir(downloadDir()).filePath(cleanPkg);
+    int count = 0;
+    for (const QVariant &entry : urls) {
+        QVariantMap item = entry.toMap();
+        if (item.value(QStringLiteral("url")).toString().trimmed().isEmpty())
+            continue;
+        QString targetDir = baseRoot;
+        const QString sub = item.value(QStringLiteral("subFolder")).toString().trimmed();
+        if (!sub.isEmpty()) {
+            const QStringList parts = sub.split('/', Qt::SkipEmptyParts);
+            for (QString part : parts) {
+                part.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|\\x00-\\x1f]")), QStringLiteral("_"));
+                if (!part.isEmpty() && part != QStringLiteral(".") && part != QStringLiteral(".."))
+                    targetDir = QDir(targetDir).filePath(part);
+            }
+        }
+        if (!cleanPkg.isEmpty() || !sub.isEmpty())
+            item.insert(QStringLiteral("saveDir"), targetDir);
+        item.insert(QStringLiteral("source"), QStringLiteral("batch"));
+        if (!addDownload(item).isEmpty())
+            ++count;
+    }
     if (count > 0)
         notify(tr("Queued %n file(s)", "", count), QStringLiteral("success"));
 }

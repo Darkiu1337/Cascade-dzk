@@ -668,6 +668,7 @@ ApplicationWindow {
         id: addDialog
         objectName: "addDialog"
         onOpenVideoRequested: function(url) { videoDialog.openUrl(url) }
+        onOpenGrabberRequested: function(url) { grabberDialog.openUrl(url) }
     }
     BatchDialog { id: batchDialog }
     VideoDialog { id: videoDialog }

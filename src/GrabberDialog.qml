@@ -6,37 +6,87 @@ import "Format.js" as Format
 
 AppDialog {
     id: dialog
-    dialogWidth: 620
+    dialogWidth: 660
     title: qsTr("Site grabber")
     acceptText: qsTr("Add selected")
     acceptEnabled: results.count > 0 && selectedCount > 0
 
     property int selectedCount: 0
+    property real selectedBytes: 0
     property int pages: 0
     property int found: 0
     property string current: ""
     property string errorText: ""
+    property string detectedProvider: ""
+    property var rawItems: []
+    readonly property bool isProviderUrl: urlField.text.trim() !== "" && backend.isFolderUrl(urlField.text)
 
     ListModel { id: results }
 
-    function openGrabber() {
+    function resetState() {
         results.clear()
+        rawItems = []
         selectedCount = 0
+        selectedBytes = 0
         pages = 0
         found = 0
         current = ""
         errorText = ""
+        detectedProvider = ""
+        packageField.text = ""
+        filterField.text = ""
+    }
+
+    function openGrabber() {
+        resetState()
         urlField.text = ""
         open()
         urlField.forceActiveFocus()
     }
 
+    function openUrl(url) {
+        resetState()
+        urlField.text = url || ""
+        open()
+        if (urlField.text.trim() !== "")
+            startScan()
+        else
+            urlField.forceActiveFocus()
+    }
+
+    function startScan() {
+        errorText = ""
+        results.clear()
+        rawItems = []
+        selectedCount = 0
+        selectedBytes = 0
+        detectedProvider = backend.folderProvider(urlField.text.trim())
+        backend.startGrab(urlField.text.trim(), depthBox.currentIndex, extensionsField.text, sameHost.checked)
+    }
+
+    function setAllSelected(val) {
+        const q = filterField.text.trim().toLowerCase()
+        for (let i = 0; i < results.count; ++i) {
+            const row = results.get(i)
+            if (q === "" || row.fileName.toLowerCase().indexOf(q) >= 0)
+                results.setProperty(i, "selected", val)
+        }
+        recount()
+    }
+
     function recount() {
         let count = 0
-        for (let i = 0; i < results.count; ++i)
-            if (results.get(i).selected)
+        let total = 0
+        for (let i = 0; i < results.count; ++i) {
+            const row = results.get(i)
+            if (row.selected) {
                 count++
+                if (row.size > 0)
+                    total += row.size
+            }
+        }
         selectedCount = count
+        selectedBytes = total
     }
 
     Connections {
@@ -48,15 +98,25 @@ AppDialog {
             dialog.found = resultCount
             dialog.current = url
         }
-        function onGrabFinished(urls) {
+        function onGrabFinished(urls, packageName, provider) {
             if (!dialog.visible)
                 return
             results.clear()
             const list = urls || []
+            dialog.rawItems = list
+            dialog.detectedProvider = provider || ""
+            if (packageName && packageName !== "") {
+                packageField.text = packageName
+                subfolderSwitch.checked = true
+            }
             for (let i = 0; i < list.length; ++i) {
+                const it = list[i]
                 results.append({
-                    url: list[i].url,
-                    fileName: list[i].fileName || Format.fileNameFromUrl(list[i].url),
+                    idx: i,
+                    url: it.url || "",
+                    fileName: it.fileName || Format.fileNameFromUrl(it.url || ""),
+                    subFolder: it.subFolder || "",
+                    size: it.size !== undefined ? it.size : -1,
                     selected: true
                 })
             }
@@ -71,11 +131,22 @@ AppDialog {
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
-        Label {
-            text: qsTr("Start page")
-            color: theme.muted
-            font.pixelSize: Math.max(10, theme.textSize - 1)
-            font.weight: Font.Medium
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                text: qsTr("Folder or page link")
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.Medium
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                visible: dialog.isProviderUrl
+                text: backend.folderProvider(urlField.text)
+                color: theme.accent
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.DemiBold
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -83,9 +154,10 @@ AppDialog {
             AppTextField {
                 id: urlField
                 Layout.fillWidth: true
-                placeholderText: "https://example.com/downloads"
+                placeholderText: "https://mediafire.com/folder/… · gofile.io · pixeldrain.com · archive.org"
                 iconName: "globe"
                 showClear: true
+                onAccepted: if (!backend.grabbing && text.trim() !== "") dialog.startScan()
             }
             AppButton {
                 text: backend.grabbing ? qsTr("Stop") : qsTr("Scan")
@@ -93,20 +165,18 @@ AppDialog {
                 primary: !backend.grabbing && results.count === 0
                 danger: backend.grabbing
                 onClicked: {
-                    if (backend.grabbing) {
+                    if (backend.grabbing)
                         backend.cancelGrab()
-                    } else {
-                        dialog.errorText = ""
-                        results.clear()
-                        selectedCount = 0
-                        backend.startGrab(urlField.text.trim(), depthBox.currentIndex, extensionsField.text, sameHost.checked)
-                    }
+                    else
+                        dialog.startScan()
                 }
             }
         }
     }
 
+    // HTML crawler options — hidden when a direct folder/host provider is detected.
     RowLayout {
+        visible: !dialog.isProviderUrl
         Layout.fillWidth: true
         spacing: 14
         ColumnLayout {
@@ -144,6 +214,7 @@ AppDialog {
     }
 
     ColumnLayout {
+        visible: !dialog.isProviderUrl
         Layout.fillWidth: true
         spacing: 6
         Label {
@@ -160,10 +231,30 @@ AppDialog {
         }
     }
 
+    // Subfolder saving option when files are found
+    RowLayout {
+        visible: results.count > 0
+        Layout.fillWidth: true
+        spacing: 10
+        AppSwitch {
+            id: subfolderSwitch
+            text: qsTr("Save in subfolder")
+            checked: packageField.text !== ""
+        }
+        AppTextField {
+            id: packageField
+            Layout.fillWidth: true
+            compact: true
+            enabled: subfolderSwitch.checked
+            placeholderText: qsTr("Folder name")
+        }
+    }
+
+    // Progress or selection summary bar
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 38
-        visible: backend.grabbing || pages > 0
+        visible: backend.grabbing || results.count > 0 || pages > 0
         radius: theme.radiusSm
         color: theme.surfaceRaised
         border.width: 1
@@ -171,15 +262,19 @@ AppDialog {
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            spacing: 10
+            anchors.rightMargin: 8
+            spacing: 8
             Label {
-                text: qsTr("%1 page(s) · %2 file(s)").arg(dialog.pages).arg(dialog.found)
+                text: backend.grabbing
+                      ? qsTr("%1 page(s) · %2 file(s)").arg(dialog.pages).arg(dialog.found)
+                      : (qsTr("%n file(s) selected", "", dialog.selectedCount)
+                         + (dialog.selectedBytes > 0 ? " · " + Format.bytes(dialog.selectedBytes) : ""))
                 color: theme.foreground
                 font.pixelSize: Math.max(10, theme.textSize - 1)
                 font.weight: Font.Medium
             }
             Label {
+                visible: backend.grabbing
                 Layout.fillWidth: true
                 text: dialog.current
                 color: theme.muted
@@ -187,9 +282,27 @@ AppDialog {
                 font.family: theme.monoFont
                 elide: Text.ElideMiddle
             }
+            Item { visible: !backend.grabbing; Layout.fillWidth: true }
+            AppTextField {
+                id: filterField
+                visible: !backend.grabbing && results.count > 4
+                Layout.preferredWidth: 145
+                compact: true
+                iconName: "search"
+                showClear: true
+                placeholderText: qsTr("Filter")
+            }
+            AppButton {
+                visible: !backend.grabbing && results.count > 0
+                text: dialog.selectedCount === results.count ? qsTr("None") : qsTr("Select all")
+                small: true
+                ghost: true
+                onClicked: dialog.setAllSelected(dialog.selectedCount !== results.count)
+            }
             AppProgressBar {
+                visible: backend.grabbing
                 Layout.preferredWidth: 80
-                indeterminate: backend.grabbing
+                indeterminate: true
                 value: 0
             }
         }
@@ -197,7 +310,7 @@ AppDialog {
 
     Rectangle {
         Layout.fillWidth: true
-        Layout.preferredHeight: 220
+        Layout.preferredHeight: 240
         radius: theme.radiusSm
         color: theme.background
         border.width: 1
@@ -214,16 +327,24 @@ AppDialog {
                 required property int index
                 required property string url
                 required property string fileName
+                required property string subFolder
+                required property real size
                 required property bool selected
+                readonly property bool matchesFilter: filterField.text.trim() === ""
+                                                      || fileName.toLowerCase().indexOf(filterField.text.trim().toLowerCase()) >= 0
+                                                      || subFolder.toLowerCase().indexOf(filterField.text.trim().toLowerCase()) >= 0
+                visible: matchesFilter
                 width: ListView.view.width
-                height: 38
+                height: matchesFilter ? 40 : 0
                 radius: theme.radiusSm
-                color: rowHover.hovered ? theme.surfaceHover : "transparent"
+                color: rowHover.hovered ? theme.surfaceHover
+                                        : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
                 HoverHandler { id: rowHover }
                 RowLayout {
+                    visible: parent.matchesFilter
                     anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 10
                     spacing: 6
                     CheckBox {
                         checked: selected
@@ -241,16 +362,24 @@ AppDialog {
                             text: fileName
                             color: theme.foreground
                             font.pixelSize: theme.textSize
+                            font.weight: Font.Medium
                             elide: Text.ElideMiddle
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: url
+                            text: subFolder !== "" ? subFolder + " · " + url : url
                             color: theme.muted
                             font.pixelSize: Math.max(9, theme.textSize - 2)
                             font.family: theme.monoFont
                             elide: Text.ElideMiddle
                         }
+                    }
+                    Label {
+                        visible: size > 0
+                        text: Format.bytes(size)
+                        color: theme.muted
+                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                        font.weight: Font.Medium
                     }
                 }
             }
@@ -277,10 +406,12 @@ AppDialog {
         const list = []
         for (let i = 0; i < results.count; ++i) {
             const row = results.get(i)
-            if (row.selected)
-                list.push({ url: row.url, fileName: row.fileName })
+            if (row.selected) {
+                const full = dialog.rawItems[row.idx] || { url: row.url, fileName: row.fileName, size: row.size }
+                list.push(full)
+            }
         }
-        backend.addGrabResults(list)
+        backend.addGrabResults(list, subfolderSwitch.checked ? packageField.text.trim() : "")
         backend.cancelGrab()
     }
 }

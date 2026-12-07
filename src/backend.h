@@ -19,6 +19,7 @@
 
 #include "downloadengine.h"
 #include "ipcserver.h"
+#include "linkresolver.h"
 #include "portalfilepicker.h"
 
 class QProcess;
@@ -121,6 +122,8 @@ public:
     Q_INVOKABLE void setDownloadConnections(const QString &id, int connections);
     Q_INVOKABLE void setDownloadSpeedLimit(const QString &id, qint64 bytesPerSecond);
     Q_INVOKABLE bool isVideoSiteUrl(const QString &url) const;
+    Q_INVOKABLE bool isFolderUrl(const QString &url) const;
+    Q_INVOKABLE QString folderProvider(const QString &url) const;
     Q_INVOKABLE void openFile(const QString &id);
     Q_INVOKABLE void revealFile(const QString &id);
     Q_INVOKABLE void copyText(const QString &text);
@@ -136,7 +139,7 @@ public:
     Q_INVOKABLE void startGrab(const QString &url, int depth, const QString &extensions,
                                bool sameHost = true);
     Q_INVOKABLE void cancelGrab();
-    Q_INVOKABLE void addGrabResults(const QVariantList &urls);
+    Q_INVOKABLE void addGrabResults(const QVariantList &urls, const QString &packageFolder = {});
     Q_INVOKABLE void openUrl(const QString &url);
     Q_INVOKABLE void addUrls(const QVariantList &urls);
     Q_INVOKABLE QString humanSize(qint64 bytes) const;
@@ -174,7 +177,7 @@ signals:
     void videoProbeReady(const QVariantMap &result);
     void videoProbeFailed(const QString &message);
     void grabProgress(int pages, int found, const QString &current);
-    void grabFinished(const QVariantList &urls);
+    void grabFinished(const QVariantList &urls, const QString &packageName, const QString &provider);
     void grabFailed(const QString &message);
     void showRequested();
     void openPage(const QString &page);
@@ -277,6 +280,7 @@ private:
     QTimer m_saveTimer;
     QTimer m_browserTimer;
     QNetworkAccessManager *m_net = nullptr;
+    LinkResolver *m_resolver = nullptr;
     QTimer m_clipboardTimer;
     QTimer m_scheduleTimer;
     QSet<QString> m_schedulePaused;
