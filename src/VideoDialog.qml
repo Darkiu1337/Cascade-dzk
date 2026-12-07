@@ -378,6 +378,7 @@ AppDialog {
     }
 
     Rectangle {
+        id: errBox
         visible: dialog.errorText !== ""
         Layout.fillWidth: true
         implicitHeight: errRow.implicitHeight + 16
@@ -402,7 +403,7 @@ AppDialog {
                 wrapMode: Text.Wrap
             }
             AppButton {
-                visible: parent.parent.canScanPost
+                visible: errBox.canScanPost
                 text: qsTr("Scan folder")
                 small: true
                 primary: true
