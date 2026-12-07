@@ -166,7 +166,8 @@ AppDialog {
     }
 
     Rectangle {
-        visible: dialog.browserMode && (dialog.context.fileSize > 0 || dialog.context.mime)
+        visible: dialog.browserMode && ((dialog.context.fileSize || 0) > 0
+                                       || (dialog.context.mime !== undefined && dialog.context.mime !== ""))
         Layout.fillWidth: true
         Layout.preferredHeight: 34
         radius: Math.min(8, theme.radius)
