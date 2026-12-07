@@ -293,29 +293,46 @@ Item {
                                 let max = 1
                                 for (let i = 0; i < values.length; ++i)
                                     max = Math.max(max, values[i])
+                                const scaleMax = max * 1.12
                                 const step = w / (values.length - 1)
+                                const pts = []
+                                for (let i = 0; i < values.length; ++i)
+                                    pts.push({ x: i * step, y: h - (values[i] / scaleMax) * (h - 6) - 1 })
+
+                                const traceCurve = function() {
+                                    ctx.moveTo(pts[0].x, pts[0].y)
+                                    for (let j = 1; j < pts.length - 1; ++j) {
+                                        const mx = (pts[j].x + pts[j + 1].x) * 0.5
+                                        const my = (pts[j].y + pts[j + 1].y) * 0.5
+                                        ctx.quadraticCurveTo(pts[j].x, pts[j].y, mx, my)
+                                    }
+                                    const last = pts[pts.length - 1]
+                                    ctx.lineTo(last.x, last.y)
+                                }
+
                                 const gradient = ctx.createLinearGradient(0, 0, 0, h)
                                 gradient.addColorStop(0, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.30))
                                 gradient.addColorStop(1, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.0))
                                 ctx.beginPath()
                                 ctx.moveTo(0, h)
-                                for (let j = 0; j < values.length; ++j)
-                                    ctx.lineTo(j * step, h - (values[j] / max) * (h - 5))
+                                ctx.lineTo(pts[0].x, pts[0].y)
+                                for (let j = 1; j < pts.length - 1; ++j) {
+                                    const mx = (pts[j].x + pts[j + 1].x) * 0.5
+                                    const my = (pts[j].y + pts[j + 1].y) * 0.5
+                                    ctx.quadraticCurveTo(pts[j].x, pts[j].y, mx, my)
+                                }
+                                ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y)
                                 ctx.lineTo(w, h)
                                 ctx.closePath()
                                 ctx.fillStyle = gradient
                                 ctx.fill()
 
                                 ctx.beginPath()
-                                for (let k = 0; k < values.length; ++k) {
-                                    const x = k * step
-                                    const y = h - (values[k] / max) * (h - 5)
-                                    if (k === 0) ctx.moveTo(x, y)
-                                    else ctx.lineTo(x, y)
-                                }
+                                traceCurve()
                                 ctx.strokeStyle = theme.accent
                                 ctx.lineWidth = 1.8
                                 ctx.lineJoin = "round"
+                                ctx.lineCap = "round"
                                 ctx.stroke()
                             }
                         }

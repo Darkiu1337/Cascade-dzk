@@ -138,6 +138,8 @@ private:
         qint64 lastTick = 0;
         qint64 lastBytes = 0;
         double speed = 0;
+        double rawSpeed = 0;
+        qint64 lastSpeedSample = 0;
         qint64 retryAt = 0;
         int failures = 0;
         int targetCeiling = 8;

@@ -25,10 +25,20 @@
 
 namespace {
 constexpr qint64 kMinSplit = 512 * 1024;   // never split a remainder smaller than this
-constexpr qint64 kProgressMs = 250;        // UI refresh rate
+constexpr qint64 kProgressMs = 400;        // calm UI refresh rate (2.5 Hz)
 constexpr qint64 kCheckpointMs = 1500;     // resume state on disk
 constexpr int kMaxProbeAttempts = 5;
 constexpr qint64 kFsyncEveryMs = 15000;
+
+double smoothSpeed(double current, double sample) {
+    if (sample < 0.0)
+        sample = 0.0;
+    if (current <= 1.0 && sample > 0.0)
+        return sample;
+    const double alpha = sample > current ? 0.22 : 0.16;
+    const double next = current + alpha * (sample - current);
+    return next < 10.0 ? 0.0 : next;
+}
 
 QString originOf(const QString &url) {
     const QUrl parsed(url);
@@ -1231,10 +1241,13 @@ void DownloadEngine::tick() {
         if (!job || job->paused || job->canceled)
             continue;
         if (job->process) {
-            // yt-dlp jobs report their own received bytes & speed directly from
-            // stdout/stderr; never run HTTP curl scheduling or overwrite speed here.
+            // yt-dlp jobs feed rawSpeed from stdout/stderr; smooth with EMA on the
+            // steady progress tick so speed numbers and the graph never jump abruptly.
             if (moment - job->lastTick >= kProgressMs) {
                 job->lastTick = moment;
+                const bool stale = job->lastSpeedSample > 0 && (moment - job->lastSpeedSample) > 3000;
+                const double sample = stale ? 0.0 : job->rawSpeed;
+                job->speed = smoothSpeed(job->speed, sample);
                 if (job->state == QStringLiteral("downloading") && job->speed > 0) {
                     job->speedHistory.append(job->speed);
                     while (job->speedHistory.size() > 80)
@@ -1257,7 +1270,8 @@ void DownloadEngine::tick() {
         if (moment - job->lastTick >= kProgressMs) {
             const qint64 elapsed = qMax<qint64>(1, moment - job->lastTick);
             const qint64 delta = job->received - job->lastBytes;
-            job->speed = (static_cast<double>(delta) * 1000.0) / static_cast<double>(elapsed);
+            const double instant = (static_cast<double>(delta) * 1000.0) / static_cast<double>(elapsed);
+            job->speed = smoothSpeed(job->speed, instant);
             job->lastBytes = job->received;
             job->lastTick = moment;
             if (job->state == QStringLiteral("downloading")) {
@@ -1511,9 +1525,15 @@ void DownloadEngine::startVideo(Job *job) {
                 if (total > 0)
                     job->size = total;
             }
-            if (p2 != "NA" && !p2.isEmpty())
-                job->speed = qMax(0.0, p2.toDouble());
-            emitProgress(job);
+            if (p2 != "NA" && !p2.isEmpty()) {
+                const double s = qMax(0.0, p2.toDouble());
+                job->rawSpeed = s;
+                job->lastSpeedSample = now();
+                if (job->speed <= 1.0 && s > 0.0) {
+                    job->speed = s;
+                    emitProgress(job);
+                }
+            }
         }
         return true;
     };
