@@ -95,6 +95,8 @@ int main(int argc, char *argv[]) {
     // cost of the manager and its network thread, not a renderer.
     std::unique_ptr<QQmlApplicationEngine> engine;
     QQuickWindow *window = nullptr;
+    std::unique_ptr<QQmlApplicationEngine> promptEngine;
+    QQuickWindow *promptWindow = nullptr;
 
     std::unique_ptr<Tray> tray;
     const bool hasTray = !screenshotMode && !offscreenMode;
@@ -130,7 +132,30 @@ int main(int argc, char *argv[]) {
         }
     };
 
+    const auto loadPromptWindow = [&]() -> QQuickWindow * {
+        if (promptEngine)
+            return promptWindow;
+        promptEngine = std::make_unique<QQmlApplicationEngine>();
+        QObject::connect(&translator, &Translator::changed, promptEngine.get(), &QQmlEngine::retranslate);
+        promptEngine->rootContext()->setContextProperty("translator", &translator);
+        promptEngine->rootContext()->setContextProperty("theme", &theme);
+        promptEngine->rootContext()->setContextProperty("backend", &backend);
+        promptEngine->load(QUrl("qrc:/BrowserPromptWindow.qml"));
+        if (!promptEngine->rootObjects().isEmpty()) {
+            promptWindow = qobject_cast<QQuickWindow *>(promptEngine->rootObjects().constFirst());
+            if (promptWindow) {
+                QObject::connect(promptWindow, SIGNAL(openMainRequested()), &backend, SIGNAL(showRequested()));
+            }
+        }
+        return promptWindow;
+    };
+
     QObject::connect(&backend, &Backend::showRequested, &app, showWindow);
+    QObject::connect(&backend, &Backend::downloadRequested, &app, [&](const QVariantMap &payload) {
+        if (QQuickWindow *prompt = loadPromptWindow()) {
+            QMetaObject::invokeMethod(prompt, "openBrowser", Q_ARG(QVariant, QVariant::fromValue(payload)));
+        }
+    });
 
     if (tray) {
         QObject::connect(tray.get(), &Tray::toggleRequested, &app, [&] {

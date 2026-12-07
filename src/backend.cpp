@@ -1929,7 +1929,6 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
             downloadId = addDownload(payload);
         } else {
             m_pendingDownload = payload;
-            emit showRequested();
             emit downloadRequested(payload);
         }
         answer.insert(QStringLiteral("accepted"), true);

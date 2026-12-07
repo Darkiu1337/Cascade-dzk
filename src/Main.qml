@@ -93,12 +93,6 @@ ApplicationWindow {
         Qt.quit()
     }
 
-    Component.onCompleted: {
-        const pending = backend.pendingDownload()
-        if (pending && pending.url)
-            Qt.callLater(function() { addDialog.openBrowser(pending) })
-    }
-
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: addDialog.openManual() }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: batchDialog.openManual() }
@@ -139,7 +133,6 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onDownloadRequested(payload) { Qt.callLater(function() { addDialog.openBrowser(payload) }) }
         function onBatchRequested(payload) { Qt.callLater(function() { batchDialog.openBrowser(payload) }) }
         function onVideoRequested(payload) { Qt.callLater(function() { videoDialog.openBrowser(payload) }) }
         function onOpenPage(page) { Qt.callLater(function() { settingsDialog.openPage(page) }) }

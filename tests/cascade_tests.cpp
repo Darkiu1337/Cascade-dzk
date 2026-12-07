@@ -731,6 +731,49 @@ private slots:
         qunsetenv("CASCADE_CONFIG_DIR");
     }
 
+    void browserPromptWindowLoadsCleanly() {
+        QTemporaryDir data, config, themeDir;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        Translator translator(themeDir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(themeDir.path());
+        Backend backend;
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/BrowserPromptWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *prompt = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(prompt);
+        QVERIFY(prompt->flags().testFlag(Qt::Dialog));
+        QCOMPARE(prompt->minimumWidth(), prompt->maximumWidth());
+        QCOMPARE(prompt->minimumHeight(), prompt->maximumHeight());
+
+        QVariantMap payload;
+        payload.insert(QStringLiteral("url"), QStringLiteral("https://example.com/archive.tar.gz"));
+        payload.insert(QStringLiteral("filename"), QStringLiteral("archive.tar.gz"));
+        payload.insert(QStringLiteral("fileSize"), 42 * 1024 * 1024);
+        payload.insert(QStringLiteral("mime"), QStringLiteral("application/gzip"));
+        QMetaObject::invokeMethod(prompt, "openBrowser", Q_ARG(QVariant, QVariant::fromValue(payload)));
+        QVERIFY(QTest::qWaitForWindowExposed(prompt));
+        QVERIFY(prompt->isVisible());
+        QMetaObject::invokeMethod(prompt, "dismiss");
+        QTRY_VERIFY(!prompt->isVisible());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir data, config, themeDir;
         qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
