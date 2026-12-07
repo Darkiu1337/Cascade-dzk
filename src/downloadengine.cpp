@@ -1465,7 +1465,18 @@ void DownloadEngine::startVideo(Job *job) {
         args << QStringLiteral("--proxy") << QStringLiteral("");
     else if (job->spec.proxyMode == QStringLiteral("custom") && !job->spec.proxyUrl.trimmed().isEmpty())
         args << QStringLiteral("--proxy") << job->spec.proxyUrl.trimmed();
-    args << QStringLiteral("-o") << QStringLiteral("%(title).180B [%(id)s].%(ext)s");
+    if (job->spec.duplicateAction == QStringLiteral("overwrite"))
+        args << QStringLiteral("--force-overwrites");
+    if (job->spec.duplicateAction == QStringLiteral("rename_custom") && !job->spec.fileName.isEmpty()) {
+        QString stem = job->spec.fileName;
+        const int dot = stem.lastIndexOf('.');
+        if (dot > 0)
+            stem = stem.left(dot);
+        stem.replace(QLatin1Char('%'), QStringLiteral("%%"));
+        args << QStringLiteral("-o") << (stem + QStringLiteral(".%(ext)s"));
+    } else {
+        args << QStringLiteral("-o") << QStringLiteral("%(title).180B [%(id)s].%(ext)s");
+    }
     // Pass browser cookies via a scoped Netscape cookie file instead of --add-header Cookie:,
     // so YouTube/CDN requests to secondary domains (googlevideo.com) are never broken.
     if (!job->spec.cookies.isEmpty()) {

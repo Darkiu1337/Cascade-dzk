@@ -156,6 +156,9 @@ public:
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void dismissPendingDownload();
     Q_INVOKABLE QVariantMap pendingDownload() const { return m_pendingDownload; }
+    Q_INVOKABLE QString resolveDuplicate(const QString &action, const QString &customName = {});
+    Q_INVOKABLE void dismissDuplicate();
+    Q_INVOKABLE QVariantMap pendingDuplicate() const { return m_pendingDuplicateInfo; }
     void setThemeTokens(const QVariantMap &tokens);
 
     static QJsonObject parseVideoJson(const QByteArray &json);
@@ -171,6 +174,7 @@ signals:
     void grabbingChanged();
     void toast(const QString &message, const QString &kind);
     void downloadRequested(const QVariantMap &payload);
+    void duplicateDetected(const QVariantMap &info);
     void batchRequested(const QVariantMap &payload);
     void videoRequested(const QVariantMap &payload);
     void videoProbeStarted(const QString &url);
@@ -210,6 +214,7 @@ private:
         bool audioOnly = false;
         QString videoFormat;
         QString videoTitle;
+        QString duplicateAction;
         QString referrer;
         QString userAgent;
         QString cookies;
@@ -240,6 +245,7 @@ private:
     QString categoryFor(const QString &fileName, const QString &mime = {}) const;
     QString folderFor(const QString &category) const;
     QString uniqueFileName(const QString &directory, const QString &fileName) const;
+    QString suggestRedownloadName(const QString &directory, const QString &fileName) const;
     void handleIpc(const QJsonObject &message, IpcServer::Reply reply);
     QVariantMap captureSettings() const;
     void runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
@@ -263,6 +269,8 @@ private:
     QVariantMap m_settings;
     QVariantMap m_detail;
     QVariantMap m_pendingDownload;
+    QVariantMap m_pendingDuplicateFields;
+    QVariantMap m_pendingDuplicateInfo;
     QVariantMap m_themeTokens;
     QString m_selected;
     QString m_filter = QStringLiteral("all");

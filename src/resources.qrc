@@ -15,6 +15,7 @@
         <file alias="AddDownloadDialog.qml">AddDownloadDialog.qml</file>
         <file alias="BatchDialog.qml">BatchDialog.qml</file>
         <file alias="BrowserPromptWindow.qml">BrowserPromptWindow.qml</file>
+        <file alias="DuplicatePromptWindow.qml">DuplicatePromptWindow.qml</file>
         <file alias="ConfirmDialog.qml">ConfirmDialog.qml</file>
         <file alias="DetailPane.qml">DetailPane.qml</file>
         <file alias="DownloadRow.qml">DownloadRow.qml</file>

@@ -120,6 +120,8 @@ int main(int argc, char *argv[]) {
     QQuickWindow *window = nullptr;
     std::unique_ptr<QQmlApplicationEngine> promptEngine;
     QQuickWindow *promptWindow = nullptr;
+    std::unique_ptr<QQmlApplicationEngine> duplicateEngine;
+    QQuickWindow *duplicateWindow = nullptr;
 
     std::unique_ptr<Tray> tray;
     const bool hasTray = !screenshotMode && !offscreenMode;
@@ -173,10 +175,29 @@ int main(int argc, char *argv[]) {
         return promptWindow;
     };
 
+    const auto loadDuplicateWindow = [&]() -> QQuickWindow * {
+        if (duplicateEngine)
+            return duplicateWindow;
+        duplicateEngine = std::make_unique<QQmlApplicationEngine>();
+        QObject::connect(&translator, &Translator::changed, duplicateEngine.get(), &QQmlEngine::retranslate);
+        duplicateEngine->rootContext()->setContextProperty("translator", &translator);
+        duplicateEngine->rootContext()->setContextProperty("theme", &theme);
+        duplicateEngine->rootContext()->setContextProperty("backend", &backend);
+        duplicateEngine->load(QUrl("qrc:/DuplicatePromptWindow.qml"));
+        if (!duplicateEngine->rootObjects().isEmpty())
+            duplicateWindow = qobject_cast<QQuickWindow *>(duplicateEngine->rootObjects().constFirst());
+        return duplicateWindow;
+    };
+
     QObject::connect(&backend, &Backend::showRequested, &app, showWindow);
     QObject::connect(&backend, &Backend::downloadRequested, &app, [&](const QVariantMap &payload) {
         if (QQuickWindow *prompt = loadPromptWindow()) {
             QMetaObject::invokeMethod(prompt, "openBrowser", Q_ARG(QVariant, QVariant::fromValue(payload)));
+        }
+    });
+    QObject::connect(&backend, &Backend::duplicateDetected, &app, [&](const QVariantMap &info) {
+        if (QQuickWindow *dup = loadDuplicateWindow()) {
+            QMetaObject::invokeMethod(dup, "openDuplicate", Q_ARG(QVariant, QVariant::fromValue(info)));
         }
     });
 

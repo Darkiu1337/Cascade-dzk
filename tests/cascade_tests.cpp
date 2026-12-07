@@ -901,6 +901,127 @@ private slots:
         qunsetenv("CASCADE_CONFIG_DIR");
     }
 
+    void duplicateDetectionPromptsAndResolves() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QCOMPARE(backend.settings().value(QStringLiteral("duplicateAction")).toString(), QStringLiteral("ask"));
+        QSignalSpy dupSpy(&backend, &Backend::duplicateDetected);
+
+        const QString url = QStringLiteral("http://127.0.0.1:%1/archive.tar.gz").arg(server.serverPort());
+        const QString firstId = backend.addDownload({{QStringLiteral("url"), url},
+                                                     {QStringLiteral("saveDir"), data.path()},
+                                                     {QStringLiteral("fileName"), QStringLiteral("archive.tar.gz")}});
+        QVERIFY(!firstId.isEmpty());
+        QCOMPARE(dupSpy.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(backend.rowForDownload(firstId)), Backend::StatusRole).toString(),
+                                  QStringLiteral("completed"), 8000);
+
+        // 1. Re-adding same URL/file triggers duplicateDetected with a (redownload) suggestion.
+        const QString blockedId = backend.addDownload({{QStringLiteral("url"), url},
+                                                       {QStringLiteral("saveDir"), data.path()},
+                                                       {QStringLiteral("fileName"), QStringLiteral("archive.tar.gz")}});
+        QVERIFY(blockedId.isEmpty());
+        QCOMPARE(dupSpy.count(), 1);
+        const QVariantMap info = dupSpy.first().at(0).toMap();
+        QCOMPARE(info.value(QStringLiteral("inList")).toBool(), true);
+        QCOMPARE(info.value(QStringLiteral("onDisk")).toBool(), true);
+        QCOMPARE(info.value(QStringLiteral("suggestedName")).toString(), QStringLiteral("archive (redownload).tar.gz"));
+
+        // Ignore leaves list and disk unchanged.
+        QVERIFY(backend.resolveDuplicate(QStringLiteral("skip")).isEmpty());
+        QCOMPARE(backend.totalCount(), 1);
+
+        // 2. Rename downloads under the redownload filename alongside the original.
+        QVERIFY(backend.addDownload({{QStringLiteral("url"), url},
+                                     {QStringLiteral("saveDir"), data.path()},
+                                     {QStringLiteral("fileName"), QStringLiteral("archive.tar.gz")}}).isEmpty());
+        QCOMPARE(dupSpy.count(), 2);
+        const QString renamedId = backend.resolveDuplicate(QStringLiteral("rename"),
+                                                           QStringLiteral("archive (redownload).tar.gz"));
+        QVERIFY(!renamedId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(backend.rowForDownload(renamedId)), Backend::StatusRole).toString(),
+                                  QStringLiteral("completed"), 8000);
+        QVERIFY(QFileInfo::exists(data.path() + "/archive (redownload).tar.gz"));
+        QCOMPARE(backend.totalCount(), 2);
+
+        // 3. A file existing only on disk (not in list) also triggers the prompt,
+        //    and "overwrite" deletes the old file and downloads fresh.
+        const QString diskOnly = data.path() + "/diskonly.bin";
+        QVERIFY(write(diskOnly, "old"));
+        const QString diskUrl = QStringLiteral("http://127.0.0.1:%1/diskonly.bin").arg(server.serverPort());
+        QVERIFY(backend.addDownload({{QStringLiteral("url"), diskUrl},
+                                     {QStringLiteral("saveDir"), data.path()},
+                                     {QStringLiteral("fileName"), QStringLiteral("diskonly.bin")}}).isEmpty());
+        QCOMPARE(dupSpy.count(), 3);
+        const QVariantMap diskInfo = dupSpy.last().at(0).toMap();
+        QCOMPARE(diskInfo.value(QStringLiteral("inList")).toBool(), false);
+        QCOMPARE(diskInfo.value(QStringLiteral("onDisk")).toBool(), true);
+        QCOMPARE(diskInfo.value(QStringLiteral("suggestedName")).toString(), QStringLiteral("diskonly (redownload).bin"));
+
+        const QString overwrittenId = backend.resolveDuplicate(QStringLiteral("overwrite"));
+        QVERIFY(!overwrittenId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(backend.rowForDownload(overwrittenId)), Backend::StatusRole).toString(),
+                                  QStringLiteral("completed"), 8000);
+        QFile refreshed(diskOnly);
+        QVERIFY(refreshed.open(QIODevice::ReadOnly));
+        QCOMPARE(refreshed.size(), qint64(server.payload().size()));
+
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void duplicatePromptWindowLoadsCleanly() {
+        QTemporaryDir data, config, themeDir;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        Translator translator(themeDir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(themeDir.path());
+        Backend backend;
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/DuplicatePromptWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *prompt = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(prompt);
+        QVERIFY(prompt->flags().testFlag(Qt::Dialog));
+        QVERIFY(prompt->flags().testFlag(Qt::FramelessWindowHint));
+        QCOMPARE(prompt->minimumWidth(), prompt->maximumWidth());
+        QCOMPARE(prompt->minimumHeight(), prompt->maximumHeight());
+
+        QVariantMap info;
+        info.insert(QStringLiteral("fileName"), QStringLiteral("archive.tar.gz"));
+        info.insert(QStringLiteral("existingPath"), QStringLiteral("/tmp/archive.tar.gz"));
+        info.insert(QStringLiteral("existingStatus"), QStringLiteral("completed"));
+        info.insert(QStringLiteral("existingSize"), 1024 * 1024);
+        info.insert(QStringLiteral("inList"), true);
+        info.insert(QStringLiteral("onDisk"), true);
+        info.insert(QStringLiteral("suggestedName"), QStringLiteral("archive (redownload).tar.gz"));
+        QMetaObject::invokeMethod(prompt, "openDuplicate", Q_ARG(QVariant, QVariant::fromValue(info)));
+        QTRY_VERIFY(prompt->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(prompt));
+        QMetaObject::invokeMethod(prompt, "chooseIgnore");
+        QTRY_VERIFY(!prompt->isVisible());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir data, config, themeDir;
         qputenv("CASCADE_DATA_DIR", data.path().toUtf8());

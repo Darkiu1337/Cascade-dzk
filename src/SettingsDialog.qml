@@ -158,10 +158,10 @@ AppDialog {
                     Label { text: qsTr("Existing files"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
                     AppComboBox {
                         Layout.fillWidth: true
-                        property var modes: ["rename", "overwrite", "skip"]
-                        model: [qsTr("Rename automatically"), qsTr("Overwrite"), qsTr("Skip")]
+                        property var modes: ["ask", "rename", "overwrite", "skip"]
+                        model: [qsTr("Ask what to do"), qsTr("Rename automatically"), qsTr("Overwrite"), qsTr("Skip")]
                         currentIndex: {
-                            const idx = modes.indexOf(backend.settings.duplicateAction || "rename")
+                            const idx = modes.indexOf(backend.settings.duplicateAction || "ask")
                             return idx >= 0 ? idx : 0
                         }
                         onActivated: function(idx) { backend.setSetting("duplicateAction", modes[idx]) }

@@ -122,7 +122,7 @@ QVariantMap defaultSettings() {
     settings.insert(QStringLiteral("scheduleStop"), QStringLiteral("06:00"));
     settings.insert(QStringLiteral("themeMode"), QStringLiteral("omarchy"));
     settings.insert(QStringLiteral("organizeByCategory"), false);
-    settings.insert(QStringLiteral("duplicateAction"), QStringLiteral("rename"));
+    settings.insert(QStringLiteral("duplicateAction"), QStringLiteral("ask"));
     settings.insert(QStringLiteral("maxRetries"), 12);
     settings.insert(QStringLiteral("connectTimeout"), 25);
     settings.insert(QStringLiteral("proxyMode"), QStringLiteral("system"));
@@ -1106,6 +1106,85 @@ QString Backend::addDownload(const QVariantMap &fields) {
         saveDir = folderFor(category);
     QDir().mkpath(saveDir);
 
+    const QString resolution = fields.value(QStringLiteral("duplicateResolution")).toString();
+    const QString source = fields.value(QStringLiteral("source")).toString();
+    const QString duplicateMode = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString();
+    if (resolution.isEmpty() && source != QStringLiteral("batch") && duplicateMode == QStringLiteral("ask")) {
+        const QString cleanSaveDir = QDir::cleanPath(saveDir);
+        const Record *matched = nullptr;
+        for (const QString &existingId : m_order) {
+            const Record *rec = this->record(existingId);
+            if (!rec)
+                continue;
+            const bool sameUrl = (rec->url == url || (!rec->finalUrl.isEmpty() && rec->finalUrl == url));
+            const bool samePath = !fileName.isEmpty()
+                                  && QDir::cleanPath(rec->saveDir) == cleanSaveDir
+                                  && rec->fileName == fileName;
+            if (sameUrl || samePath) {
+                matched = rec;
+                break;
+            }
+        }
+
+        const QString effectiveName = !fileName.isEmpty()
+                                          ? fileName
+                                          : (matched && !matched->fileName.isEmpty() ? matched->fileName : QString());
+        QString existingPath;
+        bool onDisk = false;
+        if (!effectiveName.isEmpty()) {
+            const QString candidate = QDir(saveDir).filePath(effectiveName);
+            if (QFileInfo::exists(candidate) || QFileInfo::exists(candidate + QStringLiteral(".cascadepart"))) {
+                onDisk = true;
+                existingPath = candidate;
+            }
+        }
+        if (matched && !matched->fileName.isEmpty()) {
+            const QString matchedPath = QDir(matched->saveDir).filePath(matched->fileName);
+            if (QFileInfo::exists(matchedPath)
+                || (!matched->partPath.isEmpty() && QFileInfo::exists(matched->partPath))) {
+                onDisk = true;
+                if (existingPath.isEmpty())
+                    existingPath = matchedPath;
+            }
+        }
+
+        if (matched || onDisk) {
+            QVariantMap pending = fields;
+            pending.insert(QStringLiteral("url"), url);
+            pending.insert(QStringLiteral("saveDir"), saveDir);
+            if (!effectiveName.isEmpty())
+                pending.insert(QStringLiteral("fileName"), effectiveName);
+
+            const QString displayName = effectiveName.isEmpty() ? hostOf(url) : effectiveName;
+            const QString fallbackPath = !existingPath.isEmpty()
+                                             ? existingPath
+                                             : (!effectiveName.isEmpty() ? QDir(saveDir).filePath(effectiveName) : saveDir);
+            qint64 existingSize = -1;
+            if (!existingPath.isEmpty() && QFileInfo::exists(existingPath))
+                existingSize = QFileInfo(existingPath).size();
+            else if (matched)
+                existingSize = matched->size;
+
+            QVariantMap info;
+            info.insert(QStringLiteral("fileName"), displayName);
+            info.insert(QStringLiteral("url"), url);
+            info.insert(QStringLiteral("saveDir"), saveDir);
+            info.insert(QStringLiteral("existingPath"), fallbackPath);
+            info.insert(QStringLiteral("existingId"), matched ? matched->id : QString());
+            info.insert(QStringLiteral("existingStatus"), matched ? matched->status : QString());
+            info.insert(QStringLiteral("existingSize"), existingSize);
+            info.insert(QStringLiteral("inList"), matched != nullptr);
+            info.insert(QStringLiteral("onDisk"), onDisk);
+            info.insert(QStringLiteral("suggestedName"),
+                        suggestRedownloadName(saveDir, effectiveName.isEmpty() ? QStringLiteral("download") : effectiveName));
+
+            m_pendingDuplicateFields = pending;
+            m_pendingDuplicateInfo = info;
+            emit duplicateDetected(info);
+            return {};
+        }
+    }
+
     Record record;
     record.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     record.url = url;
@@ -1136,6 +1215,8 @@ QString Backend::addDownload(const QVariantMap &fields) {
     record.videoFormat = fields.value(QStringLiteral("formatId")).toString();
     record.videoTitle = fields.value(QStringLiteral("title")).toString();
     record.audioOnly = fields.value(QStringLiteral("audioOnly")).toBool();
+    if (!resolution.isEmpty())
+        record.duplicateAction = resolution;
 
     m_records.insert(record.id, record);
     m_order.prepend(record.id);
@@ -1144,7 +1225,6 @@ QString Backend::addDownload(const QVariantMap &fields) {
     m_selected = record.id;
     emit selectionChanged();
     updateDetail();
-    const QString source = fields.value(QStringLiteral("source")).toString();
     if (source != QStringLiteral("batch"))
         notify(tr("Added %1").arg(record.fileName), QStringLiteral("info"));
     if (fields.value(QStringLiteral("start"), true).toBool())
@@ -1164,6 +1244,112 @@ QString Backend::acceptDownload(const QVariantMap &fields) {
 
 void Backend::dismissPendingDownload() {
     m_pendingDownload.clear();
+}
+
+QString Backend::suggestRedownloadName(const QString &directory, const QString &fileName) const {
+    const QString clean = cleanFileName(fileName);
+    const QString baseName = clean.isEmpty() ? QStringLiteral("download") : clean;
+    QString stem = baseName;
+    QString ext;
+    static const QStringList compoundExts = {
+        QStringLiteral(".tar.gz"),  QStringLiteral(".tar.xz"),  QStringLiteral(".tar.bz2"),
+        QStringLiteral(".tar.zst"), QStringLiteral(".tar.lz4"), QStringLiteral(".tar.lz")
+    };
+    const QString lower = baseName.toLower();
+    for (const QString &ce : compoundExts) {
+        if (lower.endsWith(ce) && baseName.size() > ce.size()) {
+            stem = baseName.left(baseName.size() - ce.size());
+            ext = baseName.right(ce.size());
+            break;
+        }
+    }
+    if (ext.isEmpty()) {
+        const int dot = baseName.lastIndexOf('.');
+        if (dot > 0) {
+            stem = baseName.left(dot);
+            ext = baseName.mid(dot);
+        }
+    }
+    static const QRegularExpression existingTag(QStringLiteral("\\s*\\(redownload(?:\\s+\\d+)?\\)$"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    stem.remove(existingTag);
+    if (stem.isEmpty())
+        stem = QStringLiteral("download");
+
+    const QString cleanDir = QDir::cleanPath(directory);
+    const auto isTaken = [&](const QString &candidate) {
+        const QString full = QDir(directory).filePath(candidate);
+        if (QFileInfo::exists(full) || QFileInfo::exists(full + QStringLiteral(".cascadepart")))
+            return true;
+        for (const Record &rec : m_records) {
+            if (QDir::cleanPath(rec.saveDir) == cleanDir && rec.fileName == candidate)
+                return true;
+        }
+        return false;
+    };
+
+    QString first = QStringLiteral("%1 (redownload)%2").arg(stem, ext);
+    if (!isTaken(first))
+        return first;
+    for (int i = 2; i < 10000; ++i) {
+        const QString candidate = QStringLiteral("%1 (redownload %2)%3").arg(stem).arg(i).arg(ext);
+        if (!isTaken(candidate))
+            return candidate;
+    }
+    return first;
+}
+
+QString Backend::resolveDuplicate(const QString &action, const QString &customName) {
+    if (m_pendingDuplicateFields.isEmpty())
+        return {};
+    QVariantMap fields = m_pendingDuplicateFields;
+    const QVariantMap info = m_pendingDuplicateInfo;
+    m_pendingDuplicateFields.clear();
+    m_pendingDuplicateInfo.clear();
+
+    if (action == QStringLiteral("skip") || action == QStringLiteral("ignore") || action.isEmpty())
+        return {};
+
+    if (action == QStringLiteral("overwrite")) {
+        const QString existingId = info.value(QStringLiteral("existingId")).toString();
+        const QString existingPath = info.value(QStringLiteral("existingPath")).toString();
+        if (!existingId.isEmpty())
+            removeDownload(existingId, true);
+        if (!existingPath.isEmpty()) {
+            const QString cleanExisting = QDir::cleanPath(existingPath);
+            QStringList duplicateIds;
+            for (const QString &id : m_order) {
+                const Record *rec = this->record(id);
+                if (rec && QDir::cleanPath(QDir(rec->saveDir).filePath(rec->fileName)) == cleanExisting)
+                    duplicateIds << id;
+            }
+            for (const QString &id : duplicateIds)
+                removeDownload(id, true);
+            if (QFileInfo::exists(existingPath))
+                QFile::remove(existingPath);
+            if (QFileInfo::exists(existingPath + QStringLiteral(".cascadepart")))
+                QFile::remove(existingPath + QStringLiteral(".cascadepart"));
+        }
+        fields.insert(QStringLiteral("duplicateResolution"), QStringLiteral("overwrite"));
+        return addDownload(fields);
+    }
+
+    if (action == QStringLiteral("rename")) {
+        QString chosen = cleanFileName(customName);
+        if (chosen.isEmpty())
+            chosen = info.value(QStringLiteral("suggestedName")).toString();
+        fields.insert(QStringLiteral("fileName"), chosen);
+        fields.remove(QStringLiteral("filename"));
+        fields.insert(QStringLiteral("duplicateResolution"), QStringLiteral("rename_custom"));
+        return addDownload(fields);
+    }
+
+    return {};
+}
+
+void Backend::dismissDuplicate() {
+    m_pendingDuplicateFields.clear();
+    m_pendingDuplicateInfo.clear();
 }
 
 void Backend::setThemeTokens(const QVariantMap &tokens) {
@@ -1713,7 +1899,12 @@ DownloadSpec Backend::specFor(const Record &record) const {
     spec.embedSubtitles = m_settings.value(QStringLiteral("embedSubtitles"), false).toBool();
     spec.embedThumbnail = m_settings.value(QStringLiteral("embedThumbnail"), false).toBool();
     spec.embedMetadata = m_settings.value(QStringLiteral("embedMetadata"), true).toBool();
-    spec.duplicateAction = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("rename")).toString();
+    QString dupAction = record.duplicateAction.isEmpty()
+                            ? m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString()
+                            : record.duplicateAction;
+    if (dupAction == QStringLiteral("ask"))
+        dupAction = QStringLiteral("rename");
+    spec.duplicateAction = dupAction;
     spec.maxRetries = m_settings.value(QStringLiteral("maxRetries"), 12).toInt();
     spec.connectTimeout = m_settings.value(QStringLiteral("connectTimeout"), 25).toInt();
     spec.proxyMode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
