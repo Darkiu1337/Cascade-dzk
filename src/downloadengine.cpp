@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QUrl>
 #include <QtMath>
 
@@ -1229,6 +1230,19 @@ void DownloadEngine::tick() {
     for (Job *job : QList<Job *>(m_jobs.values())) {
         if (!job || job->paused || job->canceled)
             continue;
+        if (job->process) {
+            // yt-dlp jobs report their own received bytes & speed directly from
+            // stdout/stderr; never run HTTP curl scheduling or overwrite speed here.
+            if (moment - job->lastTick >= kProgressMs) {
+                job->lastTick = moment;
+                if (job->state == QStringLiteral("downloading") && job->speed > 0) {
+                    job->speedHistory.append(job->speed);
+                    while (job->speedHistory.size() > 80)
+                        job->speedHistory.removeFirst();
+                }
+            }
+            continue;
+        }
         if (job->state == QStringLiteral("downloading")) {
             if (job->retryAt > 0 && job->retryAt <= moment)
                 job->retryAt = 0;
@@ -1407,8 +1421,9 @@ void DownloadEngine::startVideo(Job *job) {
     args << QStringLiteral("--no-warnings") << QStringLiteral("--no-playlist")
          << QStringLiteral("--newline") << QStringLiteral("--no-mtime")
          << QStringLiteral("--progress")
+         << QStringLiteral("--concurrent-fragments") << QStringLiteral("4")
          << QStringLiteral("--progress-template")
-         << QStringLiteral("download:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s")
+         << QStringLiteral("download:cascade:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s")
          << QStringLiteral("--print") << QStringLiteral("after_move:filepath");
     if (job->spec.audioOnly) {
         const QString audioFmt = job->spec.audioFormat.isEmpty() ? QStringLiteral("mp3") : job->spec.audioFormat;
@@ -1427,13 +1442,48 @@ void DownloadEngine::startVideo(Job *job) {
         args << QStringLiteral("--embed-thumbnail");
     if (job->spec.embedSubtitles && !job->spec.audioOnly)
         args << QStringLiteral("--write-subs") << QStringLiteral("--embed-subs") << QStringLiteral("--sub-langs") << QStringLiteral("all,-live_chat");
+    const qint64 rateCap = (job->speedLimit > 0 && m_globalLimit > 0)
+                               ? qMin(job->speedLimit, m_globalLimit)
+                               : qMax(job->speedLimit, m_globalLimit);
+    if (rateCap > 0)
+        args << QStringLiteral("--limit-rate") << QString::number(qMax<qint64>(1024, rateCap));
     if (job->spec.proxyMode == QStringLiteral("none"))
         args << QStringLiteral("--proxy") << QStringLiteral("");
     else if (job->spec.proxyMode == QStringLiteral("custom") && !job->spec.proxyUrl.trimmed().isEmpty())
         args << QStringLiteral("--proxy") << job->spec.proxyUrl.trimmed();
     args << QStringLiteral("-o") << QStringLiteral("%(title).180B [%(id)s].%(ext)s");
-    if (!job->spec.cookies.isEmpty())
-        args << QStringLiteral("--add-header") << QStringLiteral("Cookie:") + job->spec.cookies;
+    // Pass browser cookies via a scoped Netscape cookie file instead of --add-header Cookie:,
+    // so YouTube/CDN requests to secondary domains (googlevideo.com) are never broken.
+    if (!job->spec.cookies.isEmpty()) {
+        const QString host = QUrl(job->spec.url).host().toLower();
+        if (!host.isEmpty()) {
+            const QStringList parts = host.split('.');
+            const QString domain = parts.size() >= 2
+                                       ? QStringLiteral(".") + parts.at(parts.size() - 2) + QStringLiteral(".") + parts.last()
+                                       : host;
+            auto *cookieFile = new QTemporaryFile(QDir::tempPath() + QStringLiteral("/cascade-cookies-XXXXXX.txt"),
+                                                  job->process);
+            cookieFile->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            if (cookieFile->open()) {
+                cookieFile->write("# Netscape HTTP Cookie File\n");
+                for (const QString &pair : job->spec.cookies.split(';')) {
+                    const QString trimmed = pair.trimmed();
+                    const int eq = trimmed.indexOf('=');
+                    if (eq <= 0)
+                        continue;
+                    const QString k = trimmed.left(eq).trimmed();
+                    const QString v = trimmed.mid(eq + 1).trimmed();
+                    if (k.isEmpty())
+                        continue;
+                    const QString line = QStringLiteral("%1\tTRUE\t/\tTRUE\t0\t%2\t%3\n").arg(domain, k, v);
+                    cookieFile->write(line.toUtf8());
+                }
+                cookieFile->flush();
+                cookieFile->close();
+                args << QStringLiteral("--cookies") << cookieFile->fileName();
+            }
+        }
+    }
     if (!job->spec.referrer.isEmpty())
         args << QStringLiteral("--add-header") << QStringLiteral("Referer:") + job->spec.referrer;
     if (!job->spec.userAgent.isEmpty())
@@ -1446,7 +1496,29 @@ void DownloadEngine::startVideo(Job *job) {
     args << job->spec.url;
     job->process->setArguments(args);
 
-    connect(job->process, &QProcess::readyReadStandardOutput, this, [this, job] {
+    auto handleProgressLine = [this, job](const QByteArray &line) -> bool {
+        if (!line.startsWith("cascade:"))
+            return false;
+        const QList<QByteArray> parts = line.mid(8).split('|');
+        if (parts.size() >= 3) {
+            const QByteArray p0 = parts.at(0).trimmed();
+            const QByteArray p1 = parts.at(1).trimmed();
+            const QByteArray p2 = parts.at(2).trimmed();
+            if (p0 != "NA" && !p0.isEmpty())
+                job->received = qMax<qint64>(0, static_cast<qint64>(p0.toDouble()));
+            if (p1 != "NA" && !p1.isEmpty()) {
+                const qint64 total = static_cast<qint64>(p1.toDouble());
+                if (total > 0)
+                    job->size = total;
+            }
+            if (p2 != "NA" && !p2.isEmpty())
+                job->speed = qMax(0.0, p2.toDouble());
+            emitProgress(job);
+        }
+        return true;
+    };
+
+    connect(job->process, &QProcess::readyReadStandardOutput, this, [this, job, handleProgressLine] {
         if (!m_jobs.contains(job->spec.id))
             return;
         job->processOut += job->process->readAllStandardOutput();
@@ -1456,28 +1528,22 @@ void DownloadEngine::startVideo(Job *job) {
                 break;
             const QByteArray line = job->processOut.left(newline).trimmed();
             job->processOut.remove(0, newline + 1);
-            if (line.startsWith("download:")) {
-                const QList<QByteArray> parts = line.mid(9).split('|');
-                if (parts.size() >= 3) {
-                    const qint64 done = parts.at(0).trimmed() == "NA" ? job->received : parts.at(0).toLongLong();
-                    const qint64 total = parts.at(1).trimmed() == "NA" ? job->size : parts.at(1).toLongLong();
-                    const double speed = parts.at(2).trimmed() == "NA" ? 0 : parts.at(2).toDouble();
-                    job->received = qMax<qint64>(0, done);
-                    if (total > 0)
-                        job->size = total;
-                    job->speed = speed;
-                    job->lastBytes = job->received;
-                    job->lastTick = now();
-                }
-            } else if (!line.isEmpty() && line.startsWith('/') && QFileInfo::exists(QString::fromUtf8(line))) {
+            if (handleProgressLine(line))
+                continue;
+            if (!line.isEmpty() && line.startsWith('/') && QFileInfo::exists(QString::fromUtf8(line)))
                 job->videoPath = QString::fromUtf8(line);
-            }
         }
     });
-    connect(job->process, &QProcess::readyReadStandardError, this, [this, job] {
+    connect(job->process, &QProcess::readyReadStandardError, this, [this, job, handleProgressLine] {
         if (!m_jobs.contains(job->spec.id))
             return;
-        job->processErr += job->process->readAllStandardError();
+        const QByteArray chunk = job->process->readAllStandardError();
+        for (const QByteArray &raw : chunk.split('\n')) {
+            const QByteArray line = raw.trimmed();
+            if (line.isEmpty() || handleProgressLine(line))
+                continue;
+            job->processErr += line + '\n';
+        }
         if (job->processErr.size() > 8192)
             job->processErr = job->processErr.right(8192);
     });

@@ -25,6 +25,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QUrl>
 #include <QUuid>
 #include <QVariant>
@@ -2112,8 +2113,40 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
     process->setProcessEnvironment(env);
     QStringList args{QStringLiteral("-J"), QStringLiteral("--no-warnings"), QStringLiteral("--no-playlist"),
                      QStringLiteral("--skip-download")};
-    if (!cookies.isEmpty())
-        args << QStringLiteral("--add-header") << QStringLiteral("Cookie:") + cookies;
+    const QString proxyMode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
+    const QString proxyUrl = m_settings.value(QStringLiteral("proxyUrl")).toString().trimmed();
+    if (proxyMode == QStringLiteral("none"))
+        args << QStringLiteral("--proxy") << QStringLiteral("");
+    else if (proxyMode == QStringLiteral("custom") && !proxyUrl.isEmpty())
+        args << QStringLiteral("--proxy") << proxyUrl;
+    if (!cookies.isEmpty()) {
+        const QString host = QUrl(url).host().toLower();
+        if (!host.isEmpty()) {
+            const QStringList parts = host.split('.');
+            const QString domain = parts.size() >= 2
+                                       ? QStringLiteral(".") + parts.at(parts.size() - 2) + QStringLiteral(".") + parts.last()
+                                       : host;
+            auto *cookieFile = new QTemporaryFile(QDir::tempPath() + QStringLiteral("/cascade-probe-XXXXXX.txt"),
+                                                  process);
+            cookieFile->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            if (cookieFile->open()) {
+                cookieFile->write("# Netscape HTTP Cookie File\n");
+                for (const QString &pair : cookies.split(';')) {
+                    const QString trimmed = pair.trimmed();
+                    const int eq = trimmed.indexOf('=');
+                    if (eq <= 0)
+                        continue;
+                    const QString k = trimmed.left(eq).trimmed();
+                    const QString v = trimmed.mid(eq + 1).trimmed();
+                    if (!k.isEmpty())
+                        cookieFile->write(QStringLiteral("%1\tTRUE\t/\tTRUE\t0\t%2\t%3\n").arg(domain, k, v).toUtf8());
+                }
+                cookieFile->flush();
+                cookieFile->close();
+                args << QStringLiteral("--cookies") << cookieFile->fileName();
+            }
+        }
+    }
     if (!userAgent.isEmpty())
         args << QStringLiteral("--user-agent") << userAgent;
     args << url;

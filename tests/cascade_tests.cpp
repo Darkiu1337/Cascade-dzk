@@ -552,6 +552,31 @@ private slots:
         qunsetenv("CASCADE_CONFIG_DIR");
     }
 
+    void engineDownloadsVideoViaYtDlpAndReportsProgress() {
+        if (QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty())
+            QSKIP("yt-dlp not installed");
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        backend.setSetting(QStringLiteral("embedMetadata"), false);
+        const QString url = QStringLiteral("http://127.0.0.1:%1/sample.mp4").arg(server.serverPort());
+        const QString id = backend.addVideoDownload({{QStringLiteral("pageUrl"), url},
+                                                     {QStringLiteral("saveDir"), data.path()},
+                                                     {QStringLiteral("title"), QStringLiteral("Local Video")},
+                                                     {QStringLiteral("formatId"), QStringLiteral("best")}});
+        QVERIFY(!id.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(backend.rowForDownload(id)), Backend::StatusRole).toString(),
+                                  QStringLiteral("completed"), 10000);
+        const qint64 received = backend.data(backend.index(backend.rowForDownload(id)), Backend::ReceivedRole).toLongLong();
+        QCOMPARE(received, qint64(server.payload().size()));
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
     void videoJsonParsesYtDlpFormatIds() {
         const QByteArray sample =
             "{"
