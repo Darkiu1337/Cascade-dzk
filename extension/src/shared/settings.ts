@@ -1,4 +1,5 @@
 import type { BypassKey, CaptureSettings } from './protocol';
+import { type ThemePalette, normalizeTheme } from './theme';
 
 /** IDM-like default extension list. */
 export const DEFAULT_EXTENSIONS = (
@@ -118,6 +119,8 @@ export interface StoredState {
   /** `app`: settings follow the app (refreshed on every hello); `local`: user edited them in Options. */
   settingsSource: 'app' | 'local';
   appVersion?: string;
+  /** Live palette synced from Cascade (Omarchy or Cascade Midnight). */
+  theme?: ThemePalette;
 }
 
 export const STATE_KEY = 'cascade.state';
@@ -130,10 +133,12 @@ export function normalizeState(raw: unknown): StoredState {
   const d = defaultState();
   if (!raw || typeof raw !== 'object') return d;
   const r = raw as Record<string, unknown>;
+  const theme = normalizeTheme(r.theme);
   return {
     settings: normalizeSettings(r.settings),
     paused: typeof r.paused === 'boolean' ? r.paused : d.paused,
     settingsSource: r.settingsSource === 'local' ? 'local' : 'app',
     ...(typeof r.appVersion === 'string' ? { appVersion: r.appVersion } : {}),
+    ...(theme ? { theme } : {}),
   };
 }

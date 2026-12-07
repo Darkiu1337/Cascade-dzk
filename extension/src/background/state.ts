@@ -3,6 +3,7 @@ import type { NativeError } from '../shared/correlator';
 import type { ConnectionInfo } from '../shared/messages';
 import type { CaptureSettings } from '../shared/protocol';
 import { STATE_KEY, type StoredState, defaultState, normalizeSettings, normalizeState } from '../shared/settings';
+import { normalizeTheme, themesEqual } from '../shared/theme';
 
 let cached: StoredState | null = null;
 let loading: Promise<StoredState> | null = null;
@@ -33,7 +34,12 @@ export async function updateState(patch: Partial<StoredState>): Promise<StoredSt
 }
 
 /** Settings from the app's hello reply; ignored while the user has local overrides. */
-export async function applyAppSettings(partial: Partial<CaptureSettings> | undefined, appVersion?: string, force = false): Promise<void> {
+export async function applyAppSettings(
+  partial: Partial<CaptureSettings> | undefined,
+  appVersion?: string,
+  force = false,
+  rawTheme?: unknown,
+): Promise<void> {
   const cur = await getState();
   const patch: Partial<StoredState> = {};
   if (appVersion) patch.appVersion = appVersion;
@@ -41,7 +47,17 @@ export async function applyAppSettings(partial: Partial<CaptureSettings> | undef
     patch.settings = normalizeSettings(partial);
     patch.settingsSource = 'app';
   }
+  const theme = normalizeTheme(rawTheme);
+  if (theme && !themesEqual(cur.theme, theme)) patch.theme = theme;
   if (Object.keys(patch).length) await updateState(patch);
+}
+
+/** Updates only the live theme palette when any native reply carries one. */
+export async function applyAppTheme(rawTheme: unknown): Promise<void> {
+  const theme = normalizeTheme(rawTheme);
+  if (!theme) return;
+  const cur = await getState();
+  if (!themesEqual(cur.theme, theme)) await updateState({ theme });
 }
 
 // Keep the cache coherent when Options/another context writes storage.

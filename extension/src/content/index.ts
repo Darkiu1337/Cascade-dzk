@@ -25,6 +25,7 @@ if (!window.__cascadeContentLoaded && isContextValid()) {
     setBypassKey(st.settings.bypassKey);
     button.setVideoSites(st.settings.videoSites);
     button.setStyle(st.settings.videoButtonStyle);
+    button.setTheme(st.theme);
     const enable = () => {
       if (!isContextValid()) return;
       button.setEnabled(st.settings.showVideoButton && !isExcluded([location.href], st.settings.excludedSites));

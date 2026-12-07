@@ -1152,6 +1152,10 @@ void Backend::dismissPendingDownload() {
     m_pendingDownload.clear();
 }
 
+void Backend::setThemeTokens(const QVariantMap &tokens) {
+    m_themeTokens = tokens;
+}
+
 int Backend::addBatchText(const QString &text, const QString &saveDir) {
     const QStringList tokens = text.split(QRegularExpression(QStringLiteral("[\\s]+")), Qt::SkipEmptyParts);
     int count = 0;
@@ -1887,6 +1891,8 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
         answer.insert(QStringLiteral("protocol"), 1);
         answer.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(captureSettings()));
+        if (!m_themeTokens.isEmpty())
+            answer.insert(QStringLiteral("theme"), QJsonObject::fromVariantMap(m_themeTokens));
         reply(answer);
         return;
     }
@@ -1899,6 +1905,8 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
         answer.insert(QStringLiteral("captureEnabled"),
                       captureSettings().value(QStringLiteral("captureEnabled")).toBool());
+        if (!m_themeTokens.isEmpty())
+            answer.insert(QStringLiteral("theme"), QJsonObject::fromVariantMap(m_themeTokens));
         reply(answer);
         return;
     }

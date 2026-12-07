@@ -3,8 +3,14 @@ import { api, sendInternal } from '../shared/api';
 import { cascadeMark } from '../shared/icons';
 import type { CaptureSettings } from '../shared/protocol';
 import { DEFAULT_SETTINGS, STATE_KEY, type StoredState, normalizeState } from '../shared/settings';
+import { applyTheme } from '../shared/theme';
 
 localizeDocument();
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[STATE_KEY]) {
+    applyTheme(document.documentElement, normalizeState(changes[STATE_KEY].newValue).theme);
+  }
+});
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = $<HTMLFormElement>('form');
@@ -53,6 +59,7 @@ function read(): Partial<CaptureSettings> {
 async function load(): Promise<void> {
   const r = await api.storage.local.get(STATE_KEY);
   const st = normalizeState(r[STATE_KEY]);
+  applyTheme(document.documentElement, st.theme);
   fill(st.settings, st);
 }
 

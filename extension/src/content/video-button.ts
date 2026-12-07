@@ -5,6 +5,7 @@ import { t } from '../shared/i18n';
  * video sites, sniffed streams elsewhere.
  */
 import { isContextValid, sendInternal } from '../shared/api';
+import { type ThemePalette, applyTheme } from '../shared/theme';
 import { icons, cascadeMark } from '../shared/icons';
 import { type ElementSource, elementSources, linkedinCommentaryPath, linkedinPostPath, postUrl } from '../shared/media';
 import { isVideoSite } from '../shared/rules';
@@ -161,6 +162,7 @@ export class VideoButton {
   private contextOnly = false;
   private enabled = false;
   private compact = false;
+  private theme: ThemePalette | undefined;
   private videoSites: string[] = [];
   private observer: MutationObserver | null = null;
   private cache = new Map<string, { at: number; res: Promise<VideoOptionsResult | undefined> }>();
@@ -177,6 +179,12 @@ export class VideoButton {
     this.compact = style === 'compact';
     this.wrap?.classList.toggle('compact', this.compact);
     if (this.current) this.position();
+  }
+
+  /** Syncs the in-page button and quality menu with Cascade's live desktop theme. */
+  setTheme(theme: ThemePalette | undefined): void {
+    this.theme = theme;
+    applyTheme(this.wrap, theme);
   }
 
   setEnabled(on: boolean): void {
@@ -293,6 +301,7 @@ export class VideoButton {
     }
     this.wrap = document.createElement('div');
     this.wrap.className = this.compact ? 'wrap compact' : 'wrap';
+    applyTheme(this.wrap, this.theme);
     this.wrap.inert = true;
     this.wrap.innerHTML = `
       <div class="controls">

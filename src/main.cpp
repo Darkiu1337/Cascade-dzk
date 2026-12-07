@@ -81,7 +81,30 @@ int main(int argc, char *argv[]) {
     }
 
     Backend backend;
+    const auto syncThemeTokens = [&]() {
+        QVariantMap tokens;
+        tokens.insert(QStringLiteral("light"), theme.light());
+        tokens.insert(QStringLiteral("bg"), theme.background().name());
+        tokens.insert(QStringLiteral("sidebar"), theme.sidebar().name());
+        tokens.insert(QStringLiteral("surface"), theme.surface().name());
+        tokens.insert(QStringLiteral("surfaceRaised"), theme.surfaceRaised().name());
+        tokens.insert(QStringLiteral("surfaceHover"), theme.surfaceHover().name());
+        tokens.insert(QStringLiteral("border"), theme.border().name());
+        tokens.insert(QStringLiteral("borderStrong"), theme.borderStrong().name());
+        tokens.insert(QStringLiteral("text"), theme.foreground().name());
+        tokens.insert(QStringLiteral("muted"), theme.muted().name());
+        tokens.insert(QStringLiteral("accent"), theme.accent().name());
+        tokens.insert(QStringLiteral("accentHover"), theme.accentHover().name());
+        tokens.insert(QStringLiteral("accentText"), theme.accentForeground().name());
+        tokens.insert(QStringLiteral("accentSecondary"), theme.accentSecondary().name());
+        tokens.insert(QStringLiteral("ok"), theme.success().name());
+        tokens.insert(QStringLiteral("warn"), theme.warning().name());
+        tokens.insert(QStringLiteral("bad"), theme.danger().name());
+        backend.setThemeTokens(tokens);
+    };
     theme.setMode(backend.themeMode());
+    syncThemeTokens();
+    QObject::connect(&theme, &Theme::changed, &backend, syncThemeTokens);
     QObject::connect(&backend, &Backend::settingsChanged, &theme, [&] {
         theme.setMode(backend.themeMode());
     });

@@ -153,6 +153,7 @@ public:
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void dismissPendingDownload();
     Q_INVOKABLE QVariantMap pendingDownload() const { return m_pendingDownload; }
+    void setThemeTokens(const QVariantMap &tokens);
 
     static QJsonObject parseVideoJson(const QByteArray &json);
 
@@ -259,6 +260,7 @@ private:
     QVariantMap m_settings;
     QVariantMap m_detail;
     QVariantMap m_pendingDownload;
+    QVariantMap m_themeTokens;
     QString m_selected;
     QString m_filter = QStringLiteral("all");
     QString m_category = QStringLiteral("all");

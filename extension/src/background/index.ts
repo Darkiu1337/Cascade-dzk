@@ -16,7 +16,7 @@ import { createMenus, handleMenuClick, initMenus, sendSingleLink } from './menus
 import { native } from './native';
 import { initRequestTracking } from './requests';
 import { clearTab, getTabMedia, initSniffer, onTabMediaChanged } from './sniffer';
-import { applyAppSettings, getConnection, getState, markConnected, markFailure, onConnectionChange, updateState } from './state';
+import { applyAppSettings, applyAppTheme, getConnection, getState, markConnected, markFailure, onConnectionChange, updateState } from './state';
 import { isAllowedSender } from './sender';
 import { downloadMedia, sendVideo, videoOptions } from './video';
 
@@ -28,6 +28,7 @@ native.onResult((ok, err, reply) => {
   if (ok) {
     const app = reply?.app as { version?: string } | undefined;
     markConnected(app?.version);
+    if (reply?.theme) void applyAppTheme(reply.theme);
   } else if (err) {
     markFailure(err);
   }
@@ -61,7 +62,7 @@ async function hello(noLaunch = true, forceSettings = false): Promise<void> {
     { type: 'hello', protocol: PROTOCOL_VERSION, version: EXTENSION_VERSION, browser: detectBrowser(), userAgent: userAgent(), ...(kind ? { installType: kind } : {}) },
     { noLaunch, timeoutMs: noLaunch ? 4000 : 12000 },
   );
-  await applyAppSettings(reply.settings, reply.app?.version, forceSettings);
+  await applyAppSettings(reply.settings, reply.app?.version, forceSettings, (reply as { theme?: unknown }).theme);
 }
 
 function helloQuietly(): void {

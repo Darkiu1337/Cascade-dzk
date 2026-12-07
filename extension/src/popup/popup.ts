@@ -4,8 +4,20 @@ import { icons, cascadeMark } from '../shared/icons';
 import { type MediaItem, type StreamFamily, groupStreams, humanSize, variantLabel } from '../shared/media';
 import type { ActionResult, ConnectionInfo, PopupState } from '../shared/messages';
 import type { BatchKind } from '../shared/protocol';
+import { STATE_KEY, normalizeState } from '../shared/settings';
+import { applyTheme } from '../shared/theme';
 
 setDocumentLanguage();
+// Apply cached live theme immediately so the popup never flashes a stale palette.
+api.storage.local
+  .get(STATE_KEY)
+  .then((r) => applyTheme(document.documentElement, normalizeState(r[STATE_KEY]).theme))
+  .catch(() => {});
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[STATE_KEY]) {
+    applyTheme(document.documentElement, normalizeState(changes[STATE_KEY].newValue).theme);
+  }
+});
 
 const app = document.getElementById('app')!;
 let tabId = -1;
@@ -134,6 +146,7 @@ async function load(): Promise<void> {
   const s = await sendInternal<PopupState>({ kind: 'popupState', tabId });
   if (s) {
     state = s;
+    applyTheme(document.documentElement, s.state.theme);
     render();
   }
 }
