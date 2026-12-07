@@ -1495,16 +1495,21 @@ void Backend::openDownloadFolder() {
 }
 
 bool Backend::browserHostInstalled() const {
-    const QString chrome = QDir::homePath()
-                           + QStringLiteral("/.config/google-chrome/NativeMessagingHosts/dev.cascade.host.json");
-    const QString chromium = QDir::homePath()
-                             + QStringLiteral("/.config/chromium/NativeMessagingHosts/dev.cascade.host.json");
-    return QFileInfo::exists(chrome) || QFileInfo::exists(chromium);
+    const QString home = QDir::homePath();
+    const QStringList browsers{
+        QStringLiteral("google-chrome"), QStringLiteral("chromium"), QStringLiteral("BraveSoftware/Brave-Browser"),
+        QStringLiteral("microsoft-edge"), QStringLiteral("vivaldi"), QStringLiteral("opera"), QStringLiteral("helium")};
+    for (const QString &browser : browsers) {
+        if (QFileInfo::exists(home + QStringLiteral("/.config/") + browser
+                              + QStringLiteral("/NativeMessagingHosts/dev.cascade.host.json")))
+            return true;
+    }
+    return QFileInfo::exists(home + QStringLiteral("/.mozilla/native-messaging-hosts/dev.cascade.host.json"));
 }
 
 QString Backend::extensionPath() const {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-           + QStringLiteral("/cascade/extension/chromium");
+           + QStringLiteral("/cascade/extension");
 }
 
 bool Backend::installBrowserHost() {

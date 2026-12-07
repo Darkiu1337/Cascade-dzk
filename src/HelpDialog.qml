@@ -84,7 +84,7 @@ AppDialog {
         }
         Label {
             Layout.fillWidth: true
-            text: qsTr("Settings › Browser has “Open extension folder”. In Chrome or Brave, open chrome://extensions, turn on Developer mode, choose Load unpacked and pick that folder. Firefox: about:debugging → This Firefox → Load Temporary Add-on → manifest.json.")
+            text: qsTr("Settings › Browser has “Open extension folder”. In Chrome or Brave, open chrome://extensions, turn on Developer mode, choose Load unpacked and pick the chromium folder. Firefox: about:debugging → This Firefox → Load Temporary Add-on → firefox/manifest.json.")
             color: theme.colors.muted
             font.pixelSize: 10
             wrapMode: Text.Wrap
