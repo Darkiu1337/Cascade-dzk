@@ -754,6 +754,7 @@ private slots:
         auto *prompt = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(prompt);
         QVERIFY(prompt->flags().testFlag(Qt::Dialog));
+        QVERIFY(prompt->flags().testFlag(Qt::FramelessWindowHint));
         QCOMPARE(prompt->minimumWidth(), prompt->maximumWidth());
         QCOMPARE(prompt->minimumHeight(), prompt->maximumHeight());
 
@@ -763,8 +764,8 @@ private slots:
         payload.insert(QStringLiteral("fileSize"), 42 * 1024 * 1024);
         payload.insert(QStringLiteral("mime"), QStringLiteral("application/gzip"));
         QMetaObject::invokeMethod(prompt, "openBrowser", Q_ARG(QVariant, QVariant::fromValue(payload)));
+        QTRY_VERIFY(prompt->isVisible());
         QVERIFY(QTest::qWaitForWindowExposed(prompt));
-        QVERIFY(prompt->isVisible());
         QMetaObject::invokeMethod(prompt, "dismiss");
         QTRY_VERIFY(!prompt->isVisible());
 

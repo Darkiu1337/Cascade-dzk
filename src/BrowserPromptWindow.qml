@@ -14,7 +14,11 @@ ApplicationWindow {
     property bool showAdvanced: false
     property bool acceptedOnce: false
     readonly property int baseWidth: 540
-    readonly property int computedHeight: Math.max(360, Math.round(bodyCol.implicitHeight + 126))
+    readonly property int baseCollapsedHeight: 432
+    readonly property int baseExpandedHeight: 616
+    readonly property int computedHeight: showAdvanced
+                                          ? Math.max(baseExpandedHeight, Math.ceil(bodyCol.implicitHeight + 128))
+                                          : Math.max(baseCollapsedHeight, Math.ceil(bodyCol.implicitHeight + 128))
 
     property var categories: [
         { key: "Auto", label: qsTr("Automatic") },
@@ -29,7 +33,7 @@ ApplicationWindow {
 
     signal openMainRequested()
 
-    flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
+    flags: Qt.Dialog | Qt.FramelessWindowHint
     visible: false
     title: qsTr("Download this file") + " — Cascade"
     color: theme.surface
@@ -60,10 +64,10 @@ ApplicationWindow {
         cookiesField.text = context.cookies || ""
         speedLimitBox.currentIndex = 0
         startPausedSwitch.checked = false
-        show()
-        raise()
-        requestActivate()
         Qt.callLater(function() {
+            show()
+            raise()
+            requestActivate()
             nameField.forceActiveFocus()
             nameField.selectAll()
         })
@@ -121,8 +125,15 @@ ApplicationWindow {
         }
     }
 
+    Rectangle {
+        anchors.fill: parent
+        color: theme.surface
+        border.width: 1
+        border.color: theme.borderStrong
+
     ColumnLayout {
         anchors.fill: parent
+        anchors.margins: 1
         spacing: 0
 
         // Signature 2px gradient strip
@@ -137,15 +148,20 @@ ApplicationWindow {
             }
         }
 
-        // Compact header
+        // Compact draggable header (no system titlebar)
         Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 46
 
+            DragHandler {
+                target: null
+                onActiveChanged: if (active) promptWin.startSystemMove()
+            }
+
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 18
-                anchors.rightMargin: 12
+                anchors.leftMargin: 16
+                anchors.rightMargin: 10
                 spacing: 8
 
                 Image {
@@ -176,6 +192,12 @@ ApplicationWindow {
                     iconSize: 14
                     tip: qsTr("Show Cascade")
                     onClicked: promptWin.openMainRequested()
+                }
+                AppIconButton {
+                    iconName: "close"
+                    iconSize: 14
+                    tip: qsTr("Close")
+                    onClicked: promptWin.dismiss()
                 }
             }
         }
@@ -372,6 +394,8 @@ ApplicationWindow {
             }
         }
 
+        Item { Layout.fillHeight: true }
+
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
@@ -402,5 +426,6 @@ ApplicationWindow {
                 }
             }
         }
+    }
     }
 }
