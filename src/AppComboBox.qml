@@ -48,11 +48,40 @@ Item {
         return entry
     }
 
+    function positionPopup() {
+        const desiredH = menuPopup.desiredHeight
+        const w = menuPopup.width
+        const win = root.Window.window
+        if (!win) {
+            menuPopup.x = 0
+            menuPopup.y = root.height + 5
+            menuPopup.height = desiredH
+            return
+        }
+        const pos = root.mapToItem(null, 0, 0)
+        const margin = 10
+        const spaceBelow = win.height - (pos.y + root.height + 5) - margin
+        const spaceAbove = pos.y - 5 - margin
+        if (spaceBelow < desiredH && spaceAbove > spaceBelow) {
+            const h = Math.max(44, Math.min(desiredH, spaceAbove))
+            menuPopup.height = h
+            menuPopup.y = -h - 5
+        } else {
+            const h = Math.max(44, Math.min(desiredH, Math.max(44, spaceBelow)))
+            menuPopup.height = h
+            menuPopup.y = root.height + 5
+        }
+        const overflowRight = (pos.x + w) - (win.width - margin)
+        menuPopup.x = overflowRight > 0 ? Math.max(-pos.x + margin, -overflowRight) : 0
+    }
+
     function togglePopup() {
-        if (menuPopup.visible)
+        if (menuPopup.visible) {
             menuPopup.close()
-        else if (root.count > 0)
+        } else if (root.count > 0) {
+            positionPopup()
             menuPopup.open()
+        }
     }
 
     Rectangle {
@@ -107,7 +136,8 @@ Item {
         readonly property int rowH: 32
         readonly property int maxVisibleRows: 8
         readonly property int visibleRows: Math.min(root.count, maxVisibleRows)
-        height: Math.max(44, visibleRows * rowH + Math.max(0, visibleRows - 1) * 2 + 12)
+        readonly property int desiredHeight: Math.max(44, visibleRows * rowH + Math.max(0, visibleRows - 1) * 2 + 12)
+        height: desiredHeight
         x: 0
         y: root.height + 5
         padding: 5
@@ -154,7 +184,7 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: AppScrollBar {
                 id: comboScroll
-                policy: root.count > menuPopup.maxVisibleRows ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                policy: ScrollBar.AsNeeded
             }
 
             delegate: Item {
