@@ -8,8 +8,8 @@ ApplicationWindow {
     id: win
     width: 1200
     height: 780
-    minimumWidth: 1000
-    minimumHeight: 620
+    minimumWidth: 900
+    minimumHeight: 540
     visible: !startHidden
     title: "Cascade"
     color: theme.background
@@ -20,6 +20,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool narrowInspector: backend.selectedId !== "" && win.width < 1180
     readonly property bool typing: searchField.activeFocus || addDialog.visible || batchDialog.visible
                                    || videoDialog.visible || grabberDialog.visible || settingsDialog.visible
                                    || helpDialog.visible || quitDialog.visible
@@ -188,7 +189,7 @@ ApplicationWindow {
 
                     AppTextField {
                         id: searchField
-                        Layout.preferredWidth: win.width > 1120 ? 200 : 160
+                        Layout.preferredWidth: win.width >= 1120 ? 200 : 150
                         compact: true
                         iconName: "search"
                         placeholderText: qsTr("Search")
@@ -202,18 +203,21 @@ ApplicationWindow {
                         onClicked: addDialog.openManual()
                     }
                     AppButton {
+                        visible: win.width >= 1120
                         text: qsTr("Batch")
                         iconName: "list"
                         ghost: true
                         onClicked: batchDialog.openManual()
                     }
                     AppButton {
+                        visible: win.width >= 1120
                         text: qsTr("Grab")
                         iconName: "globe"
                         ghost: true
                         onClicked: grabberDialog.openGrabber()
                     }
                     AppButton {
+                        visible: win.width >= 1120
                         text: qsTr("Video")
                         iconName: "video"
                         ghost: true
@@ -330,7 +334,7 @@ ApplicationWindow {
                             Label { Layout.preferredWidth: 66; horizontalAlignment: Text.AlignRight; text: qsTr("SIZE"); color: theme.colors.muted; font.pixelSize: 9; font.letterSpacing: 0.8; font.weight: Font.DemiBold }
                             Label { Layout.preferredWidth: 132; text: qsTr("PROGRESS"); color: theme.colors.muted; font.pixelSize: 9; font.letterSpacing: 0.8; font.weight: Font.DemiBold }
                             Label { Layout.preferredWidth: 76; horizontalAlignment: Text.AlignRight; text: qsTr("SPEED"); color: theme.colors.muted; font.pixelSize: 9; font.letterSpacing: 0.8; font.weight: Font.DemiBold }
-                            Item { Layout.preferredWidth: 54; Layout.preferredHeight: 1 }
+                            Item { Layout.preferredWidth: 66; Layout.preferredHeight: 1 }
                         }
                     }
 
@@ -469,14 +473,45 @@ ApplicationWindow {
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
-                    visible: backend.selectedId !== "" && win.width >= 1080
+                    visible: backend.selectedId !== "" && win.width >= 1180
                 }
                 DetailPane {
                     Layout.preferredWidth: 330
                     Layout.fillHeight: true
-                    visible: backend.selectedId !== "" && win.width >= 1080
+                    visible: backend.selectedId !== "" && win.width >= 1180
                     onCloseRequested: backend.selectDownload("")
                 }
+            }
+        }
+
+        // On a narrow tile the inspector becomes a drawer over the list,
+        // rather than disappearing or squeezing the table to nothing.
+        Rectangle {
+            id: inspectorScrim
+            anchors.fill: parent
+            visible: win.narrowInspector
+            color: Qt.rgba(0, 0, 0, theme.light ? 0.18 : 0.42)
+            z: 59
+            MouseArea {
+                anchors.fill: parent
+                onClicked: backend.selectDownload("")
+            }
+        }
+        Rectangle {
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.topMargin: 61
+            width: Math.min(420, parent.width)
+            visible: win.narrowInspector
+            color: theme.background
+            border.width: 1
+            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
+            z: 60
+
+            DetailPane {
+                anchors.fill: parent
+                onCloseRequested: backend.selectDownload("")
             }
         }
 

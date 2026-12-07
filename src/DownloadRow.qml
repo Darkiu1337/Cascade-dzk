@@ -176,7 +176,7 @@ Item {
         }
 
         RowLayout {
-            Layout.preferredWidth: 54
+            Layout.preferredWidth: 66
             spacing: 2
             AppIconButton {
                 iconName: root.completed ? "folder"
@@ -201,7 +201,8 @@ Item {
                 iconName: "close"
                 tip: qsTr("Remove")
                 iconSize: 13
-                visible: hover.hovered
+                opacity: hover.hovered ? 1 : 0
+                enabled: hover.hovered
                 onClicked: root.removeRequested(root.downloadId)
             }
         }

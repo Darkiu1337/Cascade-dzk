@@ -13,11 +13,18 @@ Button {
 
     implicitWidth: 32
     implicitHeight: 32
+    // A layout may be tight, but an icon button stays square and its glyph
+    // stays dead centre; shrinking it is what made the X sit outside its
+    // hover square in narrow tiled windows.
+    Layout.minimumWidth: 32
+    Layout.minimumHeight: 32
     hoverEnabled: true
     focusPolicy: Qt.NoFocus
     Material.roundedScale: Math.min(8, theme.radius)
 
-    contentItem: AppIcon {
+    AppIcon {
+        id: glyph
+        anchors.centerIn: parent
         name: control.iconName
         size: control.iconSize
         color: control.danger ? theme.colors.red

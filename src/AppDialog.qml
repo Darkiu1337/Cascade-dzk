@@ -89,14 +89,24 @@ Popup {
             color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09)
         }
 
-        ColumnLayout {
-            id: bodyColumn
+        Flickable {
+            id: bodyView
             Layout.fillWidth: true
-            Layout.leftMargin: 24
-            Layout.rightMargin: 24
-            Layout.topMargin: 20
-            Layout.bottomMargin: 20
-            spacing: 14
+            Layout.preferredHeight: Math.min(bodyColumn.implicitHeight + 40,
+                                             Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 860) - 190))
+            contentWidth: width
+            contentHeight: bodyColumn.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: AppScrollBar {}
+
+            ColumnLayout {
+                id: bodyColumn
+                x: 24
+                y: 20
+                width: bodyView.width - 48
+                spacing: 14
+            }
         }
 
         Rectangle {
