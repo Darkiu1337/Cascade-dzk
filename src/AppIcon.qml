@@ -33,6 +33,7 @@ Item {
         "archive": "M4 4h16v5H4zM5.5 9v11h13V9M10 13h4",
         "image": "M3 5h18v14H3zM3 15l5-5 4 4 3-3 6 6M15.5 8.5h.01",
         "doc": "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+        "file": "M6 3h8l4 4v14H6zM14 3v4h4",
         "app": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
         "globe": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3.2 3.5 3.2 14.5 0 18M12 3c-3.2 3.5-3.2 14.5 0 18",
         "check": "M5 13l4 4L19 7",

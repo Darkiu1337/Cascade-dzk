@@ -1,5 +1,6 @@
-// cascade — a fast, native download manager with a browser, not a framework.
-#include <QGuiApplication>
+// cascade — a fast, native download manager with Qt Quick and libcurl.
+#include <QApplication>
+#include <QFont>
 #include <QIcon>
 #include <QKeySequence>
 #include <QLocalSocket>
@@ -16,6 +17,7 @@
 #include "backend.h"
 #include "theme.h"
 #include "translator.h"
+#include "tray.h"
 
 int main(int argc, char *argv[]) {
     const QStringList arguments = [&] {
@@ -31,7 +33,7 @@ int main(int argc, char *argv[]) {
     if (version || help)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     app.setApplicationName("cascade");
     app.setApplicationDisplayName("Cascade");
     app.setOrganizationName("Cascade");
@@ -72,13 +74,38 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
+    if (!theme.uiFont().isEmpty()) {
+        QFont uiFont(theme.uiFont());
+        uiFont.setPixelSize(theme.textSize());
+        app.setFont(uiFont);
+    }
+
     Backend backend;
+    theme.setMode(backend.themeMode());
+    QObject::connect(&backend, &Backend::settingsChanged, &theme, [&] {
+        theme.setMode(backend.themeMode());
+    });
+
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    const bool screenshotMode = !shot.isEmpty();
+    const bool offscreenMode = QGuiApplication::platformName() == QStringLiteral("offscreen");
 
     // The window and its QML engine are built only when someone needs to see
     // them. A background instance that only serves the browser stays at the
     // cost of the manager and its network thread, not a renderer.
     std::unique_ptr<QQmlApplicationEngine> engine;
     QQuickWindow *window = nullptr;
+
+    std::unique_ptr<Tray> tray;
+    const bool hasTray = !screenshotMode && !offscreenMode;
+    if (hasTray) {
+        app.setQuitOnLastWindowClosed(false);
+        tray = std::make_unique<Tray>(&backend, [&window]() {
+            return window && window->isVisible();
+        });
+        QObject::connect(&translator, &Translator::changed, tray.get(), &Tray::retranslate);
+    }
+
     const auto loadWindow = [&]() -> QQuickWindow * {
         if (engine)
             return window;
@@ -87,27 +114,49 @@ int main(int argc, char *argv[]) {
         engine->rootContext()->setContextProperty("translator", &translator);
         engine->rootContext()->setContextProperty("theme", &theme);
         engine->rootContext()->setContextProperty("backend", &backend);
-        engine->rootContext()->setContextProperty("startHidden", background);
+        engine->rootContext()->setContextProperty("startHidden", false);
+        engine->rootContext()->setContextProperty("trayAvailable", hasTray);
         engine->load(QUrl("qrc:/Main.qml"));
         if (!engine->rootObjects().isEmpty())
             window = qobject_cast<QQuickWindow *>(engine->rootObjects().constFirst());
         return window;
     };
 
-    QObject::connect(&backend, &Backend::showRequested, &app, [&] {
+    const auto showWindow = [&]() {
         if (QQuickWindow *view = loadWindow()) {
             view->show();
             view->raise();
             view->requestActivate();
         }
-    });
+    };
+
+    QObject::connect(&backend, &Backend::showRequested, &app, showWindow);
+
+    if (tray) {
+        QObject::connect(tray.get(), &Tray::toggleRequested, &app, [&] {
+            if (window && window->isVisible())
+                window->hide();
+            else
+                showWindow();
+        });
+        QObject::connect(tray.get(), &Tray::newDownloadRequested, &app, [&] {
+            showWindow();
+            if (window)
+                QMetaObject::invokeMethod(window, "openAddDialog");
+        });
+        QObject::connect(tray.get(), &Tray::quitRequested, &app, [&] {
+            if (window)
+                window->setProperty("quitConfirmed", true);
+            QCoreApplication::quit();
+        });
+    }
 
     if (!background && !loadWindow())
         return 1;
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display.
-    if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
+    if (screenshotMode) {
         if (!loadWindow())
             return 1;
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');

@@ -3,6 +3,10 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
 #include <QTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -111,12 +115,83 @@ QVariantMap defaultSettings() {
     settings.insert(QStringLiteral("autoResume"), true);
     settings.insert(QStringLiteral("askWhereToSave"), true);
     settings.insert(QStringLiteral("notifyOnComplete"), true);
+    settings.insert(QStringLiteral("closeToTray"), true);
     settings.insert(QStringLiteral("scheduleEnabled"), false);
     settings.insert(QStringLiteral("scheduleStart"), QStringLiteral("22:00"));
     settings.insert(QStringLiteral("scheduleStop"), QStringLiteral("06:00"));
+    settings.insert(QStringLiteral("themeMode"), QStringLiteral("omarchy"));
+    settings.insert(QStringLiteral("organizeByCategory"), false);
+    settings.insert(QStringLiteral("duplicateAction"), QStringLiteral("rename"));
+    settings.insert(QStringLiteral("maxRetries"), 12);
+    settings.insert(QStringLiteral("connectTimeout"), 25);
+    settings.insert(QStringLiteral("proxyMode"), QStringLiteral("system"));
+    settings.insert(QStringLiteral("proxyUrl"), QString());
+    settings.insert(QStringLiteral("customUserAgent"), QString());
+    settings.insert(QStringLiteral("videoQuality"), QStringLiteral("best"));
+    settings.insert(QStringLiteral("videoContainer"), QStringLiteral("mp4"));
+    settings.insert(QStringLiteral("audioFormat"), QStringLiteral("mp3"));
+    settings.insert(QStringLiteral("embedSubtitles"), false);
+    settings.insert(QStringLiteral("embedThumbnail"), false);
+    settings.insert(QStringLiteral("embedMetadata"), true);
     settings.insert(QStringLiteral("capture"), defaultCaptureSettings());
     settings.insert(QStringLiteral("categoryFolders"), QVariantMap{});
     return settings;
+}
+
+QStringList chromiumBrowserDirs() {
+    const QString configHome = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    QStringList dirs{
+        QStringLiteral("google-chrome"),
+        QStringLiteral("google-chrome-beta"),
+        QStringLiteral("google-chrome-unstable"),
+        QStringLiteral("chromium"),
+        QStringLiteral("chromium-dev"),
+        QStringLiteral("BraveSoftware/Brave-Browser"),
+        QStringLiteral("BraveSoftware/Brave-Browser-Beta"),
+        QStringLiteral("BraveSoftware/Brave-Browser-Nightly"),
+        QStringLiteral("BraveSoftware/Brave-Origin"),
+        QStringLiteral("BraveSoftware/Brave-Origin-Beta"),
+        QStringLiteral("BraveSoftware/Brave-Origin-Nightly"),
+        QStringLiteral("microsoft-edge"),
+        QStringLiteral("microsoft-edge-beta"),
+        QStringLiteral("microsoft-edge-dev"),
+        QStringLiteral("vivaldi"),
+        QStringLiteral("vivaldi-snapshot"),
+        QStringLiteral("opera"),
+        QStringLiteral("helium"),
+        QStringLiteral("thorium"),
+        QStringLiteral("ungoogled-chromium"),
+    };
+
+    // Also auto-discover any existing Chromium-family profile directory under ~/.config
+    // (or ~/.config/BraveSoftware) that already holds a NativeMessagingHosts folder.
+    const auto scanParent = [&](const QString &base, const QString &prefix) {
+        QDir dir(base);
+        if (!dir.exists())
+            return;
+        for (const QString &entry : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (QFileInfo::exists(dir.filePath(entry + QStringLiteral("/NativeMessagingHosts")))) {
+                const QString rel = prefix.isEmpty() ? entry : (prefix + QStringLiteral("/") + entry);
+                if (!dirs.contains(rel))
+                    dirs << rel;
+            }
+        }
+    };
+    scanParent(configHome, {});
+    scanParent(configHome + QStringLiteral("/BraveSoftware"), QStringLiteral("BraveSoftware"));
+    return dirs;
+}
+
+QStringList firefoxHostDirs() {
+    const QString home = QDir::homePath();
+    QStringList dirs{home + QStringLiteral("/.mozilla/native-messaging-hosts")};
+    for (const QString &fork : QStringList{QStringLiteral(".librewolf"), QStringLiteral(".zen"),
+                                           QStringLiteral(".floorp"), QStringLiteral(".waterfox")}) {
+        const QString base = home + QStringLiteral("/") + fork;
+        if (QFileInfo::exists(base))
+            dirs << base + QStringLiteral("/native-messaging-hosts");
+    }
+    return dirs;
 }
 
 QString hostOf(const QString &url) {
@@ -317,7 +392,11 @@ void Backend::initialize() {
                 emit countsChanged();
                 if (id == m_selected)
                     updateDetail();
-                notify(tr("%1 finished").arg(record->fileName), QStringLiteral("success"));
+                if (m_settings.value(QStringLiteral("notifyOnComplete"), true).toBool()) {
+                    const QString msg = tr("%1 finished").arg(record->fileName);
+                    notify(msg, QStringLiteral("success"));
+                    sendDesktopNotification(QStringLiteral("Cascade"), msg);
+                }
                 pumpQueue();
             });
     connect(m_engine, &DownloadEngine::failed, this,
@@ -509,14 +588,18 @@ void Backend::loadSettings() {
     for (auto it = saved.begin(); it != saved.end(); ++it)
         capture.insert(it.key(), it.value());
     loaded.insert(QStringLiteral("capture"), capture);
-    if (loaded.value(QStringLiteral("downloadDir")).toString().isEmpty())
+    const QString configuredDir = loaded.value(QStringLiteral("downloadDir")).toString();
+    if (configuredDir.isEmpty() || configuredDir == QStringLiteral("/home/you/Downloads"))
         loaded.insert(QStringLiteral("downloadDir"), defaultDownloads());
     m_settings = loaded;
 }
 
 void Backend::saveSettings() {
+    if (qEnvironmentVariableIsSet("CASCADE_DEMO"))
+        return;
     QDir().mkpath(configDirectory());
     QSaveFile file(settingsPath());
+    file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly))
         return;
     file.write(QJsonDocument(QJsonObject::fromVariantMap(m_settings))
@@ -579,6 +662,7 @@ void Backend::loadRecords() {
         record.referrer = spec.referrer;
         record.userAgent = spec.userAgent;
         record.cookies = spec.cookies;
+        record.finalUrlCookies = spec.finalUrlCookies;
         record.headers = spec.headers;
         record.videoFormat = spec.videoFormat;
         record.videoTitle = spec.videoTitle;
@@ -662,7 +746,20 @@ QString Backend::folderFor(const QString &category) const {
     const QString folder = folders.value(category).toString();
     if (!folder.isEmpty())
         return folder;
-    return m_settings.value(QStringLiteral("downloadDir")).toString();
+    const QString base = m_settings.value(QStringLiteral("downloadDir")).toString();
+    if (m_settings.value(QStringLiteral("organizeByCategory"), false).toBool()
+        && !category.isEmpty() && category != QStringLiteral("Other")) {
+        return QDir(base).filePath(category);
+    }
+    return base;
+}
+
+bool Backend::ytDlpAvailable() const {
+    return !QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty();
+}
+
+bool Backend::ffmpegAvailable() const {
+    return !QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty();
 }
 
 QString Backend::downloadDir() const {
@@ -763,8 +860,8 @@ QHash<int, QByteArray> Backend::roleNames() const {
 }
 
 void Backend::refreshVisible() {
-    beginResetModel();
-    m_visible.clear();
+    QList<QString> next;
+    next.reserve(m_order.size());
     const QString search = m_search.trimmed().toLower();
     for (const QString &id : m_order) {
         const Record *record = this->record(id);
@@ -785,8 +882,14 @@ void Backend::refreshVisible() {
         if (!search.isEmpty() && !record->fileName.toLower().contains(search)
             && !record->url.toLower().contains(search))
             continue;
-        m_visible.append(id);
+        next.append(id);
     }
+    if (next == m_visible) {
+        emit countsChanged();
+        return;
+    }
+    beginResetModel();
+    m_visible = std::move(next);
     endResetModel();
     emit countsChanged();
 }
@@ -812,6 +915,51 @@ int Backend::queuedCount() const {
         if (record.status == QStringLiteral("queued"))
             ++count;
     return count;
+}
+
+int Backend::completedCount() const {
+    int count = 0;
+    for (const Record &record : m_records)
+        if (record.status == QStringLiteral("completed"))
+            ++count;
+    return count;
+}
+
+int Backend::failedCount() const {
+    int count = 0;
+    for (const Record &record : m_records)
+        if (record.status == QStringLiteral("failed"))
+            ++count;
+    return count;
+}
+
+int Backend::pausedCount() const {
+    int count = 0;
+    for (const Record &record : m_records)
+        if (record.status == QStringLiteral("paused"))
+            ++count;
+    return count;
+}
+
+QVariantMap Backend::categoryCounts() const {
+    QVariantMap counts;
+    for (const Record &record : m_records) {
+        const QString cat = record.category.isEmpty() ? QStringLiteral("Other") : record.category;
+        counts.insert(cat, counts.value(cat, 0).toInt() + 1);
+    }
+    return counts;
+}
+
+QString Backend::themeMode() const {
+    const QString mode = m_settings.value(QStringLiteral("themeMode"), QStringLiteral("omarchy")).toString();
+    return mode == QStringLiteral("cascade") ? QStringLiteral("cascade") : QStringLiteral("omarchy");
+}
+
+void Backend::setThemeMode(const QString &mode) {
+    const QString norm = mode == QStringLiteral("cascade") ? QStringLiteral("cascade") : QStringLiteral("omarchy");
+    if (themeMode() == norm)
+        return;
+    setSetting(QStringLiteral("themeMode"), norm);
 }
 
 qint64 Backend::totalSpeed() const {
@@ -877,6 +1025,7 @@ void Backend::updateDetail() {
     detail.insert(QStringLiteral("error"), record->error);
     detail.insert(QStringLiteral("connections"), record->connections);
     detail.insert(QStringLiteral("activeConnections"), record->activeConnections);
+    detail.insert(QStringLiteral("speedLimit"), record->speedLimit);
     detail.insert(QStringLiteral("added"), record->addedAt);
     detail.insert(QStringLiteral("finished"), record->finishedAt);
     detail.insert(QStringLiteral("resumable"), record->resumable);
@@ -927,6 +1076,8 @@ QString Backend::addDownload(const QVariantMap &fields) {
     }
     QString fileName = cleanFileName(fields.value(QStringLiteral("fileName")).toString());
     if (fileName.isEmpty())
+        fileName = cleanFileName(fields.value(QStringLiteral("filename")).toString());
+    if (fileName.isEmpty())
         fileName = cleanFileName(QUrl(url).fileName());
     const QString mime = fields.value(QStringLiteral("mime")).toString();
     QString category = fields.value(QStringLiteral("category")).toString();
@@ -936,7 +1087,8 @@ QString Backend::addDownload(const QVariantMap &fields) {
         category = categoryFor(fileName, mime);
 
     QString saveDir = fields.value(QStringLiteral("saveDir")).toString();
-    if (saveDir.isEmpty())
+    const QString baseDownloadDir = m_settings.value(QStringLiteral("downloadDir")).toString();
+    if (saveDir.isEmpty() || QDir::cleanPath(saveDir) == QDir::cleanPath(baseDownloadDir))
         saveDir = folderFor(category);
     QDir().mkpath(saveDir);
 
@@ -951,7 +1103,10 @@ QString Backend::addDownload(const QVariantMap &fields) {
     if (record.kind.isEmpty())
         record.kind = QStringLiteral("http");
     record.status = QStringLiteral("queued");
-    record.size = fields.value(QStringLiteral("size"), -1).toLongLong();
+    const QVariant rawSize = fields.contains(QStringLiteral("size"))
+                                 ? fields.value(QStringLiteral("size"))
+                                 : fields.value(QStringLiteral("fileSize"), -1);
+    record.size = rawSize.toLongLong();
     record.connections = qBound(1, fields.value(QStringLiteral("connections"),
                                                 m_settings.value(QStringLiteral("connections")).toInt()).toInt(), 16);
     record.speedLimit = fields.value(QStringLiteral("speedLimit"), 0).toLongLong();
@@ -960,6 +1115,7 @@ QString Backend::addDownload(const QVariantMap &fields) {
     record.referrer = fields.value(QStringLiteral("referrer")).toString();
     record.userAgent = fields.value(QStringLiteral("userAgent")).toString();
     record.cookies = fields.value(QStringLiteral("cookies")).toString();
+    record.finalUrlCookies = fields.value(QStringLiteral("finalUrlCookies")).toString();
     const QVariantMap headers = fields.value(QStringLiteral("headers")).toMap();
     for (auto it = headers.begin(); it != headers.end(); ++it)
         record.headers << QStringLiteral("%1: %2").arg(it.key(), it.value().toString());
@@ -986,6 +1142,8 @@ QString Backend::acceptDownload(const QVariantMap &fields) {
     QVariantMap merged = m_pendingDownload;
     for (auto it = fields.begin(); it != fields.end(); ++it)
         merged.insert(it.key(), it.value());
+    if (!fields.value(QStringLiteral("fileName")).toString().isEmpty())
+        merged.insert(QStringLiteral("fileName"), fields.value(QStringLiteral("fileName")));
     m_pendingDownload.clear();
     return addDownload(merged);
 }
@@ -1019,6 +1177,8 @@ int Backend::addBatchItems(const QVariantList &items) {
     for (const QVariant &value : items) {
         const QVariantMap item = value.toMap();
         QVariantMap fields = item;
+        if (!fields.contains(QStringLiteral("fileName")) && fields.contains(QStringLiteral("filename")))
+            fields.insert(QStringLiteral("fileName"), fields.value(QStringLiteral("filename")));
         fields.remove(QStringLiteral("text"));
         fields.remove(QStringLiteral("kind"));
         fields.insert(QStringLiteral("source"), QStringLiteral("batch"));
@@ -1032,10 +1192,16 @@ QString Backend::addVideoDownload(const QVariantMap &fields) {
     const QString pageUrl = fields.value(QStringLiteral("pageUrl")).toString();
     const QString streamUrl = fields.value(QStringLiteral("streamUrl")).toString();
     QString formatId = fields.value(QStringLiteral("formatId")).toString();
-    bool audioOnly = fields.value(QStringLiteral("audioOnly")).toBool();
+    const QString formatLabel = fields.value(QStringLiteral("formatLabel")).toString();
+    bool audioOnly = fields.value(QStringLiteral("audioOnly")).toBool()
+                     || formatLabel.startsWith(QStringLiteral("Audio"), Qt::CaseInsensitive);
     const QString title = fields.value(QStringLiteral("title")).toString();
     if (formatId == QStringLiteral("best")) {
-        formatId = QStringLiteral("bestvideo*+bestaudio/best");
+        const QString prefQ = m_settings.value(QStringLiteral("videoQuality"), QStringLiteral("best")).toString();
+        if (prefQ != QStringLiteral("best") && prefQ.toInt() > 0)
+            formatId = QStringLiteral("bestvideo[height<=%1]+bestaudio/best[height<=%1]/best").arg(prefQ);
+        else
+            formatId = QStringLiteral("bestvideo*+bestaudio/best");
     } else if (formatId == QStringLiteral("bestaudio")) {
         formatId = QStringLiteral("bestaudio/best");
         audioOnly = true;
@@ -1193,6 +1359,59 @@ void Backend::restartDownload(const QString &id) {
     pumpQueue();
 }
 
+void Backend::setDownloadConnections(const QString &id, int connections) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    const int clamped = qBound(1, connections, 16);
+    if (record->connections == clamped)
+        return;
+    record->connections = clamped;
+    saveRecord(*record, false);
+    emitRow(id, {ConnectionsRole});
+    if (id == m_selected)
+        updateDetail();
+    if (m_engine)
+        QMetaObject::invokeMethod(m_engine, [engine = m_engine, id, clamped] {
+            engine->setConnectionCount(id, clamped);
+        }, Qt::QueuedConnection);
+}
+
+void Backend::setDownloadSpeedLimit(const QString &id, qint64 bytesPerSecond) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    const qint64 clamped = qMax<qint64>(0, bytesPerSecond);
+    if (record->speedLimit == clamped)
+        return;
+    record->speedLimit = clamped;
+    saveRecord(*record, false);
+    if (id == m_selected)
+        updateDetail();
+    if (m_engine)
+        QMetaObject::invokeMethod(m_engine, [engine = m_engine, id, clamped] {
+            engine->setSpeedLimit(id, clamped);
+        }, Qt::QueuedConnection);
+}
+
+bool Backend::isVideoSiteUrl(const QString &url) const {
+    const QUrl parsed(url.trimmed());
+    if (!parsed.isValid())
+        return false;
+    const QString host = parsed.host().toLower();
+    if (host.isEmpty())
+        return false;
+    const QVariantList sites = captureSettings().value(QStringLiteral("videoSites")).toList();
+    for (const QVariant &v : sites) {
+        const QString site = v.toString().trimmed().toLower();
+        if (site.isEmpty())
+            continue;
+        if (host == site || host.endsWith(QStringLiteral(".") + site))
+            return true;
+    }
+    return false;
+}
+
 void Backend::openFile(const QString &id) {
     const Record *record = this->record(id);
     if (!record)
@@ -1205,7 +1424,47 @@ void Backend::openFile(const QString &id) {
 }
 
 void Backend::revealFile(const QString &id) {
-    openFolderFor(id);
+    const Record *record = this->record(id);
+    if (!record)
+        return;
+    const QString filePath = QDir(record->saveDir).filePath(record->fileName);
+    const QString dirPath = record->saveDir;
+    if (!QFileInfo::exists(filePath)) {
+        openFolderFor(id);
+        return;
+    }
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.FileManager1"),
+        QStringLiteral("/org/freedesktop/FileManager1"),
+        QStringLiteral("org.freedesktop.FileManager1"),
+        QStringLiteral("ShowItems"));
+    msg << QStringList{QUrl::fromLocalFile(filePath).toString()} << QString();
+    QDBusPendingCall call = QDBusConnection::sessionBus().asyncCall(msg, 1500);
+    auto *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [watcher, dirPath] {
+        if (watcher->isError())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+        watcher->deleteLater();
+    });
+}
+
+void Backend::sendDesktopNotification(const QString &title, const QString &body) {
+    if (!QDBusConnection::sessionBus().isConnected())
+        return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("Notify"));
+    msg << QStringLiteral("Cascade")
+        << static_cast<uint>(0)
+        << QStringLiteral("cascade")
+        << title
+        << body
+        << QStringList{}
+        << QVariantMap{}
+        << static_cast<int>(4500);
+    QDBusConnection::sessionBus().asyncCall(msg);
 }
 
 void Backend::openFolderFor(const QString &id) {
@@ -1369,8 +1628,11 @@ DownloadSpec Backend::specFor(const Record &record) const {
     spec.category = record.category;
     spec.kind = record.kind;
     spec.referrer = record.referrer;
-    spec.userAgent = record.userAgent;
+    spec.userAgent = record.userAgent.isEmpty()
+                         ? m_settings.value(QStringLiteral("customUserAgent")).toString().trimmed()
+                         : record.userAgent;
     spec.cookies = record.cookies;
+    spec.finalUrlCookies = record.finalUrlCookies;
     spec.headers = record.headers;
     spec.etag = record.etag;
     spec.lastModified = record.lastModified;
@@ -1381,6 +1643,16 @@ DownloadSpec Backend::specFor(const Record &record) const {
     spec.audioOnly = record.audioOnly;
     spec.videoFormat = record.videoFormat;
     spec.videoTitle = record.videoTitle;
+    spec.videoContainer = m_settings.value(QStringLiteral("videoContainer"), QStringLiteral("mp4")).toString();
+    spec.audioFormat = m_settings.value(QStringLiteral("audioFormat"), QStringLiteral("mp3")).toString();
+    spec.embedSubtitles = m_settings.value(QStringLiteral("embedSubtitles"), false).toBool();
+    spec.embedThumbnail = m_settings.value(QStringLiteral("embedThumbnail"), false).toBool();
+    spec.embedMetadata = m_settings.value(QStringLiteral("embedMetadata"), true).toBool();
+    spec.duplicateAction = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("rename")).toString();
+    spec.maxRetries = m_settings.value(QStringLiteral("maxRetries"), 12).toInt();
+    spec.connectTimeout = m_settings.value(QStringLiteral("connectTimeout"), 25).toInt();
+    spec.proxyMode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
+    spec.proxyUrl = m_settings.value(QStringLiteral("proxyUrl")).toString();
     spec.segments = record.segments;
     return spec;
 }
@@ -1392,6 +1664,7 @@ QJsonObject Backend::specJson(const Record &record) const {
     object.insert(QStringLiteral("referrer"), record.referrer);
     object.insert(QStringLiteral("userAgent"), record.userAgent);
     object.insert(QStringLiteral("cookies"), record.cookies);
+    object.insert(QStringLiteral("finalUrlCookies"), record.finalUrlCookies);
     object.insert(QStringLiteral("headers"), QJsonArray::fromStringList(record.headers));
     object.insert(QStringLiteral("videoFormat"), record.videoFormat);
     object.insert(QStringLiteral("videoTitle"), record.videoTitle);
@@ -1415,6 +1688,7 @@ DownloadSpec Backend::specFromJson(const QJsonObject &object) const {
     spec.referrer = object.value(QStringLiteral("referrer")).toString();
     spec.userAgent = object.value(QStringLiteral("userAgent")).toString();
     spec.cookies = object.value(QStringLiteral("cookies")).toString();
+    spec.finalUrlCookies = object.value(QStringLiteral("finalUrlCookies")).toString();
     for (const QJsonValue &value : object.value(QStringLiteral("headers")).toArray())
         spec.headers << value.toString();
     spec.videoFormat = object.value(QStringLiteral("videoFormat")).toString();
@@ -1495,16 +1769,17 @@ void Backend::openDownloadFolder() {
 }
 
 bool Backend::browserHostInstalled() const {
-    const QString home = QDir::homePath();
-    const QStringList browsers{
-        QStringLiteral("google-chrome"), QStringLiteral("chromium"), QStringLiteral("BraveSoftware/Brave-Browser"),
-        QStringLiteral("microsoft-edge"), QStringLiteral("vivaldi"), QStringLiteral("opera"), QStringLiteral("helium")};
-    for (const QString &browser : browsers) {
-        if (QFileInfo::exists(home + QStringLiteral("/.config/") + browser
+    const QString configHome = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    for (const QString &browser : chromiumBrowserDirs()) {
+        if (QFileInfo::exists(configHome + QStringLiteral("/") + browser
                               + QStringLiteral("/NativeMessagingHosts/dev.cascade.host.json")))
             return true;
     }
-    return QFileInfo::exists(home + QStringLiteral("/.mozilla/native-messaging-hosts/dev.cascade.host.json"));
+    for (const QString &dir : firefoxHostDirs()) {
+        if (QFileInfo::exists(dir + QStringLiteral("/dev.cascade.host.json")))
+            return true;
+    }
+    return false;
 }
 
 QString Backend::extensionPath() const {
@@ -1517,6 +1792,11 @@ bool Backend::installBrowserHost() {
     QString binary = QCoreApplication::applicationDirPath() + QStringLiteral("/cascade-native-host");
     if (!QFileInfo::exists(binary))
         binary = QStandardPaths::findExecutable(QStringLiteral("cascade-native-host"));
+    if (binary.isEmpty()) {
+        const QString localBin = QDir::homePath() + QStringLiteral("/.local/bin/cascade-native-host");
+        if (QFileInfo::exists(localBin))
+            binary = localBin;
+    }
     if (binary.isEmpty())
         return false;
 
@@ -1533,33 +1813,49 @@ bool Backend::installBrowserHost() {
     firefox.insert(QStringLiteral("allowed_extensions"),
                    QJsonArray{QStringLiteral("cascade@cascade.local")});
 
-    const QString home = QDir::homePath();
-    const QStringList chromiumBrowsers{
-        QStringLiteral("google-chrome"), QStringLiteral("chromium"), QStringLiteral("BraveSoftware/Brave-Browser"),
-        QStringLiteral("microsoft-edge"), QStringLiteral("vivaldi"), QStringLiteral("opera"), QStringLiteral("helium")};
+    const QString configHome = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     bool wrote = false;
-    for (const QString &browser : chromiumBrowsers) {
-        QDir directory(home + QStringLiteral("/.config/") + browser + QStringLiteral("/NativeMessagingHosts"));
+    for (const QString &browser : chromiumBrowserDirs()) {
+        const QString profileDir = configHome + QStringLiteral("/") + browser;
+        // Write to standard mainstream browsers unconditionally, and to variant/discovered
+        // browser dirs if the browser's config dir exists on this machine.
+        const bool alwaysCreate = (browser == QStringLiteral("google-chrome")
+                                   || browser == QStringLiteral("chromium")
+                                   || browser == QStringLiteral("BraveSoftware/Brave-Browser")
+                                   || browser == QStringLiteral("BraveSoftware/Brave-Origin"));
+        if (!alwaysCreate && !QFileInfo::exists(profileDir))
+            continue;
+        QDir directory(profileDir + QStringLiteral("/NativeMessagingHosts"));
         if (!directory.exists() && !directory.mkpath(QStringLiteral(".")))
             continue;
-        QFile file(directory.filePath(QStringLiteral("dev.cascade.host.json")));
+        QSaveFile file(directory.filePath(QStringLiteral("dev.cascade.host.json")));
+        file.setDirectWriteFallback(false);
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             file.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
-            file.close();
-            QFile::setPermissions(file.fileName(), QFile::ReadOwner | QFile::WriteOwner);
-            wrote = true;
+            if (file.commit()) {
+                QFile::setPermissions(directory.filePath(QStringLiteral("dev.cascade.host.json")),
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
+                wrote = true;
+            }
         }
     }
-    QDir firefoxDirectory(home + QStringLiteral("/.mozilla/native-messaging-hosts"));
-    if (firefoxDirectory.mkpath(QStringLiteral("."))) {
-        QFile file(firefoxDirectory.filePath(QStringLiteral("dev.cascade.host.json")));
+    for (const QString &ffDirPath : firefoxHostDirs()) {
+        QDir firefoxDirectory(ffDirPath);
+        if (!firefoxDirectory.mkpath(QStringLiteral(".")))
+            continue;
+        QSaveFile file(firefoxDirectory.filePath(QStringLiteral("dev.cascade.host.json")));
+        file.setDirectWriteFallback(false);
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             file.write(QJsonDocument(firefox).toJson(QJsonDocument::Indented));
-            file.close();
-            QFile::setPermissions(file.fileName(), QFile::ReadOwner | QFile::WriteOwner);
-            wrote = true;
+            if (file.commit()) {
+                QFile::setPermissions(firefoxDirectory.filePath(QStringLiteral("dev.cascade.host.json")),
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
+                wrote = true;
+            }
         }
     }
+    if (wrote)
+        emit browserChanged();
     return wrote;
 }
 
@@ -1595,6 +1891,9 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("status")) {
+        m_browserConnected = true;
+        m_lastHello = QDateTime::currentMSecsSinceEpoch();
+        emit browserChanged();
         answer.insert(QStringLiteral("app"),
                       QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
@@ -1605,11 +1904,25 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
     }
     if (type == QStringLiteral("download")) {
         m_browserConnected = true;
-        m_browserName = message.value(QStringLiteral("browser")).toString();
+        if (!message.value(QStringLiteral("browser")).toString().isEmpty())
+            m_browserName = message.value(QStringLiteral("browser")).toString();
         m_lastHello = QDateTime::currentMSecsSinceEpoch();
         emit browserChanged();
 
+        // Respect browser capture deadline so both the browser and Cascade
+        // never download the same file simultaneously.
+        const qint64 deadline = static_cast<qint64>(message.value(QStringLiteral("deadline")).toDouble(0));
+        if (deadline > 0 && QDateTime::currentMSecsSinceEpoch() > deadline) {
+            answer.insert(QStringLiteral("accepted"), false);
+            reply(answer);
+            return;
+        }
+
         QVariantMap payload = message.toVariantMap();
+        if (!payload.contains(QStringLiteral("fileName")) && payload.contains(QStringLiteral("filename")))
+            payload.insert(QStringLiteral("fileName"), payload.value(QStringLiteral("filename")));
+        if (!payload.contains(QStringLiteral("size")) && payload.contains(QStringLiteral("fileSize")))
+            payload.insert(QStringLiteral("size"), payload.value(QStringLiteral("fileSize")));
         payload.insert(QStringLiteral("source"), QStringLiteral("browser"));
         QString downloadId;
         if (!m_settings.value(QStringLiteral("askWhereToSave")).toBool()) {
@@ -1642,8 +1955,21 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         m_lastHello = QDateTime::currentMSecsSinceEpoch();
         emit browserChanged();
         QVariantMap payload = message.toVariantMap();
+        const QVariantList streams = payload.value(QStringLiteral("streams")).toList();
         if (!payload.value(QStringLiteral("formatId")).toString().isEmpty()) {
             addVideoDownload(payload);
+        } else if (streams.size() == 1) {
+            // The user picked a specific stream/quality directly in the browser menu or popup.
+            const QVariantMap stream = streams.first().toMap();
+            QVariantMap direct = payload;
+            direct.insert(QStringLiteral("streamUrl"), stream.value(QStringLiteral("url")));
+            direct.insert(QStringLiteral("headers"), stream.value(QStringLiteral("headers")));
+            const QString mime = stream.value(QStringLiteral("mime")).toString().toLower();
+            if (mime.contains(QStringLiteral("mp4")))
+                direct.insert(QStringLiteral("ext"), QStringLiteral("mp4"));
+            else if (mime.contains(QStringLiteral("webm")))
+                direct.insert(QStringLiteral("ext"), QStringLiteral("webm"));
+            addVideoDownload(direct);
         } else {
             emit showRequested();
             emit videoRequested(payload);
@@ -1776,45 +2102,53 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
     timer->start(90000);
 }
 
-QJsonObject Backend::parseVideoJson(const QByteArray &json) const {
+QJsonObject Backend::parseVideoJson(const QByteArray &json) {
     QJsonParseError error;
     const QJsonObject root = QJsonDocument::fromJson(json, &error).object();
     if (error.error != QJsonParseError::NoError || root.isEmpty()) {
         return QJsonObject{{QStringLiteral("ok"), false},
                            {QStringLiteral("error"),
                             QJsonObject{{QStringLiteral("code"), QStringLiteral("bad_json")},
-                                        {QStringLiteral("message"), tr("yt-dlp sent an invalid answer.")}}}};
+                                        {QStringLiteral("message"), QObject::tr("yt-dlp sent an invalid answer.")}}}};
     }
 
     QVariantList videos;
     QVariantList audios;
-    QSet<QString> seenVideo;
-    QSet<QString> seenAudio;
+    QHash<QString, QVariantMap> bestVideoByKey;
+    QHash<QString, QVariantMap> bestAudioByExt;
     const QJsonArray formats = root.value(QStringLiteral("formats")).toArray();
     for (const QJsonValue &value : formats) {
         const QJsonObject format = value.toObject();
-        const QString id = format.value(QStringLiteral("id")).toString();
+        QString id = format.value(QStringLiteral("format_id")).toString();
+        if (id.isEmpty())
+            id = format.value(QStringLiteral("id")).toString();
         if (id.isEmpty())
             continue;
         const QString vcodec = format.value(QStringLiteral("vcodec")).toString();
         const QString acodec = format.value(QStringLiteral("acodec")).toString();
         const QString ext = format.value(QStringLiteral("ext")).toString();
+        if (ext == QStringLiteral("mhtml"))
+            continue;
         qint64 size = static_cast<qint64>(format.value(QStringLiteral("filesize")).toDouble());
         if (size <= 0)
             size = static_cast<qint64>(format.value(QStringLiteral("filesize_approx")).toDouble());
         const int height = format.value(QStringLiteral("height")).toInt();
         const double fps = format.value(QStringLiteral("fps")).toDouble();
+        const double tbr = format.value(QStringLiteral("tbr")).toDouble();
         if (vcodec != QStringLiteral("none") && !vcodec.isEmpty()) {
-            const bool needsAudio = acodec == QStringLiteral("none");
-            const QString key = QStringLiteral("%1|%2").arg(height).arg(ext);
-            if (!needsAudio && seenVideo.contains(key))
-                continue;
-            seenVideo.insert(key);
+            const bool needsAudio = acodec == QStringLiteral("none") || acodec.isEmpty();
+            const int roundedFps = fps > 30 ? qRound(fps) : 0;
+            const QString key = QStringLiteral("%1|%2|%3").arg(height).arg(roundedFps).arg(ext);
+            if (bestVideoByKey.contains(key)) {
+                const QVariantMap prev = bestVideoByKey.value(key);
+                if (tbr <= prev.value(QStringLiteral("tbr")).toDouble())
+                    continue;
+            }
             QString label;
             if (height > 0) {
                 label = QStringLiteral("%1p").arg(height);
-                if (fps > 30)
-                    label += QString::number(qRound(fps));
+                if (roundedFps > 0)
+                    label += QString::number(roundedFps);
             } else {
                 label = format.value(QStringLiteral("format_note")).toString();
                 if (label.isEmpty())
@@ -1834,14 +2168,20 @@ QJsonObject Backend::parseVideoJson(const QByteArray &json) const {
             entry.insert(QStringLiteral("ext"), ext);
             entry.insert(QStringLiteral("height"), height);
             entry.insert(QStringLiteral("fps"), fps);
+            entry.insert(QStringLiteral("tbr"), tbr);
             entry.insert(QStringLiteral("size"), size);
             if (!note.isEmpty())
                 entry.insert(QStringLiteral("note"), note);
-            videos.append(entry);
+            bestVideoByKey.insert(key, entry);
         } else if (acodec != QStringLiteral("none") && !acodec.isEmpty()) {
-            if (seenAudio.contains(ext))
-                continue;
-            seenAudio.insert(ext);
+            const double abr = format.value(QStringLiteral("abr")).toDouble();
+            const QString key = ext.isEmpty() ? QStringLiteral("audio") : ext;
+            if (bestAudioByExt.contains(key)) {
+                const QVariantMap prev = bestAudioByExt.value(key);
+                if (abr <= prev.value(QStringLiteral("abr")).toDouble()
+                    && size <= prev.value(QStringLiteral("size")).toLongLong())
+                    continue;
+            }
             QString label = QStringLiteral("Audio");
             if (!ext.isEmpty())
                 label += QStringLiteral(" · ") + ext.toUpper();
@@ -1852,35 +2192,44 @@ QJsonObject Backend::parseVideoJson(const QByteArray &json) const {
             entry.insert(QStringLiteral("label"), label);
             entry.insert(QStringLiteral("kind"), QStringLiteral("audio"));
             entry.insert(QStringLiteral("ext"), ext);
+            entry.insert(QStringLiteral("abr"), abr);
             entry.insert(QStringLiteral("size"), size);
-            const double abr = format.value(QStringLiteral("abr")).toDouble();
             if (abr > 0)
                 entry.insert(QStringLiteral("note"), QStringLiteral("%1 kbps").arg(qRound(abr)));
-            audios.append(entry);
+            bestAudioByExt.insert(key, entry);
         }
     }
+    for (const QVariantMap &entry : bestVideoByKey)
+        videos.append(entry);
+    for (const QVariantMap &entry : bestAudioByExt)
+        audios.append(entry);
 
     std::sort(videos.begin(), videos.end(), [](const QVariant &a, const QVariant &b) {
         const QVariantMap left = a.toMap();
         const QVariantMap right = b.toMap();
         if (left.value(QStringLiteral("height")).toInt() != right.value(QStringLiteral("height")).toInt())
             return left.value(QStringLiteral("height")).toInt() > right.value(QStringLiteral("height")).toInt();
-        return left.value(QStringLiteral("fps")).toDouble() > right.value(QStringLiteral("fps")).toDouble();
+        if (left.value(QStringLiteral("fps")).toDouble() != right.value(QStringLiteral("fps")).toDouble())
+            return left.value(QStringLiteral("fps")).toDouble() > right.value(QStringLiteral("fps")).toDouble();
+        return left.value(QStringLiteral("tbr")).toDouble() > right.value(QStringLiteral("tbr")).toDouble();
     });
     std::sort(audios.begin(), audios.end(), [](const QVariant &a, const QVariant &b) {
-        return a.toMap().value(QStringLiteral("size")).toLongLong()
-               > b.toMap().value(QStringLiteral("size")).toLongLong();
+        const QVariantMap left = a.toMap();
+        const QVariantMap right = b.toMap();
+        if (left.value(QStringLiteral("abr")).toDouble() != right.value(QStringLiteral("abr")).toDouble())
+            return left.value(QStringLiteral("abr")).toDouble() > right.value(QStringLiteral("abr")).toDouble();
+        return left.value(QStringLiteral("size")).toLongLong() > right.value(QStringLiteral("size")).toLongLong();
     });
 
     QVariantList formatsOut;
     formatsOut << QVariantMap{{QStringLiteral("id"), QStringLiteral("bestvideo*+bestaudio/best")},
-                              {QStringLiteral("label"), tr("Best quality") + QStringLiteral(" · MP4")},
+                              {QStringLiteral("label"), QObject::tr("Best quality") + QStringLiteral(" · MP4")},
                               {QStringLiteral("kind"), QStringLiteral("video")},
                               {QStringLiteral("ext"), QStringLiteral("mp4")}};
     for (const QVariant &video : videos)
         formatsOut << video;
     formatsOut << QVariantMap{{QStringLiteral("id"), QStringLiteral("bestaudio")},
-                              {QStringLiteral("label"), tr("Audio only") + QStringLiteral(" · MP3")},
+                              {QStringLiteral("label"), QObject::tr("Audio only") + QStringLiteral(" · MP3")},
                               {QStringLiteral("kind"), QStringLiteral("audio")},
                               {QStringLiteral("ext"), QStringLiteral("mp3")}};
     for (const QVariant &audio : audios)

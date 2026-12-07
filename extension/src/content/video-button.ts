@@ -4,7 +4,7 @@ import { t } from '../shared/i18n';
  * Clicking it lists qualities: app-resolved formats (probeVideo) on known
  * video sites, sniffed streams elsewhere.
  */
-import { sendInternal } from '../shared/api';
+import { isContextValid, sendInternal } from '../shared/api';
 import { icons, cascadeMark } from '../shared/icons';
 import { type ElementSource, elementSources, linkedinCommentaryPath, linkedinPostPath, postUrl } from '../shared/media';
 import { isVideoSite } from '../shared/rules';
@@ -176,6 +176,7 @@ export class VideoButton {
   setStyle(style: VideoButtonStyle): void {
     this.compact = style === 'compact';
     this.wrap?.classList.toggle('compact', this.compact);
+    if (this.current) this.position();
   }
 
   setEnabled(on: boolean): void {
@@ -357,6 +358,10 @@ export class VideoButton {
   };
 
   private hitTest(): void {
+    if (!isContextValid()) {
+      this.setEnabled(false);
+      return;
+    }
     if (!this.enabled || this.fullscreen.active || this.menuOpen || this.overUi) return;
     const x = this.lastX;
     const y = this.lastY;
@@ -435,13 +440,13 @@ export class VideoButton {
     }
     const pw = this.controls.offsetWidth;
     const ph = this.controls.offsetHeight;
-    const x = Math.max(8, Math.min(r.right, vw) - pw - 10);
+    const x = Math.max(12, Math.min(r.right, vw) - pw - 12);
     // Above the player's top-right edge when there is room, else just inside it.
     const y = r.top >= ph + 14 ? r.top - ph - 6 : Math.max(r.top, 0) + 10;
     this.wrap.style.setProperty('--x', `${x}px`);
     this.wrap.style.setProperty('--y', `${y}px`);
-    const width = Math.max(0, Math.min(300, vw - 16));
-    const left = Math.max(8, Math.min(x + pw - width, vw - width - 8));
+    const width = Math.max(0, Math.min(300, vw - 24));
+    const left = Math.max(12, Math.min(x + pw - width, vw - width - 12));
     const above = y - 14;
     const below = vh - y - ph - 14;
     const openUp = below < 340 && above > below;
@@ -635,7 +640,10 @@ export class VideoButton {
     if (key !== ctx.key) return;
     const session = this.menuSession;
     const label = this.pill.querySelector('.label')!;
-    if (this.current) label.textContent = t('sending');
+    if (this.current) {
+      label.textContent = t('sending');
+      this.position();
+    }
     const r = await sendInternal<ActionResult>({ kind: 'videoDownload', pageUrl: pageUrl ?? ctx.pageUrl, title, option });
     if (!this.current || session !== this.menuSession || ctx.key !== this.context().key) return;
     if (r?.ok) {
@@ -647,8 +655,12 @@ export class VideoButton {
       label.textContent = r?.error ? t('cascadeUnavailable') : t('failed');
       this.pill.title = r?.error ?? t('couldNotReachCascade');
     }
+    this.position();
     setTimeout(() => {
-      if (session === this.menuSession && ctx.key === this.context().key) this.resetPill();
+      if (session === this.menuSession && ctx.key === this.context().key) {
+        this.resetPill();
+        this.position();
+      }
     }, 2200);
   }
 

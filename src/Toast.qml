@@ -1,52 +1,61 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 
 Rectangle {
     id: root
     property string message: ""
     property string kind: "info"
 
-    width: Math.min((parent ? parent.width : 800) - 64, label.implicitWidth + 40)
-    height: 40
-    radius: Math.min(10, theme.radius)
-    color: theme.colors.darker_background || theme.background
+    readonly property real maxWidth: Math.max(220, (parent ? parent.width : 800) - 64)
+
+    width: Math.min(maxWidth, contentRow.implicitWidth + 30)
+    height: 36
+    radius: theme.radiusLg
+    color: theme.surfaceRaised
     border.width: 1
-    border.color: kind === "error" ? Qt.rgba(theme.colors.red.r, theme.colors.red.g, theme.colors.red.b, 0.55)
-                : kind === "success" ? Qt.rgba(theme.colors.green.r, theme.colors.green.g, theme.colors.green.b, 0.55)
-                : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
+    border.color: kind === "error" ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.65)
+                : kind === "success" ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.65)
+                : theme.borderStrong
     opacity: 0
     visible: opacity > 0
     anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
-    y: (parent ? parent.height : 600) - height - 24
+    y: (parent ? parent.height : 600) - height - 22
 
-    Behavior on opacity { NumberAnimation { duration: 180 } }
+    Behavior on opacity { NumberAnimation { duration: 140 } }
 
-    Row {
-        anchors.centerIn: parent
+    RowLayout {
+        id: contentRow
+        anchors.fill: parent
+        anchors.leftMargin: 14
+        anchors.rightMargin: 16
         spacing: 9
+
         Rectangle {
-            width: 7
-            height: 7
+            Layout.preferredWidth: 7
+            Layout.preferredHeight: 7
+            Layout.alignment: Qt.AlignVCenter
             radius: 3.5
-            color: root.kind === "error" ? theme.colors.red
-                 : root.kind === "success" ? theme.colors.green
+            color: root.kind === "error" ? theme.danger
+                 : root.kind === "success" ? theme.success
                  : theme.accent
-            anchors.verticalCenter: parent.verticalCenter
         }
+
         Label {
             id: label
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignVCenter
             text: root.message
             color: theme.foreground
-            font.pixelSize: 12
+            font.pixelSize: theme.textSize
+            font.weight: Font.Medium
             elide: Text.ElideRight
-            width: Math.min(implicitWidth, (parent && parent.parent ? parent.parent.width : 600) - 130)
-            anchors.verticalCenter: parent.verticalCenter
         }
     }
 
     Timer {
         id: hideTimer
-        interval: 3600
+        interval: 3200
         onTriggered: root.opacity = 0
     }
 

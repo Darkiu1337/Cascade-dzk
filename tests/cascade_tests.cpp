@@ -1,11 +1,13 @@
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
 #include <QTcpServer>
 #include <QTcpSocket>
-#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -168,8 +170,10 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 class RangeServer : public QTcpServer {
     Q_OBJECT
 public:
-    explicit RangeServer(QObject *parent = nullptr) : QTcpServer(parent) {
-        m_payload.resize(2 * 1024 * 1024);
+    enum Mode { Ranges, RejectRangeFallback, Always400 };
+
+    explicit RangeServer(Mode mode = Ranges, QObject *parent = nullptr) : QTcpServer(parent), m_mode(mode) {
+        m_payload.resize(mode == Ranges ? 2 * 1024 * 1024 : 128 * 1024);
         for (int i = 0; i < m_payload.size(); ++i)
             m_payload[i] = static_cast<char>((i * 31 + 7) & 0xff);
         connect(this, &QTcpServer::newConnection, this, [this] {
@@ -180,10 +184,12 @@ public:
                     if (!buffer.contains("\r\n\r\n"))
                         return;
                     const QList<QByteArray> lines = buffer.left(buffer.indexOf("\r\n\r\n")).split('\n');
+                    bool hasRange = false;
                     qint64 from = 0;
                     qint64 to = m_payload.size() - 1;
                     for (const QByteArray &line : lines) {
                         if (line.toLower().startsWith("range: bytes=")) {
+                            hasRange = true;
                             const QByteArray range = line.mid(13).trimmed();
                             const QByteArray first = range.split('-').value(0);
                             const QByteArray last = range.split('-').value(1);
@@ -198,16 +204,28 @@ public:
                                 to = m_payload.size() - 1;
                         }
                     }
-                    const QByteArray body = m_payload.mid(from, to - from + 1);
-                    QByteArray response = "HTTP/1.1 206 Partial Content\r\n";
-                    response += "Content-Type: application/octet-stream\r\n";
-                    response += "Accept-Ranges: bytes\r\n";
-                    response += "Content-Range: bytes " + QByteArray::number(from) + "-"
-                                + QByteArray::number(to) + "/" + QByteArray::number(m_payload.size()) + "\r\n";
-                    response += "ETag: \"cascade-test\"\r\n";
-                    response += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
-                    response += "Connection: close\r\n\r\n";
-                    response += body;
+                    QByteArray response;
+                    if (m_mode == Always400) {
+                        const QByteArray body = "Bad Request from upstream server";
+                        response = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: "
+                                   + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                    } else if (m_mode == RejectRangeFallback && hasRange) {
+                        response = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    } else if (m_mode == RejectRangeFallback) {
+                        response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+                                   + QByteArray::number(m_payload.size()) + "\r\nConnection: close\r\n\r\n" + m_payload;
+                    } else {
+                        const QByteArray body = m_payload.mid(from, to - from + 1);
+                        response = "HTTP/1.1 206 Partial Content\r\n";
+                        response += "Content-Type: application/octet-stream\r\n";
+                        response += "Accept-Ranges: bytes\r\n";
+                        response += "Content-Range: bytes " + QByteArray::number(from) + "-"
+                                    + QByteArray::number(to) + "/" + QByteArray::number(m_payload.size()) + "\r\n";
+                        response += "ETag: \"cascade-test\"\r\n";
+                        response += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+                        response += "Connection: close\r\n\r\n";
+                        response += body;
+                    }
                     socket->write(response);
                     socket->flush();
                     socket->disconnectFromHost();
@@ -221,6 +239,7 @@ public:
     QByteArray payload() const { return m_payload; }
 
 private:
+    Mode m_mode;
     QByteArray m_payload;
     QHash<QTcpSocket *, QByteArray> m_buffers;
 };
@@ -229,7 +248,23 @@ class CascadeTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        // Local test servers bind 127.0.0.1 and must not route through an ambient HTTP proxy.
+        qputenv("NO_PROXY", "127.0.0.1,localhost");
+        qputenv("no_proxy", "127.0.0.1,localhost");
+    }
+
+    void themeModeSwitchesToCascadeMidnight() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.mode(), QString("omarchy"));
+        theme.setMode("cascade");
+        QCOMPARE(theme.mode(), QString("cascade"));
+        QCOMPARE(theme.accent(), QColor("#38BDF8"));
+        QVERIFY(!theme.light());
+        QVERIFY(theme.radius() >= 8);
+    }
 
     void themeFallsBack() {
         QTemporaryDir dir;
@@ -430,6 +465,13 @@ private slots:
         DownloadEngine engine;
         QThread thread;
         engine.moveToThread(&thread);
+        auto stopEngine = qScopeGuard([&] {
+            if (thread.isRunning()) {
+                QMetaObject::invokeMethod(&engine, &DownloadEngine::shutdown, Qt::BlockingQueuedConnection);
+                thread.quit();
+                thread.wait(3000);
+            }
+        });
         QSignalSpy completed(&engine, &DownloadEngine::completed);
         QSignalSpy failed(&engine, &DownloadEngine::failed);
         thread.start();
@@ -459,16 +501,140 @@ private slots:
 
         QMetaObject::invokeMethod(&engine, [&engine, spec] { engine.enqueue(spec); }, Qt::QueuedConnection);
         QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0 || failed.count() > 0, 10000);
-        QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.first().first().toString()));
+        QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.first().at(1).toString()));
 
         QFile file(dir.path() + "/resume.bin");
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.size(), qint64(payload.size()));
         QCOMPARE(file.readAll(), payload);
+    }
 
-        QMetaObject::invokeMethod(&engine, &DownloadEngine::shutdown, Qt::BlockingQueuedConnection);
-        thread.quit();
-        thread.wait(3000);
+    void engineRejectsHttp4xxErrors() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server(RangeServer::Always400);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        const QString url = QStringLiteral("http://127.0.0.1:%1/bad.bin").arg(server.serverPort());
+        const QString id = backend.addDownload({{QStringLiteral("url"), url},
+                                                {QStringLiteral("saveDir"), data.path()},
+                                                {QStringLiteral("fileName"), QStringLiteral("bad.bin")}});
+        QVERIFY(!id.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(0), Backend::StatusRole).toString(),
+                                  QStringLiteral("failed"), 6000);
+        QVERIFY(!QFileInfo::exists(data.path() + "/bad.bin"));
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void engineFallsBackWhenRangeRejected() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server(RangeServer::RejectRangeFallback);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        const QString url = QStringLiteral("http://127.0.0.1:%1/norange.bin").arg(server.serverPort());
+        const QString id = backend.addDownload({{QStringLiteral("url"), url},
+                                                {QStringLiteral("saveDir"), data.path()},
+                                                {QStringLiteral("fileName"), QStringLiteral("norange.bin")},
+                                                {QStringLiteral("connections"), 4}});
+        QVERIFY(!id.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(0), Backend::StatusRole).toString(),
+                                  QStringLiteral("completed"), 8000);
+        QFile file(data.path() + "/norange.bin");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), server.payload());
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void videoJsonParsesYtDlpFormatIds() {
+        const QByteArray sample =
+            "{"
+            "\"title\":\"Sample Video\","
+            "\"duration\":185,"
+            "\"formats\":["
+            "{\"format_id\":\"137\",\"vcodec\":\"avc1\",\"acodec\":\"none\",\"ext\":\"mp4\",\"height\":1080,\"fps\":60,\"tbr\":4200,\"filesize\":52428800},"
+            "{\"format_id\":\"136\",\"vcodec\":\"avc1\",\"acodec\":\"none\",\"ext\":\"mp4\",\"height\":720,\"fps\":30,\"tbr\":1800,\"filesize\":20971520},"
+            "{\"format_id\":\"251\",\"vcodec\":\"none\",\"acodec\":\"opus\",\"ext\":\"webm\",\"abr\":160,\"filesize\":3145728},"
+            "{\"format_id\":\"sb0\",\"vcodec\":\"none\",\"acodec\":\"none\",\"ext\":\"mhtml\"}"
+            "]"
+            "}";
+        const QJsonObject parsed = Backend::parseVideoJson(sample);
+        QVERIFY(parsed.value("ok").toBool());
+        QCOMPARE(parsed.value("title").toString(), QString("Sample Video"));
+        const QJsonArray formats = parsed.value("formats").toArray();
+        // Best MP4 + 1080p60 + 720p + Audio MP3 + Audio WEBM = 5 entries
+        QCOMPARE(formats.size(), 5);
+        QCOMPARE(formats.at(1).toObject().value("id").toString(), QString("137+bestaudio/best"));
+        QCOMPARE(formats.at(2).toObject().value("id").toString(), QString("136+bestaudio/best"));
+        QCOMPARE(formats.at(4).toObject().value("id").toString(), QString("251"));
+    }
+
+    void nativeHostRoundTripIgnoresProxyAndHonorsDeadline() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        Backend backend;
+
+        const QString hostBin = QCoreApplication::applicationDirPath() + QStringLiteral("/cascade-native-host");
+        QVERIFY(QFileInfo::exists(hostBin));
+
+        QProcess host;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("CASCADE_DATA_DIR"), data.path());
+        // Deliberately point HTTP_PROXY at a dead port to prove nativehost bypasses proxies.
+        env.insert(QStringLiteral("http_proxy"), QStringLiteral("http://127.0.0.1:1"));
+        env.insert(QStringLiteral("HTTP_PROXY"), QStringLiteral("http://127.0.0.1:1"));
+        host.setProcessEnvironment(env);
+        host.start(hostBin);
+        QVERIFY(host.waitForStarted(3000));
+
+        auto sendAndRead = [&](const QByteArray &json) -> QJsonObject {
+            const quint32 len = static_cast<quint32>(json.size());
+            char hdr[4] = {char(len & 0xff), char((len >> 8) & 0xff),
+                           char((len >> 16) & 0xff), char((len >> 24) & 0xff)};
+            host.write(hdr, 4);
+            host.write(json);
+            QByteArray out;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 4000) {
+                QCoreApplication::processEvents();
+                if (host.waitForReadyRead(25))
+                    out += host.readAllStandardOutput();
+                if (out.size() >= 4) {
+                    const quint32 rlen = static_cast<unsigned char>(out[0])
+                                         | (static_cast<unsigned char>(out[1]) << 8)
+                                         | (static_cast<unsigned char>(out[2]) << 16)
+                                         | (static_cast<unsigned char>(out[3]) << 24);
+                    if (out.size() >= static_cast<int>(4 + rlen))
+                        return QJsonDocument::fromJson(out.mid(4, static_cast<int>(rlen))).object();
+                }
+            }
+            return {};
+        };
+
+        const QJsonObject helloReply = sendAndRead(
+            "{\"id\":\"h1\",\"type\":\"hello\",\"protocol\":1,\"version\":\"1.0.0\",\"browser\":\"brave\",\"userAgent\":\"test\"}");
+        QCOMPARE(helloReply.value("ok").toBool(), true);
+        QCOMPARE(helloReply.value("id").toString(), QString("h1"));
+        QCOMPARE(backend.browserName(), QString("brave"));
+
+        // An expired deadline must be declined cleanly with accepted: false.
+        const QJsonObject expired = sendAndRead(
+            "{\"id\":\"d1\",\"type\":\"download\",\"url\":\"https://example.com/a.zip\",\"deadline\":1000,\"incognito\":false,\"userAgent\":\"test\",\"source\":\"capture\"}");
+        QCOMPARE(expired.value("ok").toBool(), true);
+        QCOMPARE(expired.value("accepted").toBool(), false);
+
+        host.closeWriteChannel();
+        host.waitForFinished(2000);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
     }
 
     void browserHelloAnswersCaptureSettings() {
@@ -516,6 +682,55 @@ private slots:
         qunsetenv("CASCADE_CONFIG_DIR");
     }
 
+    void engineHonorsDuplicateActionAndCategoryFolders() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        backend.setSetting(QStringLiteral("downloadDir"), data.path());
+        backend.setSetting(QStringLiteral("organizeByCategory"), true);
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("overwrite"));
+
+        // Pre-populate an existing file inside Archives/ to verify overwrite + category subfolder.
+        const QString archiveDir = data.path() + "/Archives";
+        QVERIFY(QDir().mkpath(archiveDir));
+        const QString targetPath = archiveDir + "/pkg.zip";
+        QVERIFY(write(targetPath, "stale"));
+
+        const QString url = QStringLiteral("http://127.0.0.1:%1/pkg.zip").arg(server.serverPort());
+        const QString id = backend.addDownload({{QStringLiteral("url"), url},
+                                                {QStringLiteral("saveDir"), data.path()},
+                                                {QStringLiteral("fileName"), QStringLiteral("pkg.zip")},
+                                                {QStringLiteral("connections"), 2}});
+        QVERIFY(!id.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(backend.rowForDownload(id)), Backend::StatusRole).toString(),
+                                  QStringLiteral("completed"), 8000);
+        QFile overwritten(targetPath);
+        QVERIFY(overwritten.open(QIODevice::ReadOnly));
+        QCOMPARE(overwritten.size(), qint64(server.payload().size()));
+        overwritten.close();
+
+        // Now test skip mode: existing file stays intact and download reports file exists.
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("skip"));
+        const QString skipTarget = archiveDir + "/keep.zip";
+        QVERIFY(write(skipTarget, "original-bytes"));
+        const QString skipId = backend.addDownload({{QStringLiteral("url"), url},
+                                                    {QStringLiteral("saveDir"), data.path()},
+                                                    {QStringLiteral("fileName"), QStringLiteral("keep.zip")}});
+        QVERIFY(!skipId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.data(backend.index(backend.rowForDownload(skipId)), Backend::StatusRole).toString(),
+                                  QStringLiteral("failed"), 5000);
+        QFile kept(skipTarget);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("original-bytes"));
+
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir data, config, themeDir;
         qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
@@ -535,6 +750,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("startHidden", false);
+        engine.rootContext()->setContextProperty("trayAvailable", false);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

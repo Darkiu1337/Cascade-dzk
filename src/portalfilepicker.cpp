@@ -1,19 +1,27 @@
 #include "portalfilepicker.h"
 
+#include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
-#include <QDBusMessage>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 
 namespace {
+
+constexpr auto kPortalService = "org.freedesktop.portal.Desktop";
+constexpr auto kPortalPath = "/org/freedesktop/portal/desktop";
+constexpr auto kFileChooserIface = "org.freedesktop.portal.FileChooser";
+constexpr auto kRequestIface = "org.freedesktop.portal.Request";
+
 QByteArray portalPathBytes(const QString &path) {
-    QByteArray bytes = path.toUtf8();
+    QByteArray bytes = QFile::encodeName(path);
     bytes.append('\0');
     return bytes;
 }
@@ -24,17 +32,36 @@ QString startFolder(const QString &current) {
     const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     return QDir(downloads).exists() ? downloads : QDir::homePath();
 }
+
 } // namespace
 
-PortalDirectoryPicker::PortalDirectoryPicker(QObject *parent) : QObject(parent) {}
+PortalDirectoryPicker::PortalDirectoryPicker(QObject *parent)
+    : QObject(parent),
+      m_portalWatcher(QString::fromLatin1(kPortalService), QDBusConnection::sessionBus(),
+                      QDBusServiceWatcher::WatchForOwnerChange, this) {
+    connect(&m_portalWatcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this] {
+        if (!m_pendingPath.isEmpty())
+            disconnectPending();
+    });
+}
+
+void PortalDirectoryPicker::disconnectPending() {
+    if (m_pendingPath.isEmpty())
+        return;
+    QDBusConnection::sessionBus().disconnect(QString::fromLatin1(kPortalService), m_pendingPath,
+                                             QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
+                                             this, SLOT(handleResponse(uint, QVariantMap)));
+    m_pendingPath.clear();
+}
 
 void PortalDirectoryPicker::closePending() {
     if (m_pendingPath.isEmpty())
         return;
+    const QString path = m_pendingPath;
+    disconnectPending();
     QDBusConnection::sessionBus().send(QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.portal.Desktop"), m_pendingPath,
-        QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Close")));
-    m_pendingPath.clear();
+        QString::fromLatin1(kPortalService), path,
+        QString::fromLatin1(kRequestIface), QStringLiteral("Close")));
 }
 
 void PortalDirectoryPicker::chooseFolder(const QString &current) {
@@ -42,57 +69,70 @@ void PortalDirectoryPicker::chooseFolder(const QString &current) {
         closePending();
 
     QDBusConnection bus = QDBusConnection::sessionBus();
-    QDBusInterface portal(QStringLiteral("org.freedesktop.portal.Desktop"),
-                          QStringLiteral("/org/freedesktop/portal/desktop"),
-                          QStringLiteral("org.freedesktop.portal.FileChooser"), bus);
-    if (!portal.isValid()) {
+    if (!bus.isConnected()) {
         emit failed(tr("The desktop file chooser is not available."));
         return;
     }
 
-    const QString token = QStringLiteral("cascade_%1").arg(QRandomGenerator::global()->generate());
-    QVariantMap options;
-    options.insert(QStringLiteral("handle_token"), token);
-    options.insert(QStringLiteral("accept_label"), tr("Choose folder"));
-    options.insert(QStringLiteral("modal"), true);
-    options.insert(QStringLiteral("current_folder"), portalPathBytes(startFolder(current)));
-
-    QString sender = bus.baseService().mid(1);
+    const int generation = ++m_generation;
+    const QString token = QStringLiteral("cascade_%1_%2")
+                              .arg(QCoreApplication::applicationPid())
+                              .arg(QRandomGenerator::global()->generate());
+    QString sender = bus.baseService();
+    if (sender.startsWith(QLatin1Char(':')))
+        sender.remove(0, 1);
     sender.replace(QLatin1Char('.'), QLatin1Char('_'));
     const QString predicted =
         QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
     m_pendingPath = predicted;
-    const int generation = ++m_generation;
 
-    const bool connected = bus.connect(QStringLiteral("org.freedesktop.portal.Desktop"), predicted,
-                                       QStringLiteral("org.freedesktop.portal.Request"),
-                                       QStringLiteral("Response"), this,
-                                       SLOT(handleResponse(uint, QVariantMap)));
+    const bool connected = bus.connect(QString::fromLatin1(kPortalService), predicted,
+                                       QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
+                                       this, SLOT(handleResponse(uint, QVariantMap)));
     if (!connected) {
         m_pendingPath.clear();
         emit failed(tr("Could not listen for the desktop file chooser."));
         return;
     }
 
-    auto *watcher = new QDBusPendingCallWatcher(portal.asyncCall(QStringLiteral("SelectFolder"), QString(), tr("Choose download folder"), options), this);
+    // xdg-desktop-portal's FileChooser selects folders via OpenFile with directory=true.
+    QVariantMap options;
+    options.insert(QStringLiteral("handle_token"), token);
+    options.insert(QStringLiteral("accept_label"), tr("Choose folder"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("directory"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(startFolder(current)));
+
+    QDBusInterface portal(QString::fromLatin1(kPortalService), QString::fromLatin1(kPortalPath),
+                          QString::fromLatin1(kFileChooserIface), bus);
+    auto *watcher = new QDBusPendingCallWatcher(
+        portal.asyncCall(QStringLiteral("OpenFile"), QString(), tr("Choose download folder"), options), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation] {
         QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         watcher->deleteLater();
         if (generation != m_generation || m_pendingPath.isEmpty())
             return;
         if (reply.isError()) {
-            closePending();
+            disconnectPending();
             emit failed(tr("The desktop file chooser failed: %1").arg(reply.error().message()));
+            return;
+        }
+        const QString actualPath = reply.value().path();
+        if (!actualPath.isEmpty() && actualPath != m_pendingPath) {
+            auto bus = QDBusConnection::sessionBus();
+            bus.disconnect(QString::fromLatin1(kPortalService), m_pendingPath,
+                           QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
+                           this, SLOT(handleResponse(uint, QVariantMap)));
+            m_pendingPath = actualPath;
+            bus.connect(QString::fromLatin1(kPortalService), m_pendingPath,
+                        QString::fromLatin1(kRequestIface), QStringLiteral("Response"),
+                        this, SLOT(handleResponse(uint, QVariantMap)));
         }
     });
 }
 
 void PortalDirectoryPicker::handleResponse(uint response, const QVariantMap &results) {
-    QDBusConnection::sessionBus().disconnect(QStringLiteral("org.freedesktop.portal.Desktop"), m_pendingPath,
-                                             QStringLiteral("org.freedesktop.portal.Request"),
-                                             QStringLiteral("Response"), this,
-                                             SLOT(handleResponse(uint, QVariantMap)));
-    m_pendingPath.clear();
+    disconnectPending();
     if (response != 0)
         return;
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();

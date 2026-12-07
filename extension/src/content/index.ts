@@ -1,5 +1,5 @@
 /** Content script (all frames, document_start): bypass modifier + video button. */
-import { api } from '../shared/api';
+import { api, isContextValid } from '../shared/api';
 import { isExcluded } from '../shared/rules';
 import { STATE_KEY, normalizeState } from '../shared/settings';
 import { initBypass, setBypassKey } from './bypass';
@@ -11,32 +11,43 @@ declare global {
   }
 }
 
-if (!window.__cascadeContentLoaded) {
+if (!window.__cascadeContentLoaded && isContextValid()) {
   window.__cascadeContentLoaded = true;
   initBypass();
   const button = new VideoButton();
 
   const apply = (raw: unknown) => {
+    if (!isContextValid()) {
+      button.setEnabled(false);
+      return;
+    }
     const st = normalizeState(raw);
     setBypassKey(st.settings.bypassKey);
     button.setVideoSites(st.settings.videoSites);
     button.setStyle(st.settings.videoButtonStyle);
-    const enable = () => button.setEnabled(st.settings.showVideoButton && !isExcluded([location.href], st.settings.excludedSites));
+    const enable = () => {
+      if (!isContextValid()) return;
+      button.setEnabled(st.settings.showVideoButton && !isExcluded([location.href], st.settings.excludedSites));
+    };
     if (document.documentElement) enable();
     else document.addEventListener('DOMContentLoaded', enable, { once: true });
   };
 
-  api.storage.local
-    .get(STATE_KEY)
-    .then((r) => apply(r[STATE_KEY]))
-    .catch(() => apply(undefined));
-  api.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes[STATE_KEY]) apply(changes[STATE_KEY].newValue);
-  });
-  // Context menu "Download with Cascade" on a video that has no downloadable URL (blob:).
-  api.runtime.onMessage.addListener((msg: { kind?: string } | undefined, _sender, sendResponse) => {
-    if (msg?.kind !== 'showVideoMenu') return false;
-    sendResponse({ ok: button.openForContextMenu() });
-    return false;
-  });
+  try {
+    api.storage.local
+      .get(STATE_KEY)
+      .then((r) => apply(r[STATE_KEY]))
+      .catch(() => apply(undefined));
+    api.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes[STATE_KEY]) apply(changes[STATE_KEY].newValue);
+    });
+    // Context menu "Download with Cascade" on a video that has no downloadable URL (blob:).
+    api.runtime.onMessage.addListener((msg: { kind?: string } | undefined, _sender, sendResponse) => {
+      if (msg?.kind !== 'showVideoMenu') return false;
+      sendResponse({ ok: button.openForContextMenu() });
+      return false;
+    });
+  } catch {
+    button.setEnabled(false);
+  }
 }

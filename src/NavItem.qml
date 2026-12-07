@@ -8,29 +8,31 @@ Item {
     property string iconName: ""
     property int count: 0
     property bool selected: false
-    property color dotColor: "transparent"
+    property color iconTint: "transparent"
     signal clicked()
 
-    implicitHeight: 32
-    implicitWidth: parent ? parent.width : 180
+    implicitHeight: 34
+    implicitWidth: parent ? parent.width : 200
 
     Rectangle {
         anchors.fill: parent
         anchors.leftMargin: 8
         anchors.rightMargin: 8
-        radius: Math.min(7, theme.radius)
+        radius: theme.radiusSm
         color: root.selected
-               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
-               : hover.hovered
-                 ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
-                 : "transparent"
+               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+               : hover.hovered ? theme.surfaceHover
+                               : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
+        border.width: root.selected ? 1 : 0
+        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.38)
+        Behavior on color { ColorAnimation { duration: 60 } }
     }
 
     Rectangle {
         visible: root.selected
-        width: 2
+        width: 3
         height: 16
-        radius: 1
+        radius: 1.5
         color: theme.accent
         anchors.left: parent.left
         anchors.leftMargin: 8
@@ -40,45 +42,51 @@ Item {
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 18
-        anchors.rightMargin: 12
+        anchors.rightMargin: 14
         spacing: 9
 
         AppIcon {
             visible: root.iconName !== ""
             name: root.iconName
             size: 14
-            color: root.selected ? theme.accent : theme.colors.muted
-            Layout.alignment: Qt.AlignVCenter
-        }
-        Rectangle {
-            visible: root.dotColor !== "transparent"
-            Layout.preferredWidth: 7
-            Layout.preferredHeight: 7
-            radius: 3.5
-            color: root.dotColor
+            color: root.iconTint.a > 0
+                   ? root.iconTint
+                   : (root.selected ? theme.accent : (hover.hovered ? theme.foreground : theme.muted))
+            opacity: root.iconTint.a > 0 ? (root.selected || hover.hovered ? 1.0 : 0.85) : 1.0
             Layout.alignment: Qt.AlignVCenter
         }
         Label {
             text: root.label
-            color: root.selected ? theme.foreground : theme.colors.dark_foreground || theme.colors.muted
-            font.pixelSize: 12
-            font.weight: root.selected ? Font.Medium : Font.Normal
+            color: root.selected ? theme.foreground : theme.muted
+            font.pixelSize: theme.textSize
+            font.weight: root.selected ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
             Layout.fillWidth: true
         }
-        Label {
+        Rectangle {
             visible: root.count > 0
-            text: root.count
-            color: root.selected ? theme.accent : theme.colors.muted
-            font.pixelSize: 10
-            font.weight: Font.Medium
+            implicitWidth: Math.max(20, countLabel.implicitWidth + 10)
+            implicitHeight: 18
+            radius: 9
+            color: root.selected
+                   ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.22)
+                   : theme.surfaceRaised
+            Label {
+                id: countLabel
+                anchors.centerIn: parent
+                text: root.count
+                color: root.selected ? theme.accent : theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 2)
+                font.weight: Font.DemiBold
+            }
         }
     }
 
-    HoverHandler { id: hover }
-    MouseArea {
-        anchors.fill: parent
+    HoverHandler {
+        id: hover
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+    }
+    TapHandler {
+        onTapped: root.clicked()
     }
 }

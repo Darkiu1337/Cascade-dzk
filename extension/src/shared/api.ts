@@ -16,8 +16,18 @@ export const TARGET: 'chromium' | 'firefox' =
 
 export const IS_FIREFOX = TARGET === 'firefox';
 
+/** False once a reloaded/uninstalled extension invalidates an older content script context. */
+export function isContextValid(): boolean {
+  try {
+    return Boolean(api?.runtime?.id);
+  } catch {
+    return false;
+  }
+}
+
 /** Promise wrapper for `runtime.sendMessage` that never throws "receiving end does not exist". */
 export async function sendInternal<T>(msg: unknown): Promise<T | undefined> {
+  if (!isContextValid()) return undefined;
   try {
     return (await api.runtime.sendMessage(msg)) as T;
   } catch {

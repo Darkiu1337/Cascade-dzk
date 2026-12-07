@@ -2,19 +2,14 @@
 
 let gradSeq = 0;
 
-/** The Cascade mark: a glass prism splitting a white ray into a spectrum. */
+/** The Cascade mark: a luminous droplet with three segmented flow bars. */
 export function cascadeMark(size = 18): string {
   const g = `cascade-g${++gradSeq}`;
   return `<svg class="cascade-mark" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-<defs><linearGradient id="${g}" x1="5" y1="4" x2="19" y2="19" gradientUnits="userSpaceOnUse">
-<stop offset="0" stop-color="#bff3ff"/><stop offset=".55" stop-color="#9fb4ff"/><stop offset="1" stop-color="#c39bff"/></linearGradient></defs>
-<path d="M1.2 13.6 7.6 12.1" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>
-<path d="m15.2 10.9 7.4-3.3" stroke="#ff6b8b" stroke-width="1.5" stroke-linecap="round"/>
-<path d="m15.6 11.9 7.3-.9" stroke="#ffc65c" stroke-width="1.5" stroke-linecap="round"/>
-<path d="m16 12.9 6.9 1.6" stroke="#4fe0a3" stroke-width="1.5" stroke-linecap="round"/>
-<path d="m16.4 13.9 6.1 4" stroke="#5fa8ff" stroke-width="1.5" stroke-linecap="round"/>
-<path d="M11.6 3.2 19.4 18.6H3.8Z" fill="url(#${g})" fill-opacity=".28" stroke="url(#${g})" stroke-width="1.7" stroke-linejoin="round"/>
-<path d="M11.6 6.4 9 11.6" stroke="#fff" stroke-opacity=".55" stroke-width="1" stroke-linecap="round"/>
+<defs><linearGradient id="${g}" x1="5" y1="3" x2="19" y2="21" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#5eead4"/><stop offset=".48" stop-color="#38bdf8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+<path d="M12 2.5c3.4 4.2 6.2 7.8 6.2 11.2a6.2 6.2 0 0 1-12.4 0C5.8 10.3 8.6 6.7 12 2.5Z" fill="url(#${g})"/>
+<path d="M8.6 13.4h6.8M9.9 15.9h4.2M11.2 18.4h1.6" stroke="#0b0d14" stroke-width="1.5" stroke-linecap="round" opacity=".88"/>
 </svg>`;
 }
 

@@ -1,76 +1,91 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-Button {
+// Slim desktop button with crisp hover/press states and Migaki visual hierarchy.
+Item {
     id: control
+    property string text: ""
     property bool primary: false
     property bool ghost: false
     property bool danger: false
     property bool small: false
     property string iconName: ""
+    property string tip: ""
 
-    implicitHeight: small ? 28 : 34
-    implicitWidth: Math.max(small ? 28 : 34, contentRow.implicitWidth + (small ? 22 : 30))
-    padding: 0
-    leftPadding: small ? 11 : 15
-    rightPadding: small ? 11 : 15
-    topPadding: 0
-    bottomPadding: 0
-    hoverEnabled: true
-    focusPolicy: Qt.NoFocus
-    opacity: enabled ? 1.0 : 0.45
-    Material.roundedScale: Math.min(8, theme.radius)
+    signal clicked()
 
-    contentItem: RowLayout {
+    implicitHeight: small ? 28 : 32
+    implicitWidth: Math.max(small ? 28 : 34, contentRow.implicitWidth + (small ? 20 : 26))
+    opacity: enabled ? 1.0 : 0.42
+
+    Rectangle {
+        anchors.fill: parent
+        radius: theme.radiusSm
+        color: {
+            if (control.danger)
+                return tap.pressed ? Qt.darker(theme.danger, 1.12)
+                                   : (hover.hovered ? theme.dangerHover : theme.danger)
+            if (control.primary)
+                return tap.pressed ? Qt.darker(theme.accent, 1.12)
+                                   : (hover.hovered ? theme.accentHover : theme.accent)
+            if (control.ghost)
+                return tap.pressed ? theme.surfaceHover
+                                   : (hover.hovered ? theme.surfaceRaised
+                                                    : Qt.rgba(theme.surfaceRaised.r, theme.surfaceRaised.g, theme.surfaceRaised.b, 0))
+            return tap.pressed ? theme.surface
+                               : (hover.hovered ? theme.surfaceHover : theme.surfaceRaised)
+        }
+        border.width: (control.primary || control.danger || control.ghost) ? 0 : 1
+        border.color: hover.hovered ? theme.borderStrong : theme.border
+        Behavior on color { ColorAnimation { duration: 60 } }
+    }
+
+    RowLayout {
         id: contentRow
+        anchors.centerIn: parent
         spacing: 6
         AppIcon {
             visible: control.iconName !== ""
             name: control.iconName
             size: control.small ? 13 : 15
-            color: control.primary ? theme.accentForeground
-                  : control.danger ? theme.colors.red
-                  : theme.foreground
+            color: {
+                if (control.danger) return "#ffffff"
+                if (control.primary) return theme.accentForeground
+                if (control.ghost) return hover.hovered ? theme.foreground : theme.muted
+                return theme.foreground
+            }
             Layout.alignment: Qt.AlignVCenter
         }
         Label {
             visible: control.text !== ""
             text: control.text
-            color: control.primary ? theme.accentForeground
-                   : control.danger ? theme.colors.red
-                   : control.enabled ? theme.foreground : theme.colors.muted
-            font.pixelSize: control.small ? 11 : 12
-            font.weight: control.primary ? Font.DemiBold : Font.Medium
+            color: {
+                if (control.danger) return "#ffffff"
+                if (control.primary) return theme.accentForeground
+                if (control.ghost) return hover.hovered ? theme.foreground : theme.muted
+                return theme.foreground
+            }
+            font.pixelSize: Math.max(10, control.small ? theme.textSize - 1 : theme.textSize)
+            font.weight: (control.primary || control.danger) ? Font.DemiBold : Font.Medium
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }
     }
 
-    background: Rectangle {
-        anchors.fill: parent
-        radius: Math.min(8, theme.radius)
-        color: {
-            if (control.primary)
-                return control.down ? Qt.darker(theme.accent, 1.15)
-                     : control.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
-            if (control.danger)
-                return Qt.rgba(theme.colors.red.r, theme.colors.red.g, theme.colors.red.b,
-                               control.hovered || control.down ? 0.18 : 0.08)
-            if (control.ghost)
-                return control.hovered || control.down
-                       ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-                       : "transparent"
-            return control.hovered || control.down
-                   ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
-                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05)
-        }
-        border.width: control.primary ? 0 : 1
-        border.color: control.primary ? "transparent"
-                      : control.danger ? Qt.rgba(theme.colors.red.r, theme.colors.red.g, theme.colors.red.b, 0.35)
-                      : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
-
-        Behavior on color { ColorAnimation { duration: 110 } }
+    HoverHandler {
+        id: hover
+        enabled: control.enabled
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
+
+    TapHandler {
+        id: tap
+        enabled: control.enabled
+        onTapped: control.clicked()
+    }
+
+    ToolTip.visible: control.tip !== "" && hover.hovered
+    ToolTip.delay: 400
+    ToolTip.text: control.tip
 }

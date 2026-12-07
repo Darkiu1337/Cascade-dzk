@@ -1,45 +1,106 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
-import QtQuick.Layouts
 
+// Clean desktop text input with static centered placeholder, crisp border focus,
+// optional leading icon, and optional clear button (Migaki style).
 TextField {
-    id: control
+    id: field
     property string iconName: ""
     property bool compact: false
+    property bool showClear: false
+    property string hintText: ""
 
-    implicitHeight: compact ? 30 : 36
+    // Support both standard placeholderText and custom hintText without Material float quirks.
+    readonly property string effectivePlaceholder: hintText !== "" ? hintText : placeholderText
+
+    implicitHeight: compact ? 32 : 36
+    topInset: 0
+    bottomInset: 0
+    leftInset: 0
+    rightInset: 0
+    topPadding: 5
+    bottomPadding: 5
     leftPadding: iconName !== "" ? 32 : 12
-    rightPadding: 10
+    rightPadding: (showClear && text.length > 0) ? 28 : 12
     color: theme.foreground
-    placeholderTextColor: theme.colors.muted
-    selectionColor: theme.accent
-    selectedTextColor: theme.accentForeground
-    font.pixelSize: compact ? 11 : 12
+    // Suppress Material's floating placeholder; render our own static label below.
+    placeholderTextColor: "transparent"
+    selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)
+    selectedTextColor: theme.foreground
+    font.pixelSize: compact ? Math.max(11, theme.textSize - 1) : theme.textSize
     selectByMouse: true
+    verticalAlignment: TextInput.AlignVCenter
+    clip: true
     focusPolicy: Qt.StrongFocus
-    activeFocusOnTab: false
-    Material.roundedScale: Math.min(8, theme.radius)
+    activeFocusOnTab: true
+
+    HoverHandler { id: fieldHover }
+
+    Label {
+        visible: field.length === 0 && !field.preeditText && field.effectivePlaceholder.length > 0
+        x: field.leftPadding + 4
+        y: field.topPadding
+        width: Math.max(0, field.width - field.leftPadding - field.rightPadding - 4)
+        height: Math.max(0, field.height - field.topPadding - field.bottomPadding)
+        text: field.effectivePlaceholder
+        font: field.font
+        color: theme.muted
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        opacity: field.activeFocus ? 0.58 : 0.88
+    }
 
     AppIcon {
-        visible: control.iconName !== ""
-        name: control.iconName
+        visible: field.iconName !== ""
+        name: field.iconName
         size: 14
-        color: control.activeFocus ? theme.accent : theme.colors.muted
+        color: field.activeFocus ? theme.accent : theme.muted
         anchors.left: parent.left
-        anchors.leftMargin: 11
+        anchors.leftMargin: 10
         anchors.verticalCenter: parent.verticalCenter
+    }
+
+    Item {
+        visible: field.showClear && field.text.length > 0
+        width: 22
+        height: 22
+        anchors.right: parent.right
+        anchors.rightMargin: 5
+        anchors.verticalCenter: parent.verticalCenter
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 11
+            color: clearHover.hovered ? theme.surfaceHover : "transparent"
+        }
+
+        AppIcon {
+            anchors.centerIn: parent
+            name: "close"
+            size: 11
+            color: clearHover.hovered ? theme.foreground : theme.muted
+        }
+
+        HoverHandler {
+            id: clearHover
+            cursorShape: Qt.PointingHandCursor
+        }
+        TapHandler {
+            onTapped: {
+                field.text = ""
+                field.textEdited()
+            }
+        }
     }
 
     background: Rectangle {
         anchors.fill: parent
-        radius: Math.min(8, theme.radius)
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b,
-                       control.activeFocus ? 0.075 : 0.045)
+        radius: theme.radiusSm
+        color: field.activeFocus ? theme.background : theme.surfaceRaised
         border.width: 1
-        border.color: control.activeFocus
-                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.75)
-                      : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
-        Behavior on border.color { ColorAnimation { duration: 110 } }
+        border.color: field.activeFocus
+                      ? theme.accent
+                      : (fieldHover.hovered ? theme.borderStrong : theme.border)
+        Behavior on border.color { ColorAnimation { duration: 95 } }
     }
 }

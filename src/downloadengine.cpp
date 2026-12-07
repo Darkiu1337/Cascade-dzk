@@ -26,9 +26,17 @@ namespace {
 constexpr qint64 kMinSplit = 512 * 1024;   // never split a remainder smaller than this
 constexpr qint64 kProgressMs = 250;        // UI refresh rate
 constexpr qint64 kCheckpointMs = 1500;     // resume state on disk
-constexpr int kMaxFailures = 12;
 constexpr int kMaxProbeAttempts = 5;
 constexpr qint64 kFsyncEveryMs = 15000;
+
+QString originOf(const QString &url) {
+    const QUrl parsed(url);
+    if (!parsed.isValid() || parsed.host().isEmpty())
+        return {};
+    const int port = parsed.port(-1);
+    return parsed.scheme().toLower() + QStringLiteral("://") + parsed.host().toLower()
+           + (port > 0 ? QStringLiteral(":%1").arg(port) : QString());
+}
 
 QByteArray defaultAgent() {
     return QByteArrayLiteral(
@@ -47,8 +55,8 @@ DownloadEngine::DownloadEngine(QObject *parent) : QObject(parent) {
     m_multi = curl_multi_init();
     curl_multi_setopt(m_multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 64L);
     m_timer = new QTimer(this);
-    m_timer->setInterval(25);
-    m_timer->setTimerType(Qt::CoarseTimer);
+    m_timer->setInterval(12);
+    m_timer->setTimerType(Qt::PreciseTimer);
     connect(m_timer, &QTimer::timeout, this, &DownloadEngine::tick);
 }
 
@@ -60,6 +68,33 @@ DownloadEngine::~DownloadEngine() {
 
 qint64 DownloadEngine::now() const {
     return QDateTime::currentMSecsSinceEpoch();
+}
+
+bool DownloadEngine::hasActiveWork() const {
+    for (const Job *job : m_jobs) {
+        if (!job || job->paused || job->canceled)
+            continue;
+        if (!job->limbs.isEmpty() || job->process != nullptr
+            || job->state == QStringLiteral("probing")
+            || job->state == QStringLiteral("downloading"))
+            return true;
+    }
+    return false;
+}
+
+QString DownloadEngine::cookiesForUrl(const Job *job, const QString &targetUrl) const {
+    if (!job)
+        return {};
+    const QString targetOrigin = originOf(targetUrl);
+    if (targetOrigin.isEmpty())
+        return job->spec.cookies;
+    if (!job->spec.finalUrl.isEmpty() && !job->spec.finalUrlCookies.isEmpty()
+        && originOf(job->spec.finalUrl) == targetOrigin) {
+        return job->spec.finalUrlCookies;
+    }
+    if (originOf(job->spec.url) == targetOrigin)
+        return job->spec.cookies;
+    return {};
 }
 
 void DownloadEngine::start() {
@@ -88,6 +123,7 @@ void DownloadEngine::enqueue(const DownloadSpec &spec) {
     job->speedLimit = spec.speedLimit;
     job->retryAt = 0;
     job->lastTick = now();
+    job->lastFsync = job->lastTick;
     m_jobs.insert(spec.id, job);
     startJob(job);
     if (!m_timer->isActive())
@@ -121,7 +157,9 @@ void DownloadEngine::resume(const DownloadSpec &spec) {
             return;
         }
 #ifdef Q_OS_UNIX
-        ::kill(static_cast<pid_t>(job->process->processId()), SIGCONT);
+        const qint64 pid = job->process->processId();
+        if (pid > 0)
+            ::kill(-static_cast<pid_t>(pid), SIGCONT);
 #endif
         job->state = QStringLiteral("downloading");
         emit stateChanged(job->spec.id, job->state, {});
@@ -129,7 +167,7 @@ void DownloadEngine::resume(const DownloadSpec &spec) {
             m_timer->start();
         return;
     }
-    startProbe(job);
+    startProbe(job, !job->disableRanges);
     if (!m_timer->isActive())
         m_timer->start();
 }
@@ -140,9 +178,12 @@ void DownloadEngine::pause(const QString &id) {
         return;
     job->paused = true;
     job->state = QStringLiteral("paused");
+    job->speed = 0;
     if (job->process) {
 #ifdef Q_OS_UNIX
-        ::kill(static_cast<pid_t>(job->process->processId()), SIGSTOP);
+        const qint64 pid = job->process->processId();
+        if (pid > 0)
+            ::kill(-static_cast<pid_t>(pid), SIGSTOP);
 #endif
     } else {
         for (Limb *limb : QList<Limb *>(job->limbs))
@@ -160,6 +201,8 @@ void DownloadEngine::pause(const QString &id) {
     }
     emitProgress(job);
     emit stateChanged(id, job->state, {});
+    if (!hasActiveWork())
+        m_timer->stop();
 }
 
 void DownloadEngine::cancel(const QString &id, bool removeFiles) {
@@ -171,9 +214,22 @@ void DownloadEngine::cancel(const QString &id, bool removeFiles) {
         // Disconnect first: terminate() can run the finished handler, which
         // would delete the job underneath us.
         job->process->disconnect(this);
+#ifdef Q_OS_UNIX
+        const qint64 pid = job->process->processId();
+        if (pid > 0) {
+            ::kill(-static_cast<pid_t>(pid), SIGCONT);
+            ::kill(-static_cast<pid_t>(pid), SIGTERM);
+        }
+#endif
         job->process->terminate();
-        if (!job->process->waitForFinished(1200))
+        if (!job->process->waitForFinished(1200)) {
+#ifdef Q_OS_UNIX
+            if (pid > 0)
+                ::kill(-static_cast<pid_t>(pid), SIGKILL);
+#endif
             job->process->kill();
+            job->process->waitForFinished(500);
+        }
         job->process->deleteLater();
         job->process = nullptr;
     }
@@ -232,9 +288,22 @@ void DownloadEngine::shutdown() {
         if (job->process) {
             // See cancel(): no handler may delete the job while we still use it.
             job->process->disconnect(this);
+#ifdef Q_OS_UNIX
+            const qint64 pid = job->process->processId();
+            if (pid > 0) {
+                ::kill(-static_cast<pid_t>(pid), SIGCONT);
+                ::kill(-static_cast<pid_t>(pid), SIGTERM);
+            }
+#endif
             job->process->terminate();
-            if (!job->process->waitForFinished(1000))
+            if (!job->process->waitForFinished(1000)) {
+#ifdef Q_OS_UNIX
+                if (pid > 0)
+                    ::kill(-static_cast<pid_t>(pid), SIGKILL);
+#endif
                 job->process->kill();
+                job->process->waitForFinished(500);
+            }
             job->process->deleteLater();
             job->process = nullptr;
         }
@@ -269,7 +338,17 @@ void DownloadEngine::startJob(Job *job) {
     startProbe(job);
 }
 
-void DownloadEngine::startProbe(Job *job) {
+void DownloadEngine::applyProxy(CURL *easy, const DownloadSpec &spec) const {
+    if (!easy)
+        return;
+    if (spec.proxyMode == QStringLiteral("none")) {
+        curl_easy_setopt(easy, CURLOPT_PROXY, "");
+    } else if (spec.proxyMode == QStringLiteral("custom") && !spec.proxyUrl.trimmed().isEmpty()) {
+        curl_easy_setopt(easy, CURLOPT_PROXY, spec.proxyUrl.trimmed().toUtf8().constData());
+    }
+}
+
+void DownloadEngine::startProbe(Job *job, bool withRange) {
     for (const Limb *limb : job->limbs)
         if (limb->probe)
             return;
@@ -278,10 +357,16 @@ void DownloadEngine::startProbe(Job *job) {
     job->retryAt = 0;
     emit stateChanged(job->spec.id, job->state, {});
 
+    const QString target = job->spec.finalUrl.isEmpty() ? job->spec.url : job->spec.finalUrl;
+    const QString scheme = QUrl(target).scheme().toLower();
+    const bool isHttp = scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
+
     Limb *limb = new Limb;
     limb->engine = this;
     limb->jobId = job->spec.id;
     limb->probe = true;
+    limb->probeWithRange = withRange && isHttp && !job->disableRanges;
+    limb->isHttp = isHttp;
     limb->httpCode = 0;
 
     CURL *easy = curl_easy_init();
@@ -292,16 +377,19 @@ void DownloadEngine::startProbe(Job *job) {
         return;
     }
 
-    const QString target = job->spec.finalUrl.isEmpty() ? job->spec.url : job->spec.finalUrl;
     curl_easy_setopt(easy, CURLOPT_URL, target.toUtf8().constData());
     curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
-    curl_easy_setopt(easy, CURLOPT_RANGE, "0-0");
-    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 25L);
+    if (limb->probeWithRange)
+        curl_easy_setopt(easy, CURLOPT_RANGE, "0-0");
+    else if (!isHttp)
+        curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, static_cast<long>(qBound(5, job->spec.connectTimeout, 180)));
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 512L);
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 60L);
+    applyProxy(easy, job->spec);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &DownloadEngine::writeTrampoline);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, limb);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &DownloadEngine::headerTrampoline);
@@ -310,14 +398,17 @@ void DownloadEngine::startProbe(Job *job) {
                      job->spec.userAgent.isEmpty() ? defaultAgent().constData() : job->spec.userAgent.toUtf8().constData());
 
     QList<QByteArray> lines;
-    if (!job->spec.cookies.isEmpty())
-        lines << "Cookie: " + job->spec.cookies.toUtf8();
+    const QString cookies = cookiesForUrl(job, target);
+    if (!cookies.isEmpty())
+        lines << "Cookie: " + cookies.toUtf8();
     if (!job->spec.referrer.isEmpty())
         lines << "Referer: " + job->spec.referrer.toUtf8();
-    if (!job->spec.etag.isEmpty() && (!job->segments.isEmpty() || !job->spec.segments.isEmpty()))
-        lines << "If-Range: " + job->spec.etag.toUtf8();
-    else if (!job->spec.lastModified.isEmpty() && (!job->segments.isEmpty() || !job->spec.segments.isEmpty()))
-        lines << "If-Range: " + job->spec.lastModified.toUtf8();
+    if (limb->probeWithRange) {
+        if (!job->spec.etag.isEmpty() && (!job->segments.isEmpty() || !job->spec.segments.isEmpty()))
+            lines << "If-Range: " + job->spec.etag.toUtf8();
+        else if (!job->spec.lastModified.isEmpty() && (!job->segments.isEmpty() || !job->spec.segments.isEmpty()))
+            lines << "If-Range: " + job->spec.lastModified.toUtf8();
+    }
     for (const QString &header : job->spec.headers) {
         const QString trimmed = header.trimmed();
         if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r'))
@@ -369,6 +460,10 @@ void DownloadEngine::handleMessages() {
         if (limb->probe) {
             const CURLcode result = message->data.result;
             const long code = httpCode;
+            const bool probeWithRange = limb->probeWithRange;
+            const bool isHttp = limb->isHttp;
+            curl_off_t contentLengthInfo = -1;
+            curl_easy_getinfo(easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &contentLengthInfo);
             const QHash<QByteArray, QByteArray> headers = limb->responseHeaders;
             curl_multi_remove_handle(m_multi, easy);
             m_limbs.remove(easy);
@@ -395,29 +490,48 @@ void DownloadEngine::handleMessages() {
                 continue;
             }
 
-            if (code == 401 || code == 403 || code == 404 || code == 410 || code == 451) {
-                failJob(job, tr("The server refused the download (HTTP %1).").arg(code));
-                continue;
-            }
-            if (code == 429 || code == 503 || code >= 500) {
-                if (++job->probeAttempts <= kMaxProbeAttempts) {
-                    job->retryAt = now() + qMin<qint64>(30000, 500LL * (1LL << job->probeAttempts));
-                    emit stateChanged(job->spec.id, QStringLiteral("probing"),
-                                      tr("Server busy, retrying…"));
+            const bool wasResumed = !job->segments.isEmpty() || !job->spec.segments.isEmpty();
+            const QString contentRange = QString::fromUtf8(headers.value("content-range"));
+
+            if (isHttp) {
+                if (code == 408 || code == 429 || code == 503 || code >= 500) {
+                    if (++job->probeAttempts <= kMaxProbeAttempts) {
+                        job->retryAt = now() + qMin<qint64>(30000, 500LL * (1LL << job->probeAttempts));
+                        emit stateChanged(job->spec.id, QStringLiteral("probing"),
+                                          tr("Server busy, retrying…"));
+                        continue;
+                    }
+                    failJob(job, tr("The server is busy (HTTP %1).").arg(code));
                     continue;
                 }
-                failJob(job, tr("The server is busy (HTTP %1).").arg(code));
-                continue;
+                // Some servers reject Range: 0-0 with 416/400/501 even though a normal GET works.
+                if ((code == 416 || code == 400 || code == 501) && probeWithRange && !wasResumed
+                    && !contentRange.contains(QStringLiteral("*/0"))) {
+                    job->disableRanges = true;
+                    startProbe(job, false);
+                    continue;
+                }
+                if (code == 416 && contentRange.contains(QStringLiteral("*/0"))) {
+                    // Valid empty (0-byte) resource.
+                } else if (code < 200 || code >= 300) {
+                    failJob(job, tr("The server refused the download (HTTP %1).").arg(code));
+                    continue;
+                }
             }
 
-            const QString contentRange = QString::fromUtf8(headers.value("content-range"));
             static const QRegularExpression rangeRe(QStringLiteral("bytes\\s+(\\d+)-(\\d+)/(\\d+)"));
             const auto match = rangeRe.match(contentRange);
             qint64 total = -1;
             bool ranges = false;
-            if (match.hasMatch()) {
+            if (!isHttp) {
+                total = contentLengthInfo >= 0 ? static_cast<qint64>(contentLengthInfo) : -1;
+                ranges = false;
+            } else if (code == 416 && contentRange.contains(QStringLiteral("*/0"))) {
+                total = 0;
+                ranges = false;
+            } else if (match.hasMatch()) {
                 total = match.captured(3).toLongLong();
-                ranges = true;
+                ranges = !job->disableRanges;
             } else if (code == 200) {
                 const QString length = QString::fromUtf8(headers.value("content-length"));
                 if (!length.isEmpty())
@@ -437,7 +551,6 @@ void DownloadEngine::handleMessages() {
             job->etag = QString::fromUtf8(headers.value("etag"));
             job->lastModified = QString::fromUtf8(headers.value("last-modified"));
             job->contentType = QString::fromUtf8(headers.value("content-type"));
-            const bool wasResumed = !job->segments.isEmpty() || !job->spec.segments.isEmpty();
 
             // A resume with a changed file must never mix old bytes with new ones.
             if ((wasResumed || !job->spec.segments.isEmpty())
@@ -517,6 +630,10 @@ void DownloadEngine::handleMessages() {
             info.insert(QStringLiteral("finalUrl"), job->finalUrl);
             emit probed(job->spec.id, info);
             emit stateChanged(job->spec.id, job->state, {});
+            if (job->size == 0) {
+                finishJob(job);
+                continue;
+            }
             writeCheckpoint(job);
             assignWork(job);
             continue;
@@ -644,18 +761,24 @@ bool DownloadEngine::spawnLimb(Job *job, int index) {
     m_limbs.insert(easy, limb);
 
     const QString target = !job->finalUrl.isEmpty() ? job->finalUrl : job->spec.url;
-    const QByteArray range = segment.end >= 0
-        ? QByteArray::number(segment.pos) + "-" + QByteArray::number(segment.end - 1)
-        : QByteArray::number(segment.pos) + "-";
+    const QString scheme = QUrl(target).scheme().toLower();
+    limb->isHttp = scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
+
     curl_easy_setopt(easy, CURLOPT_URL, target.toUtf8().constData());
     curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
-    curl_easy_setopt(easy, CURLOPT_RANGE, range.constData());
-    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 25L);
+    if (job->resumable && limb->isHttp) {
+        const QByteArray range = segment.end >= 0
+            ? QByteArray::number(segment.pos) + "-" + QByteArray::number(segment.end - 1)
+            : QByteArray::number(segment.pos) + "-";
+        curl_easy_setopt(easy, CURLOPT_RANGE, range.constData());
+    }
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, static_cast<long>(qBound(5, job->spec.connectTimeout, 180)));
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 45L);
+    applyProxy(easy, job->spec);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &DownloadEngine::writeTrampoline);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, limb);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &DownloadEngine::headerTrampoline);
@@ -664,10 +787,17 @@ bool DownloadEngine::spawnLimb(Job *job, int index) {
                      job->spec.userAgent.isEmpty() ? defaultAgent().constData() : job->spec.userAgent.toUtf8().constData());
 
     QList<QByteArray> lines;
-    if (!job->spec.cookies.isEmpty())
-        lines << "Cookie: " + job->spec.cookies.toUtf8();
+    const QString cookies = cookiesForUrl(job, target);
+    if (!cookies.isEmpty())
+        lines << "Cookie: " + cookies.toUtf8();
     if (!job->spec.referrer.isEmpty())
         lines << "Referer: " + job->spec.referrer.toUtf8();
+    if (job->resumable && limb->isHttp) {
+        if (!job->etag.isEmpty())
+            lines << "If-Range: " + job->etag.toUtf8();
+        else if (!job->lastModified.isEmpty())
+            lines << "If-Range: " + job->lastModified.toUtf8();
+    }
     for (const QString &header : job->spec.headers) {
         const QString trimmed = header.trimmed();
         if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r'))
@@ -696,6 +826,7 @@ void DownloadEngine::finishLimb(Job *job, Limb *limb, CURLcode result) {
     const int index = limb->segment;
     const long code = limb->httpCode;
     const bool trimmed = limb->trimmed;
+    const bool isHttp = limb->isHttp;
     const int active = [&] {
         int count = 0;
         for (const Limb *item : job->limbs)
@@ -712,9 +843,11 @@ void DownloadEngine::finishLimb(Job *job, Limb *limb, CURLcode result) {
         return;
     Segment &segment = job->segments[index];
     segment.active = false;
-    const bool complete = segment.end < 0
+
+    const bool httpOk = !isHttp || code == 0 || code == 200 || code == 206;
+    const bool complete = httpOk && (segment.end < 0
         ? result == CURLE_OK
-        : segment.pos >= segment.end;
+        : segment.pos >= segment.end);
 
     if (complete) {
         if (segment.end >= 0)
@@ -737,30 +870,48 @@ void DownloadEngine::finishLimb(Job *job, Limb *limb, CURLcode result) {
         return;
     }
 
-    if (code == 416) {
-        segment.pos = segment.end;
-        segment.done = true;
-        assignWork(job);
+    if (isHttp && code == 416) {
+        if (segment.end >= 0 && segment.pos >= segment.end) {
+            segment.done = true;
+            assignWork(job);
+            bool allDone = true;
+            for (const Segment &item : job->segments)
+                if (!item.done)
+                    allDone = false;
+            if (allDone)
+                finishJob(job);
+            return;
+        }
+        failJob(job, tr("The server rejected the request range."));
+        return;
+    }
+
+    if (isHttp && (code == 401 || code == 404 || code == 410 || code == 451)) {
+        failJob(job, tr("The server refused the download (HTTP %1).").arg(code));
         return;
     }
 
     // A server that throttles connection count: back off to what it allows and
     // remember it, so the remaining ranges still finish over fewer sockets.
-    if (code == 429 || code == 503 || code == 403) {
+    if (isHttp && (code == 429 || code == 503 || (code == 403 && active > 1))) {
         job->target = qMax(1, qMin(job->target, active - 1));
         job->targetCeiling = job->target;
+    } else if (isHttp && code >= 400 && code < 500 && code != 408) {
+        failJob(job, tr("The server refused the download (HTTP %1).").arg(code));
+        return;
     }
-    if (code == 200 && job->resumable && segment.start > 0) {
+    if (isHttp && code == 200 && job->resumable && segment.start > 0) {
         failJob(job, tr("The server stopped honouring byte ranges."));
         return;
     }
-    if (result == CURLE_WRITE_ERROR && !trimmed) {
+    if (result == CURLE_WRITE_ERROR && !trimmed && httpOk) {
         failJob(job, job->error.isEmpty() ? tr("Could not write to the destination file.") : job->error);
         return;
     }
 
     ++job->failures;
-    if (job->failures > kMaxFailures) {
+    const int maxFailures = qBound(0, job->spec.maxRetries, 30);
+    if (job->failures > maxFailures) {
         failJob(job, result == CURLE_OK ? tr("The connection kept closing before the file was complete.")
                                         : QString::fromUtf8(curl_easy_strerror(result)));
         return;
@@ -813,7 +964,13 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
     if (limb->segment < 0 || limb->segment >= job->segments.size())
         return 0;
 
+    // Never write an HTTP error response body (4xx/5xx) into the destination file.
+    if (limb->isHttp && limb->httpCode > 0 && limb->httpCode != 200 && limb->httpCode != 206)
+        return 0;
+
     Segment &segment = job->segments[limb->segment];
+    if (limb->isHttp && job->resumable && segment.start > 0 && limb->httpCode == 200)
+        return 0;
     if (segment.end >= 0 && segment.pos >= segment.end) {
         limb->trimmed = true;
         return 0;
@@ -953,7 +1110,10 @@ void DownloadEngine::prepareFile(Job *job, bool resume) {
 
     if (resume && !job->spec.partPath.isEmpty() && QFileInfo::exists(job->spec.partPath)) {
         job->partPath = job->spec.partPath;
-        job->finalPath = QString(job->spec.partPath).remove(QStringLiteral(".cascadepart"));
+        static const QString partSuffix = QStringLiteral(".cascadepart");
+        job->finalPath = job->spec.partPath.endsWith(partSuffix)
+            ? job->spec.partPath.chopped(partSuffix.size())
+            : job->spec.partPath;
         if (job->spec.fileName.isEmpty())
             job->fileName = QFileInfo(job->finalPath).fileName();
     } else if (resume && QFileInfo::exists(directory.filePath(job->fileName + QStringLiteral(".cascadepart")))) {
@@ -961,11 +1121,18 @@ void DownloadEngine::prepareFile(Job *job, bool resume) {
         job->finalPath = directory.filePath(job->fileName);
     } else {
         resume = false;
-        const QString target = uniquePath(directory.absolutePath(), job->fileName);
+        const QString direct = directory.filePath(job->fileName);
+        if (job->spec.duplicateAction == QStringLiteral("skip") && QFileInfo::exists(direct)) {
+            job->finalPath = direct;
+            job->partPath.clear();
+            job->error = tr("File already exists.");
+            return;
+        }
+        const QString target = job->spec.duplicateAction == QStringLiteral("overwrite")
+                                   ? direct
+                                   : uniquePath(directory.absolutePath(), job->fileName);
         job->finalPath = target;
         job->partPath = target + QStringLiteral(".cascadepart");
-        if (resume)
-            job->segments.clear();
     }
 
     if (!resume) {
@@ -978,7 +1145,10 @@ void DownloadEngine::prepareFile(Job *job, bool resume) {
         return;
     }
     job->fileOpen = true;
-    if (!resume && job->size > 0) {
+    if (resume && job->size > 0 && job->file.size() < job->size) {
+        // Ensure sparse file covers all resumed segment offsets.
+        job->file.resize(job->size);
+    } else if (!resume && job->size > 0) {
         // Sparse on Linux: the file is created at its final size, and workers
         // write straight to their offsets.
         job->file.resize(job->size);
@@ -1082,21 +1252,24 @@ void DownloadEngine::tick() {
                     job->speedHistory.removeFirst();
             }
         }
-        if (job->fsyncPending && moment - m_lastCheckpoint >= kFsyncEveryMs && job->fileOpen) {
+        if (job->fsyncPending && moment - job->lastFsync >= kFsyncEveryMs && job->fileOpen) {
 #ifdef Q_OS_UNIX
             if (job->file.handle() >= 0)
                 ::fsync(job->file.handle());
 #endif
             job->fsyncPending = false;
+            job->lastFsync = moment;
         }
     }
 
     if (moment - m_lastProgressEmit >= kProgressMs) {
         m_lastProgressEmit = moment;
         for (Job *job : m_jobs)
-            emitProgress(job);
+            if (job && !job->paused && !job->canceled)
+                emitProgress(job);
         for (Job *job : m_jobs)
-            applyHostLimit(job);
+            if (job && !job->paused && !job->canceled)
+                applyHostLimit(job);
     }
     if (moment - m_lastCheckpoint >= kCheckpointMs) {
         m_lastCheckpoint = moment;
@@ -1107,8 +1280,8 @@ void DownloadEngine::tick() {
             }
     }
 
-    if (m_jobs.isEmpty()) {
-        // Keep the timer alive only while work is around.
+    if (!hasActiveWork()) {
+        // Keep the timer alive only while active or retrying work exists.
         m_timer->stop();
     }
 }
@@ -1140,9 +1313,13 @@ void DownloadEngine::finishJob(Job *job) {
         return;
     }
     if (QFileInfo::exists(job->finalPath)) {
-        // Keep both: the completed part file gets the next free name.
-        job->finalPath = uniquePath(QFileInfo(job->finalPath).absolutePath(),
-                                    QFileInfo(job->finalPath).fileName());
+        if (job->spec.duplicateAction == QStringLiteral("overwrite")) {
+            QFile::remove(job->finalPath);
+        } else {
+            // Keep both: the completed part file gets the next free name.
+            job->finalPath = uniquePath(QFileInfo(job->finalPath).absolutePath(),
+                                        QFileInfo(job->finalPath).fileName());
+        }
     }
     if (!QFile::rename(job->partPath, job->finalPath)) {
         failJob(job, tr("Could not move the finished file into place."));
@@ -1217,6 +1394,11 @@ void DownloadEngine::startVideo(Job *job) {
     job->process->setProgram(tool);
     job->process->setWorkingDirectory(directory.absolutePath());
     job->process->setProcessChannelMode(QProcess::SeparateChannels);
+#ifdef Q_OS_UNIX
+    // Put yt-dlp and its child ffmpeg in their own process group so pause and
+    // cancel act on the whole pipeline without leaving orphaned ffmpeg workers.
+    job->process->setChildProcessModifier([] { ::setpgid(0, 0); });
+#endif
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
     job->process->setProcessEnvironment(env);
@@ -1226,17 +1408,29 @@ void DownloadEngine::startVideo(Job *job) {
          << QStringLiteral("--newline") << QStringLiteral("--no-mtime")
          << QStringLiteral("--progress")
          << QStringLiteral("--progress-template")
-         << QStringLiteral("download:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s")
+         << QStringLiteral("download:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s")
          << QStringLiteral("--print") << QStringLiteral("after_move:filepath");
     if (job->spec.audioOnly) {
+        const QString audioFmt = job->spec.audioFormat.isEmpty() ? QStringLiteral("mp3") : job->spec.audioFormat;
         args << QStringLiteral("-f") << (job->spec.videoFormat.isEmpty() ? QStringLiteral("bestaudio/best") : job->spec.videoFormat)
-             << QStringLiteral("-x") << QStringLiteral("--audio-format") << QStringLiteral("mp3")
+             << QStringLiteral("-x") << QStringLiteral("--audio-format") << audioFmt
              << QStringLiteral("--audio-quality") << QStringLiteral("0");
     } else {
+        const QString container = job->spec.videoContainer.isEmpty() ? QStringLiteral("mp4") : job->spec.videoContainer;
         args << QStringLiteral("-f")
              << (job->spec.videoFormat.isEmpty() ? QStringLiteral("bestvideo*+bestaudio/best") : job->spec.videoFormat)
-             << QStringLiteral("--merge-output-format") << QStringLiteral("mp4");
+             << QStringLiteral("--merge-output-format") << container;
     }
+    if (job->spec.embedMetadata)
+        args << QStringLiteral("--embed-metadata");
+    if (job->spec.embedThumbnail)
+        args << QStringLiteral("--embed-thumbnail");
+    if (job->spec.embedSubtitles && !job->spec.audioOnly)
+        args << QStringLiteral("--write-subs") << QStringLiteral("--embed-subs") << QStringLiteral("--sub-langs") << QStringLiteral("all,-live_chat");
+    if (job->spec.proxyMode == QStringLiteral("none"))
+        args << QStringLiteral("--proxy") << QStringLiteral("");
+    else if (job->spec.proxyMode == QStringLiteral("custom") && !job->spec.proxyUrl.trimmed().isEmpty())
+        args << QStringLiteral("--proxy") << job->spec.proxyUrl.trimmed();
     args << QStringLiteral("-o") << QStringLiteral("%(title).180B [%(id)s].%(ext)s");
     if (!job->spec.cookies.isEmpty())
         args << QStringLiteral("--add-header") << QStringLiteral("Cookie:") + job->spec.cookies;
@@ -1250,6 +1444,7 @@ void DownloadEngine::startVideo(Job *job) {
         args << QStringLiteral("--add-header") << header.trimmed();
     }
     args << job->spec.url;
+    job->process->setArguments(args);
 
     connect(job->process, &QProcess::readyReadStandardOutput, this, [this, job] {
         if (!m_jobs.contains(job->spec.id))

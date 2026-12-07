@@ -34,16 +34,27 @@ struct DownloadSpec {
     QString referrer;
     QString userAgent;
     QString cookies;
+    QString finalUrlCookies;
     QString etag;
     QString lastModified;
     QStringList headers;
     QString videoFormat;
     QString videoTitle;
+    QString videoContainer = QStringLiteral("mp4");
+    QString audioFormat = QStringLiteral("mp3");
     QString saveTemplate;
+    QString duplicateAction = QStringLiteral("rename"); // rename | overwrite | skip
+    QString proxyMode = QStringLiteral("system");       // system | none | custom
+    QString proxyUrl;
     qint64 size = -1;
     qint64 speedLimit = 0;
     int connections = 8;
+    int maxRetries = 12;
+    int connectTimeout = 25;
     bool audioOnly = false;
+    bool embedSubtitles = false;
+    bool embedThumbnail = false;
+    bool embedMetadata = true;
     bool resumable = true;
     QJsonArray segments;
 };
@@ -92,6 +103,8 @@ private:
         QString jobId;
         int segment = -1;
         bool probe = false;
+        bool probeWithRange = true;
+        bool isHttp = true;
         qint64 writePos = 0;
         bool trimmed = false;
         long httpCode = 0;
@@ -137,13 +150,17 @@ private:
         bool canceled = false;
         bool finishing = false;
         bool fsyncPending = false;
+        bool disableRanges = false;
+        qint64 lastFsync = 0;
     };
 
     void tick();
+    bool hasActiveWork() const;
     void writeCheckpoint(Job *job);
     void startJob(Job *job);
-    void startProbe(Job *job);
+    void startProbe(Job *job, bool withRange = true);
     void startVideo(Job *job);
+    QString cookiesForUrl(const Job *job, const QString &targetUrl) const;
     void prepareFile(Job *job, bool resume);
     void beginSegments(Job *job);
     void assignWork(Job *job);
@@ -155,6 +172,7 @@ private:
     void removeJob(Job *job);
     void emitProgress(Job *job);
     void applyHostLimit(Job *job);
+    void applyProxy(CURL *easy, const DownloadSpec &spec) const;
     QString uniquePath(const QString &directory, const QString &fileName) const;
     QString sanitizeName(const QString &name) const;
     QString fileNameFromHeaders(const QHash<QByteArray, QByteArray> &headers) const;

@@ -102,6 +102,7 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
       return { connection: getConnection(), media: visible, state, ...(tab?.url ? { tabUrl: tab.url } : {}) } satisfies PopupState;
     }
     case 'refreshStatus':
+      native.resetBackoff();
       try {
         const r = await native.request({ type: 'status' }, { noLaunch: true, timeoutMs: 2500 });
         markConnected(r.app?.version);

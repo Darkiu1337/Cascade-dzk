@@ -7,13 +7,16 @@ Item {
     property color barColor: theme.accent
     property bool thin: true
 
-    implicitHeight: thin ? 4 : 8
+    implicitHeight: thin ? 5 : 8
+    clip: true
 
     Rectangle {
         id: track
         anchors.fill: parent
         radius: height / 2
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09)
+        color: theme.surfaceRaised
+        border.width: 1
+        border.color: theme.border
     }
 
     Rectangle {
@@ -30,13 +33,13 @@ Item {
         height: parent.height
         radius: height / 2
         visible: root.indeterminate
-        width: parent.width * 0.3
+        width: parent.width * 0.32
         color: root.barColor
         SequentialAnimation on x {
             running: root.indeterminate
             loops: -1
-            NumberAnimation { from: -root.width * 0.3; to: root.width; duration: 1200; easing.type: Easing.InOutSine }
+            NumberAnimation { from: -root.width * 0.32; to: root.width; duration: 1150; easing.type: Easing.InOutSine }
         }
-        opacity: 0.7
+        opacity: 0.85
     }
 }

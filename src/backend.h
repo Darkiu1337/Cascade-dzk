@@ -28,18 +28,27 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(int totalCount READ totalCount NOTIFY countsChanged)
     Q_PROPERTY(int activeCount READ activeCount NOTIFY countsChanged)
     Q_PROPERTY(int queuedCount READ queuedCount NOTIFY countsChanged)
+    Q_PROPERTY(int completedCount READ completedCount NOTIFY countsChanged)
+    Q_PROPERTY(int failedCount READ failedCount NOTIFY countsChanged)
+    Q_PROPERTY(int pausedCount READ pausedCount NOTIFY countsChanged)
+    Q_PROPERTY(QVariantMap categoryCounts READ categoryCounts NOTIFY countsChanged)
     Q_PROPERTY(qint64 totalSpeed READ totalSpeed NOTIFY speedChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
+    Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY settingsChanged)
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY detailChanged)
     Q_PROPERTY(QString selectedId READ selectedId NOTIFY selectionChanged)
     Q_PROPERTY(QString filter READ filter NOTIFY filterChanged)
     Q_PROPERTY(QString category READ category NOTIFY filterChanged)
     Q_PROPERTY(QString search READ search NOTIFY filterChanged)
     Q_PROPERTY(bool browserConnected READ browserConnected NOTIFY browserChanged)
+    Q_PROPERTY(bool hostInstalled READ browserHostInstalled NOTIFY browserChanged)
     Q_PROPERTY(QString browserName READ browserName NOTIFY browserChanged)
+    Q_PROPERTY(QString extensionDir READ extensionPath CONSTANT)
     Q_PROPERTY(QString downloadDir READ downloadDir NOTIFY settingsChanged)
     Q_PROPERTY(QString folder READ folder WRITE setFolder NOTIFY settingsChanged)
     Q_PROPERTY(bool grabbing READ grabbing NOTIFY grabbingChanged)
+    Q_PROPERTY(bool ytDlpAvailable READ ytDlpAvailable CONSTANT)
+    Q_PROPERTY(bool ffmpegAvailable READ ffmpegAvailable CONSTANT)
 
 public:
     enum Roles {
@@ -72,8 +81,14 @@ public:
     int totalCount() const { return m_order.size(); }
     int activeCount() const;
     int queuedCount() const;
+    int completedCount() const;
+    int failedCount() const;
+    int pausedCount() const;
+    QVariantMap categoryCounts() const;
     qint64 totalSpeed() const;
     QVariantMap settings() const { return m_settings; }
+    QString themeMode() const;
+    void setThemeMode(const QString &mode);
     QVariantMap detail() const { return m_detail; }
     QString selectedId() const { return m_selected; }
     QString filter() const { return m_filter; }
@@ -85,6 +100,8 @@ public:
     QString folder() const { return m_folder; }
     void setFolder(const QString &folder);
     bool grabbing() const { return m_grabActive; }
+    bool ytDlpAvailable() const;
+    bool ffmpegAvailable() const;
 
     // QAbstractListModel
     int rowCount(const QModelIndex &parent = {}) const override;
@@ -101,6 +118,9 @@ public:
     Q_INVOKABLE void toggleDownload(const QString &id);
     Q_INVOKABLE void removeDownload(const QString &id, bool removeFile = false);
     Q_INVOKABLE void restartDownload(const QString &id);
+    Q_INVOKABLE void setDownloadConnections(const QString &id, int connections);
+    Q_INVOKABLE void setDownloadSpeedLimit(const QString &id, qint64 bytesPerSecond);
+    Q_INVOKABLE bool isVideoSiteUrl(const QString &url) const;
     Q_INVOKABLE void openFile(const QString &id);
     Q_INVOKABLE void revealFile(const QString &id);
     Q_INVOKABLE void copyText(const QString &text);
@@ -133,6 +153,8 @@ public:
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void dismissPendingDownload();
     Q_INVOKABLE QVariantMap pendingDownload() const { return m_pendingDownload; }
+
+    static QJsonObject parseVideoJson(const QByteArray &json);
 
 signals:
     void countsChanged();
@@ -187,6 +209,7 @@ private:
         QString referrer;
         QString userAgent;
         QString cookies;
+        QString finalUrlCookies;
         QStringList headers;
         QJsonArray segments;
         double speed = 0;
@@ -218,7 +241,7 @@ private:
     void runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
                        std::function<void(const QJsonObject &)> done);
     void runStreamProbe(const QString &url, const QJsonObject &message, IpcServer::Reply reply);
-    QJsonObject parseVideoJson(const QByteArray &json) const;
+    void sendDesktopNotification(const QString &title, const QString &body);
     void fetchNextGrab();
     void finishGrab();
     void saveAll();

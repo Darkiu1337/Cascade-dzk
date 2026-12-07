@@ -22,8 +22,8 @@ Item {
     required property int activeConnections
     required property bool paused
 
-    signal contextRequested(string id, real x, real y)
     signal removeRequested(string id)
+    signal deleteFileRequested(string id, string name)
 
     readonly property bool selected: backend.selectedId === downloadId
     readonly property bool active: status === "downloading" || status === "probing"
@@ -32,43 +32,48 @@ Item {
     readonly property bool failed: status === "failed"
 
     width: ListView.view ? ListView.view.width : 800
-    height: 58
+    height: 62
 
     Rectangle {
         anchors.fill: parent
-        anchors.leftMargin: 6
-        anchors.rightMargin: 6
-        radius: Math.min(8, theme.radius)
-        color: root.selected
-               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10)
-               : hover.hovered
-                 ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.045)
-                 : "transparent"
-        Behavior on color { ColorAnimation { duration: 90 } }
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        radius: theme.radiusSm
+        color: root.selected ? theme.surface
+               : hover.hovered ? theme.surfaceHover
+                               : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
+        border.width: root.selected ? 1 : (hover.hovered ? 1 : 0)
+        border.color: root.selected
+                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.48)
+                      : theme.border
+        Behavior on color { ColorAnimation { duration: 60 } }
     }
 
     Rectangle {
         visible: root.selected
-        width: 2
-        height: parent.height - 18
-        radius: 1
+        width: 3
+        height: parent.height - 22
+        radius: 1.5
         color: theme.accent
         anchors.left: parent.left
-        anchors.leftMargin: 6
+        anchors.leftMargin: 10
         anchors.verticalCenter: parent.verticalCenter
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 18
-        anchors.rightMargin: 14
+        anchors.leftMargin: 20
+        anchors.rightMargin: 16
         spacing: 12
 
         Rectangle {
-            Layout.preferredWidth: 34
-            Layout.preferredHeight: 34
-            radius: Math.min(8, theme.radius)
-            color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.13)
+            Layout.preferredWidth: 36
+            Layout.preferredHeight: 36
+            Layout.alignment: Qt.AlignVCenter
+            radius: theme.radiusSm
+            color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.14)
+            border.width: 1
+            border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.28)
             AppIcon {
                 name: Format.categoryIcon(root.category)
                 size: 17
@@ -79,13 +84,15 @@ Item {
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.minimumWidth: 90
+            Layout.preferredWidth: 0
+            Layout.minimumWidth: 96
+            Layout.alignment: Qt.AlignVCenter
             spacing: 3
             Label {
                 Layout.fillWidth: true
-                text: root.fileName
+                text: root.fileName !== "" ? root.fileName : root.url
                 color: theme.foreground
-                font.pixelSize: 12
+                font.pixelSize: theme.textSize
                 font.weight: Font.Medium
                 elide: Text.ElideMiddle
             }
@@ -94,23 +101,25 @@ Item {
                 spacing: 5
                 Label {
                     text: root.host
-                    color: theme.colors.muted
-                    font.pixelSize: 10
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
                     elide: Text.ElideRight
-                    Layout.maximumWidth: 180
+                    Layout.maximumWidth: 135
                 }
                 Label {
                     text: "·"
-                    color: theme.colors.muted
-                    font.pixelSize: 10
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
                     visible: root.host !== ""
                 }
                 Label {
                     text: root.failed ? root.error : Format.statusLabel(root.status)
-                    color: root.failed ? theme.colors.red
+                    color: root.failed ? theme.danger
                          : root.active ? Format.statusColor(root.status, theme.colors)
-                         : theme.colors.muted
-                    font.pixelSize: 10
+                         : root.completed ? theme.success
+                         : theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.weight: (root.active || root.failed) ? Font.Medium : Font.Normal
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
@@ -118,66 +127,93 @@ Item {
         }
 
         Label {
-            Layout.preferredWidth: 66
+            Layout.preferredWidth: 68
+            Layout.alignment: Qt.AlignVCenter
             horizontalAlignment: Text.AlignRight
             text: root.size > 0 ? Format.bytes(root.size) : "—"
-            color: theme.colors.muted
-            font.pixelSize: 10
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
         }
 
         ColumnLayout {
-            Layout.preferredWidth: 132
+            Layout.fillWidth: false
+            Layout.preferredWidth: 148
+            Layout.alignment: Qt.AlignVCenter
             spacing: 5
             AppProgressBar {
                 Layout.fillWidth: true
                 value: root.progress
                 indeterminate: root.active && root.progress < 0
-                barColor: root.failed ? theme.colors.red
-                         : root.completed ? theme.colors.green
-                         : root.paused ? theme.colors.yellow
+                barColor: root.failed ? theme.danger
+                         : root.completed ? theme.success
+                         : root.paused ? theme.warning
                          : theme.accent
             }
             RowLayout {
                 Layout.fillWidth: true
                 Label {
-                    text: root.active || root.completed ? Format.percent(root.progress)
+                    text: root.active || root.completed || root.paused ? Format.percent(root.progress)
                           : root.status === "queued" ? qsTr("Waiting") : ""
-                    color: theme.colors.muted
-                    font.pixelSize: 10
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 2)
                 }
                 Item { Layout.fillWidth: true }
                 Label {
                     visible: root.active && root.activeConnections > 0
                     text: root.activeConnections + "×"
-                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.8)
-                    font.pixelSize: 10
+                    color: theme.accent
+                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.weight: Font.DemiBold
                 }
             }
         }
 
-        ColumnLayout {
+        // Speed / ETA / Completed checkmark — perfectly vertically centered
+        Item {
             Layout.preferredWidth: 76
-            spacing: 2
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                text: root.active && root.speed > 0 ? Format.speed(root.speed) : (root.completed ? "✓" : "")
-                color: root.completed ? theme.colors.green : theme.foreground
-                font.pixelSize: 10
-                font.weight: Font.Medium
+            Layout.preferredHeight: 32
+            Layout.alignment: Qt.AlignVCenter
+
+            AppIcon {
+                visible: root.completed
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                name: "check"
+                size: 16
+                color: theme.success
             }
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                text: root.active && root.eta >= 0 ? Format.eta(root.eta) : ""
-                color: theme.colors.muted
-                font.pixelSize: 10
+
+            ColumnLayout {
+                visible: root.active
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: root.speed > 0 ? Format.speed(root.speed) : ""
+                    visible: text !== ""
+                    color: theme.foreground
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: root.eta >= 0 ? Format.eta(root.eta) : ""
+                    visible: text !== ""
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                }
             }
         }
 
         RowLayout {
-            Layout.preferredWidth: 66
-            spacing: 2
+            Layout.fillWidth: false
+            Layout.preferredWidth: 68
+            Layout.alignment: Qt.AlignVCenter
+            spacing: 4
             AppIconButton {
                 iconName: root.completed ? "folder"
                           : root.failed ? "refresh"
@@ -201,8 +237,8 @@ Item {
                 iconName: "close"
                 tip: qsTr("Remove")
                 iconSize: 13
-                opacity: hover.hovered ? 1 : 0
-                enabled: hover.hovered
+                opacity: hover.hovered || root.selected ? 1 : 0
+                enabled: hover.hovered || root.selected
                 onClicked: root.removeRequested(root.downloadId)
             }
         }
@@ -210,46 +246,23 @@ Item {
 
     HoverHandler { id: hover }
 
-    Menu {
+    AppContextMenu {
         id: rowMenu
-        background: Rectangle {
-            implicitWidth: 210
-            color: theme.colors.darker_background || theme.background
-            radius: Math.min(8, theme.radius)
-            border.width: 1
-            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.12)
-        }
-        MenuItem {
-            text: qsTr("Open")
-            enabled: root.completed
-            onTriggered: backend.openFile(root.downloadId)
-        }
-        MenuItem {
-            text: qsTr("Show in folder")
-            onTriggered: backend.openFolderFor(root.downloadId)
-        }
-        MenuItem {
-            text: root.status === "paused" || root.status === "queued" ? qsTr("Resume") : qsTr("Pause")
-            enabled: !root.completed && !root.failed
-            onTriggered: backend.toggleDownload(root.downloadId)
-        }
-        MenuItem {
-            text: qsTr("Retry from scratch")
-            onTriggered: backend.restartDownload(root.downloadId)
-        }
-        MenuSeparator {}
-        MenuItem {
-            text: qsTr("Copy link")
-            onTriggered: backend.copyText(root.url)
-        }
-        MenuItem {
-            text: qsTr("Remove from list")
-            onTriggered: backend.removeDownload(root.downloadId, false)
-        }
-        MenuItem {
-            text: qsTr("Delete file…")
-            onTriggered: backend.removeDownload(root.downloadId, true)
-        }
+        items: [
+            { text: qsTr("Open"), icon: "external", enabled: root.completed, action: function() { backend.openFile(root.downloadId) } },
+            { text: qsTr("Show in folder"), icon: "folder", action: function() { backend.revealFile(root.downloadId) } },
+            {
+                text: (root.status === "paused" || root.status === "queued") ? qsTr("Resume") : qsTr("Pause"),
+                icon: (root.status === "paused" || root.status === "queued") ? "play" : "pause",
+                enabled: !root.completed && !root.failed,
+                action: function() { backend.toggleDownload(root.downloadId) }
+            },
+            { text: qsTr("Retry from scratch"), icon: "refresh", action: function() { backend.restartDownload(root.downloadId) } },
+            { separator: true },
+            { text: qsTr("Copy link"), icon: "link", action: function() { backend.copyText(root.url) } },
+            { text: qsTr("Remove from list"), icon: "close", action: function() { backend.removeDownload(root.downloadId, false) } },
+            { text: qsTr("Delete file…"), icon: "trash", danger: true, action: function() { root.deleteFileRequested(root.downloadId, root.fileName) } }
+        ]
     }
 
     MouseArea {
@@ -260,11 +273,8 @@ Item {
         propagateComposedEvents: true
         onClicked: function(mouse) {
             backend.selectDownload(root.downloadId)
-            if (mouse.button === Qt.RightButton) {
-                rowMenu.x = mouse.x
-                rowMenu.y = mouse.y
-                rowMenu.open()
-            }
+            if (mouse.button === Qt.RightButton)
+                rowMenu.openAt(mouse.x, mouse.y)
         }
         onDoubleClicked: {
             if (root.completed)

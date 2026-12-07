@@ -4,19 +4,17 @@ import QtQuick.Controls
 ScrollBar {
     id: control
     policy: ScrollBar.AsNeeded
+    visible: policy !== ScrollBar.AlwaysOff && size < 1.0
     width: 7
     padding: 1
 
     contentItem: Rectangle {
         implicitWidth: 5
         radius: width / 2
-        color: control.pressed
-               ? theme.accent
-               : control.hovered
-                 ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.32)
-                 : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
-        opacity: control.policy === ScrollBar.AlwaysOff ? 0 : 1
-        Behavior on color { ColorAnimation { duration: 120 } }
+        color: control.pressed ? theme.accent
+               : control.hovered ? theme.borderStrong : theme.border
+        opacity: control.visible ? 1 : 0
+        Behavior on color { ColorAnimation { duration: 80 } }
     }
 
     background: Rectangle { color: "transparent" }

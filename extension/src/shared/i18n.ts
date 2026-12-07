@@ -4,14 +4,23 @@ import { api } from './api';
 type Message = keyof typeof english;
 
 export function t(key: Message, substitutions?: string | string[]): string {
-  const localized = api?.i18n?.getMessage(key, substitutions);
-  if (localized) return localized;
+  try {
+    const localized = api?.i18n?.getMessage(key, substitutions);
+    if (localized) return localized;
+  } catch {
+    // Content scripts outlive an extension reload; fall back to bundled English strings cleanly.
+  }
   const values = typeof substitutions === 'string' ? [substitutions] : substitutions ?? [];
   return english[key].message.replace(/\$value(\d+)\$/g, (_, index: string) => values[Number(index) - 1] ?? '');
 }
 
 export function setDocumentLanguage(): void {
-  document.documentElement.lang = api.i18n.getUILanguage().split(/[-_]/)[0]?.toLowerCase() === 'ja' ? 'ja' : 'en';
+  try {
+    const lang = api?.i18n?.getUILanguage()?.toLowerCase() ?? 'en';
+    document.documentElement.lang = lang.startsWith('pt') ? 'pt-BR' : lang.startsWith('ja') ? 'ja' : 'en';
+  } catch {
+    document.documentElement.lang = 'en';
+  }
 }
 
 export function localizeDocument(): void {

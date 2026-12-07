@@ -47,8 +47,8 @@ function statusLabel(status) {
     case "probing": return qsTr("Connecting")
     case "queued": return qsTr("Queued")
     case "paused": return qsTr("Paused")
-    case "completed": return qsTr("Completed")
-    case "failed": return qsTr("Failed")
+    case "completed": return qsTr("Finished")
+    case "failed": return qsTr("Error")
     default: return status
     }
 }
@@ -61,7 +61,7 @@ function categoryIcon(category) {
     case "Programs": return "app"
     case "Documents": return "doc"
     case "Images": return "image"
-    default: return "download"
+    default: return "file"
     }
 }
 

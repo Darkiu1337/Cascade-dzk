@@ -14,7 +14,7 @@ export function detectBrowser(): BrowserName {
   const brands = (nav.userAgentData?.brands ?? []).map((b) => b.brand.toLowerCase());
   if (brands.some((b) => b.includes('edge'))) return 'edge';
   if (brands.some((b) => b.includes('opera'))) return 'opera';
-  if (nav.brave) return 'brave';
+  if (brands.some((b) => b.includes('brave')) || nav.brave) return 'brave';
   if (/vivaldi/i.test(navigator.userAgent)) return 'vivaldi';
   if (brands.some((b) => b === 'google chrome')) return 'chrome';
   return 'chromium';

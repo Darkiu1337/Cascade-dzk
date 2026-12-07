@@ -4,6 +4,7 @@
         <file alias="Format.js">Format.js</file>
         <file alias="AppButton.qml">AppButton.qml</file>
         <file alias="AppComboBox.qml">AppComboBox.qml</file>
+        <file alias="AppContextMenu.qml">AppContextMenu.qml</file>
         <file alias="AppDialog.qml">AppDialog.qml</file>
         <file alias="AppIcon.qml">AppIcon.qml</file>
         <file alias="AppIconButton.qml">AppIconButton.qml</file>

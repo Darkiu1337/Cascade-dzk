@@ -1,11 +1,12 @@
 #pragma once
 
+#include <QDBusServiceWatcher>
 #include <QObject>
 #include <QUrl>
 
-// The folder chooser through xdg-desktop-portal, so it is the desktop's own
-// dialog and never a Qt one. The request path is predicted from the handle
-// token and watched before the call, so an answer cannot slip past.
+// The folder chooser through xdg-desktop-portal (FileChooser.OpenFile with
+// directory=true), matching Omacut/Migaki so it always uses the desktop's
+// native portal dialog and recovers if the portal restarts mid-dialog.
 class PortalDirectoryPicker : public QObject {
     Q_OBJECT
 
@@ -22,8 +23,10 @@ private slots:
     void handleResponse(uint response, const QVariantMap &results);
 
 private:
+    void disconnectPending();
     void closePending();
 
+    QDBusServiceWatcher m_portalWatcher;
     QString m_pendingPath;
     int m_generation = 0;
 };

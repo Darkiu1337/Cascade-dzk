@@ -3,7 +3,7 @@
  * reported to the background (URL + timestamp) *before* the click navigates,
  * so the capture code lets the browser keep that download.
  */
-import { sendInternal } from '../shared/api';
+import { isContextValid, sendInternal } from '../shared/api';
 import type { BypassKey } from '../shared/protocol';
 
 let key: BypassKey = 'alt';
@@ -39,6 +39,12 @@ function linkFrom(e: Event): string | undefined {
 }
 
 function onPointer(e: MouseEvent): void {
+  if (!isContextValid()) {
+    window.removeEventListener('mousedown', onPointer, true);
+    window.removeEventListener('click', onPointer, true);
+    window.removeEventListener('auxclick', onPointer, true);
+    return;
+  }
   if (key === 'none' || !held(e)) return;
   const url = linkFrom(e);
   const now = Date.now();

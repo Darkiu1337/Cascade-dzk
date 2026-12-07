@@ -5,9 +5,8 @@ import "Format.js" as Format
 
 Rectangle {
     id: root
-    signal browserSetup()
 
-    color: theme.colors.dark_background || theme.colors.darker_background || theme.background
+    color: theme.sidebar
 
     function categoryLabel(category) {
         switch (category) {
@@ -23,12 +22,10 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.topMargin: 10
+        anchors.topMargin: 12
         anchors.bottomMargin: 10
-        spacing: 4
+        spacing: 6
 
-        // A short tiled window scrolls the library instead of clipping the
-        // bottom categories; the browser card stays pinned below.
         Flickable {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -45,12 +42,12 @@ Rectangle {
 
                 Label {
                     text: qsTr("LIBRARY")
-                    color: theme.colors.muted
-                    font.pixelSize: 9
-                    font.letterSpacing: 1.2
+                    color: theme.muted
+                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                    font.letterSpacing: 1.1
                     font.weight: Font.DemiBold
                     Layout.leftMargin: 18
-                    Layout.topMargin: 4
+                    Layout.topMargin: 2
                     Layout.bottomMargin: 4
                 }
 
@@ -69,7 +66,7 @@ Rectangle {
                     Layout.fillWidth: true
                     label: qsTr("Downloading")
                     iconName: "download"
-                    count: backend.activeCount
+                    count: backend.activeCount + backend.pausedCount
                     selected: backend.filter === "active" && backend.category === "all"
                     onClicked: {
                         backend.setCategory("all")
@@ -91,6 +88,7 @@ Rectangle {
                     Layout.fillWidth: true
                     label: qsTr("Completed")
                     iconName: "check"
+                    count: backend.completedCount
                     selected: backend.filter === "completed" && backend.category === "all"
                     onClicked: {
                         backend.setCategory("all")
@@ -101,6 +99,7 @@ Rectangle {
                     Layout.fillWidth: true
                     label: qsTr("Failed")
                     iconName: "alert"
+                    count: backend.failedCount
                     selected: backend.filter === "failed" && backend.category === "all"
                     onClicked: {
                         backend.setCategory("all")
@@ -110,19 +109,19 @@ Rectangle {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.topMargin: 8
+                    Layout.topMargin: 10
                     Layout.bottomMargin: 8
                     Layout.leftMargin: 16
                     Layout.rightMargin: 16
                     Layout.preferredHeight: 1
-                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
+                    color: theme.border
                 }
 
                 Label {
                     text: qsTr("CATEGORIES")
-                    color: theme.colors.muted
-                    font.pixelSize: 9
-                    font.letterSpacing: 1.2
+                    color: theme.muted
+                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                    font.letterSpacing: 1.1
                     font.weight: Font.DemiBold
                     Layout.leftMargin: 18
                     Layout.bottomMargin: 4
@@ -134,7 +133,9 @@ Rectangle {
                         required property string modelData
                         Layout.fillWidth: true
                         label: root.categoryLabel(modelData)
-                        dotColor: Format.categoryColor(modelData, theme.colors)
+                        iconName: Format.categoryIcon(modelData)
+                        iconTint: Format.categoryColor(modelData, theme.colors)
+                        count: backend.categoryCounts[modelData] || 0
                         selected: backend.category === modelData
                         onClicked: {
                             backend.setFilter("all")
@@ -145,77 +146,28 @@ Rectangle {
             }
         }
 
-        // Browser integration state: the one thing that makes this download
-        // manager different, so it stays visible without opening Settings.
+        // Download folder footer
         Rectangle {
             Layout.fillWidth: true
-            Layout.leftMargin: 10
-            Layout.rightMargin: 10
-            Layout.preferredHeight: 60
-            radius: Math.min(9, theme.radius)
-            color: hover.hovered
-                   ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.055)
-                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.03)
-            border.width: 1
-            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
-
-            HoverHandler { id: hover }
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.browserSetup()
-            }
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 11
-                spacing: 8
-                Rectangle {
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    radius: 4
-                    color: backend.browserConnected ? theme.colors.green : theme.colors.muted
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 1
-                    Label {
-                        text: qsTr("Browser extension")
-                        color: theme.foreground
-                        font.pixelSize: 10
-                        font.weight: Font.Medium
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: backend.browserConnected
-                              ? qsTr("Connected%1").arg(backend.browserName !== "" ? " · " + backend.browserName : "")
-                              : qsTr("Set up")
-                        color: backend.browserConnected ? theme.colors.green : theme.colors.muted
-                        font.pixelSize: 10
-                        elide: Text.ElideRight
-                    }
-                }
-                AppIcon {
-                    name: "chevron"
-                    size: 13
-                    rotation: -90
-                    color: theme.colors.muted
-                }
-            }
+            Layout.leftMargin: 14
+            Layout.rightMargin: 14
+            Layout.preferredHeight: 1
+            color: theme.border
         }
-
-        // Where downloads land, and a way to open the folder.
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 30
-            Layout.leftMargin: 16
+            Layout.preferredHeight: 32
+            Layout.leftMargin: 14
             Layout.rightMargin: 10
             Label {
                 anchors.left: parent.left
                 anchors.right: openFolder.left
+                anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 text: backend.downloadDir
-                color: theme.colors.muted
-                font.pixelSize: 10
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 2)
+                font.family: theme.monoFont
                 elide: Text.ElideMiddle
             }
             AppIconButton {

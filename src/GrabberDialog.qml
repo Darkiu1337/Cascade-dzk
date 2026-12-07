@@ -8,7 +8,6 @@ AppDialog {
     id: dialog
     dialogWidth: 620
     title: qsTr("Site grabber")
-    subtitle: qsTr("Walk a page and collect files by extension. Same site only, by default.")
     acceptText: qsTr("Add selected")
     acceptEnabled: results.count > 0 && selectedCount > 0
 
@@ -26,14 +25,15 @@ AppDialog {
         pages = 0
         found = 0
         current = ""
+        errorText = ""
         urlField.text = ""
         open()
         urlField.forceActiveFocus()
     }
 
     function recount() {
-        var count = 0
-        for (var i = 0; i < results.count; ++i)
+        let count = 0
+        for (let i = 0; i < results.count; ++i)
             if (results.get(i).selected)
                 count++
         selectedCount = count
@@ -52,8 +52,8 @@ AppDialog {
             if (!dialog.visible)
                 return
             results.clear()
-            var list = urls || []
-            for (var i = 0; i < list.length; ++i) {
+            const list = urls || []
+            for (let i = 0; i < list.length; ++i) {
                 results.append({
                     url: list[i].url,
                     fileName: list[i].fileName || Format.fileNameFromUrl(list[i].url),
@@ -73,26 +73,30 @@ AppDialog {
         spacing: 6
         Label {
             text: qsTr("Start page")
-            color: theme.colors.muted
-            font.pixelSize: 10
-            font.letterSpacing: 0.4
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.weight: Font.Medium
         }
         RowLayout {
             Layout.fillWidth: true
-            spacing: 6
+            spacing: 8
             AppTextField {
                 id: urlField
                 Layout.fillWidth: true
                 placeholderText: "https://example.com/downloads"
                 iconName: "globe"
+                showClear: true
             }
             AppButton {
                 text: backend.grabbing ? qsTr("Stop") : qsTr("Scan")
                 iconName: backend.grabbing ? "stop" : "search"
+                primary: !backend.grabbing && results.count === 0
+                danger: backend.grabbing
                 onClicked: {
                     if (backend.grabbing) {
                         backend.cancelGrab()
                     } else {
+                        dialog.errorText = ""
                         results.clear()
                         selectedCount = 0
                         backend.startGrab(urlField.text.trim(), depthBox.currentIndex, extensionsField.text, sameHost.checked)
@@ -110,9 +114,9 @@ AppDialog {
             spacing: 6
             Label {
                 text: qsTr("Follow links")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                font.letterSpacing: 0.4
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.Medium
             }
             AppComboBox {
                 id: depthBox
@@ -126,12 +130,13 @@ AppDialog {
             spacing: 6
             Label {
                 text: qsTr("Same site only")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                font.letterSpacing: 0.4
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.Medium
             }
             AppSwitch {
                 id: sameHost
+                Layout.fillWidth: true
                 checked: true
                 text: qsTr("Stay on this host")
             }
@@ -143,9 +148,9 @@ AppDialog {
         spacing: 6
         Label {
             text: qsTr("Extensions")
-            color: theme.colors.muted
-            font.pixelSize: 10
-            font.letterSpacing: 0.4
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.weight: Font.Medium
         }
         AppTextField {
             id: extensionsField
@@ -157,24 +162,29 @@ AppDialog {
 
     Rectangle {
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
+        Layout.preferredHeight: 38
         visible: backend.grabbing || pages > 0
-        radius: Math.min(8, theme.radius)
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.03)
+        radius: theme.radiusSm
+        color: theme.surfaceRaised
+        border.width: 1
+        border.color: theme.border
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 12
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
             spacing: 10
             Label {
                 text: qsTr("%1 page(s) · %2 file(s)").arg(dialog.pages).arg(dialog.found)
-                color: theme.colors.muted
-                font.pixelSize: 10
+                color: theme.foreground
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.Medium
             }
             Label {
                 Layout.fillWidth: true
                 text: dialog.current
-                color: theme.colors.muted
-                font.pixelSize: 9
+                color: theme.muted
+                font.pixelSize: Math.max(9, theme.textSize - 2)
+                font.family: theme.monoFont
                 elide: Text.ElideMiddle
             }
             AppProgressBar {
@@ -188,16 +198,17 @@ AppDialog {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 220
-        radius: Math.min(8, theme.radius)
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.03)
+        radius: theme.radiusSm
+        color: theme.background
         border.width: 1
-        border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+        border.color: theme.border
         ListView {
             anchors.fill: parent
             anchors.margins: 4
             clip: true
             model: results
-            spacing: 1
+            spacing: 2
+            boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: AppScrollBar {}
             delegate: Rectangle {
                 required property int index
@@ -205,10 +216,9 @@ AppDialog {
                 required property string fileName
                 required property bool selected
                 width: ListView.view.width
-                height: 32
-                radius: Math.min(5, theme.radius)
-                color: rowHover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05)
-                                        : "transparent"
+                height: 38
+                radius: theme.radiusSm
+                color: rowHover.hovered ? theme.surfaceHover : "transparent"
                 HoverHandler { id: rowHover }
                 RowLayout {
                     anchors.fill: parent
@@ -225,19 +235,20 @@ AppDialog {
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 0
+                        spacing: 1
                         Label {
                             Layout.fillWidth: true
                             text: fileName
                             color: theme.foreground
-                            font.pixelSize: 11
+                            font.pixelSize: theme.textSize
                             elide: Text.ElideMiddle
                         }
                         Label {
                             Layout.fillWidth: true
                             text: url
-                            color: theme.colors.muted
-                            font.pixelSize: 9
+                            color: theme.muted
+                            font.pixelSize: Math.max(9, theme.textSize - 2)
+                            font.family: theme.monoFont
                             elide: Text.ElideMiddle
                         }
                     }
@@ -248,8 +259,8 @@ AppDialog {
             anchors.centerIn: parent
             visible: results.count === 0
             text: backend.grabbing ? qsTr("Looking for files…") : qsTr("No results yet")
-            color: theme.colors.muted
-            font.pixelSize: 11
+            color: theme.muted
+            font.pixelSize: theme.textSize
         }
     }
 
@@ -257,15 +268,15 @@ AppDialog {
         visible: dialog.errorText !== undefined && dialog.errorText !== ""
         Layout.fillWidth: true
         text: dialog.errorText || ""
-        color: theme.colors.red
-        font.pixelSize: 10
+        color: theme.danger
+        font.pixelSize: Math.max(10, theme.textSize - 1)
         wrapMode: Text.Wrap
     }
 
     onAccepted: {
-        var list = []
-        for (var i = 0; i < results.count; ++i) {
-            var row = results.get(i)
+        const list = []
+        for (let i = 0; i < results.count; ++i) {
+            const row = results.get(i)
             if (row.selected)
                 list.push({ url: row.url, fileName: row.fileName })
         }

@@ -1,46 +1,88 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-Switch {
+// Slim pill toggle switch with Migaki's 85ms transition and optional description.
+Item {
     id: control
-    font.pixelSize: 12
-    spacing: 10
-    Material.roundedScale: Math.min(8, theme.radius)
+    property string text: ""
+    property string description: ""
+    property bool checked: false
+    property color accentColor: theme.accent
 
-    indicator: Rectangle {
-        implicitWidth: 36
-        implicitHeight: 20
-        x: control.leftPadding
-        y: control.topPadding + (control.availableHeight - height) / 2
-        radius: height / 2
-        color: control.checked
-               ? theme.accent
-               : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
-        border.width: 1
-        border.color: control.checked
-                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.6)
-                      : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
-        Behavior on color { ColorAnimation { duration: 120 } }
+    signal toggled()
 
-        Rectangle {
-            x: control.checked ? parent.width - width - 3 : 3
-            y: (parent.height - height) / 2
-            width: 14
-            height: 14
-            radius: 7
-            color: control.checked ? theme.accentForeground : theme.colors.muted
-            Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+    implicitHeight: Math.max(24, row.implicitHeight)
+    implicitWidth: row.implicitWidth
+    opacity: enabled ? 1.0 : 0.45
+
+    RowLayout {
+        id: row
+        anchors.fill: parent
+        spacing: 12
+
+        ColumnLayout {
+            visible: control.text !== "" || control.description !== ""
+            Layout.fillWidth: true
+            spacing: 2
+            Label {
+                visible: control.text !== ""
+                Layout.fillWidth: true
+                text: control.text
+                color: theme.foreground
+                font.pixelSize: theme.textSize
+                wrapMode: Text.Wrap
+            }
+            Label {
+                visible: control.description !== ""
+                Layout.fillWidth: true
+                text: control.description
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                wrapMode: Text.Wrap
+            }
+        }
+
+        Item {
+            Layout.preferredWidth: 36
+            Layout.preferredHeight: 20
+            Layout.alignment: Qt.AlignVCenter
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 10
+                color: control.checked ? control.accentColor : theme.surfaceRaised
+                border.width: 1
+                border.color: control.checked ? control.accentColor
+                              : (swHover.hovered ? theme.borderStrong : theme.border)
+                Behavior on color { ColorAnimation { duration: 85 } }
+                Behavior on border.color { ColorAnimation { duration: 85 } }
+
+                Rectangle {
+                    width: 14
+                    height: 14
+                    radius: 7
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: control.checked ? parent.width - width - 3 : 3
+                    color: control.checked ? theme.accentForeground : theme.muted
+                    Behavior on x { NumberAnimation { duration: 85; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 85 } }
+                }
+            }
         }
     }
 
-    contentItem: Label {
-        text: control.text
-        color: theme.foreground
-        font.pixelSize: 12
-        leftPadding: control.indicator ? control.indicator.width + control.spacing : 0
-        verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+    HoverHandler {
+        id: swHover
+        enabled: control.enabled
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
+
+    TapHandler {
+        enabled: control.enabled
+        onTapped: {
+            control.checked = !control.checked
+            control.toggled()
+        }
     }
 }

@@ -25,10 +25,12 @@ No web view. No accounts. No telemetry. No AI. One small process, one window.
   `file{a-f}.zip` patterns.
 - **Site grabber**: walk a page to a chosen depth, filter by extension, pick
   what to download.
-- **Clipboard watch**, categories, queues, a global speed limit, a download
-  time window, and a live inspector with per-connection file map and speed graph.
-- **Follows Omarchy**: the whole palette, light and dark, window rounding,
-  language and right-to-left layout are read live from the desktop.
+- **System tray, clipboard watch, proxy & rules**: closes to the system tray,
+  supports HTTP/SOCKS proxies, category subfolders, duplicate-file rules, queues,
+  global and per-download speed limits, and a download time window.
+- **Follows Omarchy**: reads the desktop theme (light and dark tonal ramp),
+  window rounding, language and right-to-left layout live, with an optional
+  built-in Cascade Midnight palette.
 
 ## Install
 
@@ -66,8 +68,7 @@ Browser → Repair* rewrites the host manifest if the connection is ever lost.
 
 | Key | Action |
 |---|---|
-| `N` | New download |
-| `V` | Video or audio |
+| `N` | New download (auto-detects video pages) |
 | `B` | Batch links |
 | `G` | Site grabber |
 | `/` | Search |
@@ -87,6 +88,7 @@ src/backend.*            queue, SQLite history, settings, IPC, grabber, videos
 src/ipcserver.*          loopback HTTP for the native host (token protected)
 src/nativehost.cpp       the browser's stdio native messaging host
 src/portalfilepicker.*   folder chooser through xdg-desktop-portal
+src/tray.*               system tray icon and menu (StatusNotifierItem)
 src/Main.qml             the window; the rest of src/*.qml are its parts
 extension/               MV3 extension for Chromium and Firefox
 ```

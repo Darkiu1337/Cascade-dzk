@@ -7,28 +7,29 @@ AppDialog {
     id: dialog
     dialogWidth: 660
     title: qsTr("Settings")
-    subtitle: qsTr("Cascade follows the Omarchy theme and language automatically.")
     acceptText: qsTr("Done")
     showCancel: false
 
     property int tab: 0
-    property int globalLimitMb: Math.round((backend.settings.globalSpeedLimit || 0) / 1048576)
+    property int globalLimitKb: Math.round((backend.settings.globalSpeedLimit || 0) / 1024)
 
     Shortcut { sequence: "1"; enabled: dialog.visible; onActivated: dialog.tab = 0 }
     Shortcut { sequence: "2"; enabled: dialog.visible; onActivated: dialog.tab = 1 }
     Shortcut { sequence: "3"; enabled: dialog.visible; onActivated: dialog.tab = 2 }
     Shortcut { sequence: "4"; enabled: dialog.visible; onActivated: dialog.tab = 3 }
+    Shortcut { sequence: "5"; enabled: dialog.visible; onActivated: dialog.tab = 4 }
 
     function openPage(page) {
         if (page === "browserIntegration")
-            tab = 2
+            tab = 3
         else if (page === "settings")
             tab = 0
+        globalLimitKb = Math.round((backend.settings.globalSpeedLimit || 0) / 1024)
         open()
     }
 
     function updateCapture(key, value) {
-        var capture = Object.assign({}, backend.settings.capture)
+        const capture = Object.assign({}, backend.settings.capture)
         capture[key] = value
         backend.setSetting("capture", capture)
     }
@@ -38,8 +39,13 @@ AppDialog {
     }
 
     function applyExcluded(text) {
-        var lines = text.split("\n").map(function(line) { return line.trim() }).filter(function(line) { return line !== "" })
+        const lines = text.split("\n").map(function(line) { return line.trim() }).filter(function(line) { return line !== "" })
         updateCapture("excludedSites", lines)
+    }
+
+    function applyExtensions(text) {
+        const list = text.split(/[\s,;]+/).map(function(x) { return x.trim().replace(/^\*?\./, "").toUpperCase() }).filter(function(x) { return x !== "" })
+        updateCapture("extensions", list)
     }
 
     Connections {
@@ -47,52 +53,67 @@ AppDialog {
         function onFolderChosen(url) {
             if (!dialog.visible)
                 return
-            var path = decodeURIComponent(String(url).replace("file://", ""))
+            const path = decodeURIComponent(String(url).replace("file://", ""))
             if (dialog.tab === 0)
                 folderField.text = path
             backend.setSetting("downloadDir", path)
         }
+        function onFolderChoiceFailed(message) {
+            if (dialog.visible)
+                backend.showToast(message, "error")
+        }
     }
 
-    RowLayout {
+    // Segmented tab bar (5 tabs)
+    Rectangle {
         Layout.fillWidth: true
-        spacing: 4
-        Repeater {
-            model: [qsTr("General"), qsTr("Downloads"), qsTr("Browser"), qsTr("About")]
-            AppButton {
-                required property string modelData
-                required property int index
-                Layout.fillWidth: true
-                text: modelData
-                small: true
-                primary: dialog.tab === index
-                ghost: dialog.tab !== index
-                onClicked: dialog.tab = index
+        Layout.preferredHeight: 38
+        radius: theme.radiusSm
+        color: theme.background
+        border.width: 1
+        border.color: theme.border
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: 3
+            spacing: 3
+            Repeater {
+                model: [qsTr("General"), qsTr("Downloads"), qsTr("Video"), qsTr("Browser"), qsTr("About")]
+                AppButton {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    text: modelData
+                    small: true
+                    primary: dialog.tab === index
+                    ghost: dialog.tab !== index
+                    onClicked: dialog.tab = index
+                }
             }
         }
     }
 
-    Rectangle {
-        Layout.fillWidth: true
-        Layout.preferredHeight: 1
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-    }
-
     StackLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 410
+        Layout.preferredHeight: Math.max(380, currentIndex === 0 ? generalPage.implicitHeight
+                                            : currentIndex === 1 ? downloadsPage.implicitHeight
+                                            : currentIndex === 2 ? videoPage.implicitHeight
+                                            : currentIndex === 3 ? browserPage.implicitHeight
+                                            : aboutPage.implicitHeight)
         currentIndex: dialog.tab
 
-        // General
+        // 0 — General
         ColumnLayout {
+            id: generalPage
             spacing: 14
+
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Label { text: qsTr("Download folder"); color: theme.colors.muted; font.pixelSize: 10; font.letterSpacing: 0.4 }
+                Label { text: qsTr("Download folder"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: 8
                     AppTextField {
                         id: folderField
                         Layout.fillWidth: true
@@ -105,6 +126,56 @@ AppDialog {
                         onClicked: backend.chooseFolder(folderField.text)
                     }
                 }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Theme"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        AppButton {
+                            Layout.fillWidth: true
+                            text: qsTr("Follow Omarchy")
+                            primary: backend.themeMode === "omarchy"
+                            onClicked: backend.themeMode = "omarchy"
+                        }
+                        AppButton {
+                            Layout.fillWidth: true
+                            text: qsTr("Cascade Midnight")
+                            primary: backend.themeMode === "cascade"
+                            onClicked: backend.themeMode = "cascade"
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 210
+                    spacing: 6
+                    Label { text: qsTr("Existing files"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        property var modes: ["rename", "overwrite", "skip"]
+                        model: [qsTr("Rename automatically"), qsTr("Overwrite"), qsTr("Skip")]
+                        currentIndex: {
+                            const idx = modes.indexOf(backend.settings.duplicateAction || "rename")
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(idx) { backend.setSetting("duplicateAction", modes[idx]) }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Organize downloads into category subfolders")
+                checked: backend.settings.organizeByCategory || false
+                onToggled: backend.setSetting("organizeByCategory", checked)
             }
             AppSwitch {
                 Layout.fillWidth: true
@@ -130,100 +201,168 @@ AppDialog {
                 checked: backend.settings.notifyOnComplete
                 onToggled: backend.setSetting("notifyOnComplete", checked)
             }
-            Item { Layout.fillHeight: true }
-            Label {
+            AppSwitch {
                 Layout.fillWidth: true
-                text: qsTr("Nothing leaves this machine. There are no accounts, no telemetry and no AI.")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                wrapMode: Text.Wrap
+                text: qsTr("Keep running in the system tray when closed")
+                checked: backend.settings.closeToTray !== false
+                onToggled: backend.setSetting("closeToTray", checked)
             }
+            Item { Layout.fillHeight: true }
         }
 
-        // Downloads
+        // 1 — Downloads & Network
         ColumnLayout {
-            spacing: 18
-            ColumnLayout {
+            id: downloadsPage
+            spacing: 14
+
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 4
-                RowLayout {
+                spacing: 16
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTr("Connections per download"); color: theme.foreground; font.pixelSize: 12 }
-                    Label { text: backend.settings.connections; color: theme.accent; font.pixelSize: 12; font.weight: Font.Medium }
-                }
-                Slider {
-                    Layout.fillWidth: true
-                    from: 1
-                    to: 16
-                    stepSize: 1
-                    value: backend.settings.connections
-                    Material.accent: theme.accent
-                    onMoved: backend.setSetting("connections", value)
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("More connections split the file into more ranges. 8 is a good default; some servers throttle anything above 4.")
-                    color: theme.colors.muted
-                    font.pixelSize: 10
-                    wrapMode: Text.Wrap
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTr("Downloads at the same time"); color: theme.foreground; font.pixelSize: 12 }
-                    Label { text: backend.settings.maxConcurrent; color: theme.accent; font.pixelSize: 12; font.weight: Font.Medium }
-                }
-                Slider {
-                    Layout.fillWidth: true
-                    from: 1
-                    to: 8
-                    stepSize: 1
-                    value: backend.settings.maxConcurrent
-                    Material.accent: theme.accent
-                    onMoved: backend.setSetting("maxConcurrent", value)
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTr("Global speed limit"); color: theme.foreground; font.pixelSize: 12 }
-                    Label {
-                        text: dialog.globalLimitMb === 0 ? qsTr("Unlimited") : dialog.globalLimitMb + " MB/s"
-                        color: theme.accent
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: qsTr("Connections per download"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.Medium }
+                        Label { text: backend.settings.connections; color: theme.accent; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
+                    }
+                    Slider {
+                        Layout.fillWidth: true
+                        from: 1; to: 16; stepSize: 1
+                        value: backend.settings.connections
+                        Material.accent: theme.accent
+                        onMoved: backend.setSetting("connections", value)
                     }
                 }
-                Slider {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    from: 0
-                    to: 100
-                    stepSize: 1
-                    value: dialog.globalLimitMb
-                    Material.accent: theme.accent
-                    onMoved: {
-                        dialog.globalLimitMb = value
-                        backend.setSetting("globalSpeedLimit", value * 1048576)
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: qsTr("Downloads at the same time"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.Medium }
+                        Label { text: backend.settings.maxConcurrent; color: theme.accent; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
+                    }
+                    Slider {
+                        Layout.fillWidth: true
+                        from: 1; to: 8; stepSize: 1
+                        value: backend.settings.maxConcurrent
+                        Material.accent: theme.accent
+                        onMoved: backend.setSetting("maxConcurrent", value)
                     }
                 }
-                Label {
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: qsTr("0 means no limit. The limit is shared by every open connection.")
-                    color: theme.colors.muted
-                    font.pixelSize: 10
-                    wrapMode: Text.Wrap
+                    spacing: 6
+                    Label { text: qsTr("Global speed limit"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    RowLayout {
+                        spacing: 6
+                        AppTextField {
+                            id: limitField
+                            Layout.preferredWidth: 110
+                            compact: true
+                            text: dialog.globalLimitKb
+                            inputMethodHints: Qt.ImhDigitsOnly
+                            onEditingFinished: {
+                                const kb = Math.max(0, parseInt(text || "0") || 0)
+                                dialog.globalLimitKb = kb
+                                backend.setSetting("globalSpeedLimit", kb * 1024)
+                            }
+                        }
+                        Label { text: "KiB/s"; color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                        AppButton {
+                            text: qsTr("Unlimited")
+                            small: true
+                            ghost: dialog.globalLimitKb > 0
+                            primary: dialog.globalLimitKb === 0
+                            onClicked: {
+                                dialog.globalLimitKb = 0
+                                limitField.text = "0"
+                                backend.setSetting("globalSpeedLimit", 0)
+                            }
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 110
+                    spacing: 6
+                    Label { text: qsTr("Max retries"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        Layout.fillWidth: true
+                        compact: true
+                        text: backend.settings.maxRetries !== undefined ? backend.settings.maxRetries : 12
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: backend.setSetting("maxRetries", Math.max(0, Math.min(30, parseInt(text || "12") || 0)))
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 120
+                    spacing: 6
+                    Label { text: qsTr("Timeout (s)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        Layout.fillWidth: true
+                        compact: true
+                        text: backend.settings.connectTimeout !== undefined ? backend.settings.connectTimeout : 25
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: backend.setSetting("connectTimeout", Math.max(5, Math.min(180, parseInt(text || "25") || 25)))
+                    }
                 }
             }
-            Rectangle {
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                spacing: 12
+                ColumnLayout {
+                    Layout.preferredWidth: 180
+                    spacing: 6
+                    Label { text: qsTr("Proxy"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        id: proxyModeBox
+                        Layout.fillWidth: true
+                        property var modes: ["system", "none", "custom"]
+                        model: [qsTr("System default"), qsTr("No proxy"), qsTr("Custom proxy")]
+                        currentIndex: {
+                            const idx = modes.indexOf(backend.settings.proxyMode || "system")
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(idx) { backend.setSetting("proxyMode", modes[idx]) }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Proxy URL"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        Layout.fillWidth: true
+                        enabled: (backend.settings.proxyMode || "system") === "custom"
+                        text: backend.settings.proxyUrl || ""
+                        placeholderText: "socks5h://127.0.0.1:1080"
+                        onEditingFinished: backend.setSetting("proxyUrl", text.trim())
+                    }
+                }
             }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label { text: qsTr("Custom User-Agent"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                AppTextField {
+                    Layout.fillWidth: true
+                    compact: true
+                    text: backend.settings.customUserAgent || ""
+                    placeholderText: qsTr("Default browser agent")
+                    onEditingFinished: backend.setSetting("customUserAgent", text.trim())
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
             AppSwitch {
                 Layout.fillWidth: true
                 text: qsTr("Only download inside a time window")
@@ -233,9 +372,10 @@ AppDialog {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Label { text: qsTr("From"); color: theme.colors.muted; font.pixelSize: 10 }
+                Label { text: qsTr("From"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
                 AppTextField {
-                    Layout.preferredWidth: 78
+                    Layout.preferredWidth: 82
+                    compact: true
                     text: backend.settings.scheduleStart
                     inputMask: "99:99"
                     inputMethodHints: Qt.ImhDigitsOnly
@@ -247,9 +387,10 @@ AppDialog {
                             text = backend.settings.scheduleStart
                     }
                 }
-                Label { text: qsTr("to"); color: theme.colors.muted; font.pixelSize: 10 }
+                Label { text: qsTr("to"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
                 AppTextField {
-                    Layout.preferredWidth: 78
+                    Layout.preferredWidth: 82
+                    compact: true
                     text: backend.settings.scheduleStop
                     inputMask: "99:99"
                     inputMethodHints: Qt.ImhDigitsOnly
@@ -261,27 +402,146 @@ AppDialog {
                             text = backend.settings.scheduleStop
                     }
                 }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Overnight windows work: 22:00 to 06:00.")
-                    color: theme.colors.muted
-                    font.pixelSize: 10
-                    wrapMode: Text.Wrap
-                }
+                Item { Layout.fillWidth: true }
             }
             Item { Layout.fillHeight: true }
         }
 
-        // Browser
+        // 2 — Video & Audio (yt-dlp / ffmpeg)
         ColumnLayout {
+            id: videoPage
+            spacing: 14
+
+            // Tool status strip
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 46
+                radius: theme.radiusSm
+                color: theme.surfaceRaised
+                border.width: 1
+                border.color: theme.border
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 18
+                    RowLayout {
+                        spacing: 6
+                        Rectangle {
+                            Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
+                            color: backend.ytDlpAvailable ? theme.success : theme.danger
+                        }
+                        Label {
+                            text: backend.ytDlpAvailable ? "yt-dlp · " + qsTr("Installed") : "yt-dlp · " + qsTr("Missing")
+                            color: theme.foreground
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.weight: Font.Medium
+                        }
+                    }
+                    RowLayout {
+                        spacing: 6
+                        Rectangle {
+                            Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
+                            color: backend.ffmpegAvailable ? theme.success : theme.warning
+                        }
+                        Label {
+                            text: backend.ffmpegAvailable ? "ffmpeg · " + qsTr("Installed") : "ffmpeg · " + qsTr("Missing")
+                            color: theme.foreground
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.weight: Font.Medium
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Preferred quality"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        property var values: ["best", "2160", "1440", "1080", "720", "480"]
+                        model: [qsTr("Best available"), "2160p (4K)", "1440p", "1080p", "720p", "480p"]
+                        currentIndex: {
+                            const idx = values.indexOf(backend.settings.videoQuality || "best")
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(idx) { backend.setSetting("videoQuality", values[idx]) }
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 145
+                    spacing: 6
+                    Label { text: qsTr("Video format"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        property var values: ["mp4", "mkv", "webm"]
+                        model: ["MP4", "MKV", "WebM"]
+                        currentIndex: {
+                            const idx = values.indexOf(backend.settings.videoContainer || "mp4")
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(idx) { backend.setSetting("videoContainer", values[idx]) }
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 145
+                    spacing: 6
+                    Label { text: qsTr("Audio format"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        property var values: ["mp3", "m4a", "opus", "flac"]
+                        model: ["MP3", "M4A", "OPUS", "FLAC"]
+                        currentIndex: {
+                            const idx = values.indexOf(backend.settings.audioFormat || "mp3")
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(idx) { backend.setSetting("audioFormat", values[idx]) }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Embed metadata")
+                checked: backend.settings.embedMetadata !== undefined ? backend.settings.embedMetadata : true
+                onToggled: backend.setSetting("embedMetadata", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Embed thumbnail")
+                checked: backend.settings.embedThumbnail || false
+                onToggled: backend.setSetting("embedThumbnail", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Embed subtitles when available")
+                checked: backend.settings.embedSubtitles || false
+                onToggled: backend.setSetting("embedSubtitles", checked)
+            }
+            Item { Layout.fillHeight: true }
+        }
+
+        // 3 — Browser
+        ColumnLayout {
+            id: browserPage
             spacing: 12
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 62
-                radius: Math.min(9, theme.radius)
-                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.035)
+                radius: theme.radiusSm
+                color: theme.surfaceRaised
                 border.width: 1
-                border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                border.color: backend.browserConnected
+                              ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.45)
+                              : theme.border
                 RowLayout {
                     anchors.fill: parent
                     anchors.margins: 12
@@ -290,7 +550,8 @@ AppDialog {
                         Layout.preferredWidth: 9
                         Layout.preferredHeight: 9
                         radius: 4.5
-                        color: backend.browserConnected ? theme.colors.green : theme.colors.muted
+                        color: backend.browserConnected ? theme.success
+                             : backend.hostInstalled ? theme.warning : theme.muted
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -299,14 +560,15 @@ AppDialog {
                             text: backend.browserConnected ? qsTr("Connected to %1").arg(backend.browserName || qsTr("your browser"))
                                                            : qsTr("Not connected")
                             color: theme.foreground
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
+                            font.pixelSize: theme.textSize
+                            font.weight: Font.DemiBold
                         }
                         Label {
-                            text: backend.browserHostInstalled() ? qsTr("Native host installed. Load the extension from the folder below.")
-                                                               : qsTr("The native host is not registered yet.")
-                            color: theme.colors.muted
-                            font.pixelSize: 10
+                            Layout.fillWidth: true
+                            text: backend.hostInstalled ? qsTr("Native host installed. Load the extension from the folder below.")
+                                                        : qsTr("The native host is not registered yet.")
+                            color: theme.muted
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
                             elide: Text.ElideRight
                         }
                     }
@@ -334,17 +596,14 @@ AppDialog {
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: backend.extensionPath()
-                    color: theme.colors.muted
-                    font.pixelSize: 9
+                    text: backend.extensionDir
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.family: theme.monoFont
                     elide: Text.ElideMiddle
                 }
             }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
             AppSwitch {
                 Layout.fillWidth: true
                 text: qsTr("Capture browser downloads")
@@ -359,47 +618,64 @@ AppDialog {
             }
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 14
+                spacing: 12
                 ColumnLayout {
-                    Layout.fillWidth: true
+                    Layout.preferredWidth: 145
                     spacing: 6
-                    Label {
-                        text: qsTr("Smallest file to capture")
-                        color: theme.colors.muted
-                        font.pixelSize: 10
-                        font.letterSpacing: 0.4
-                    }
+                    Label { text: qsTr("Smallest file to capture"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
                     RowLayout {
                         spacing: 6
                         AppTextField {
-                            Layout.preferredWidth: 110
+                            Layout.fillWidth: true
+                            compact: true
                             text: backend.settings.capture ? Math.round((backend.settings.capture.minSize || 0) / 1024) : 0
-                            onEditingFinished: dialog.updateCapture("minSize", Math.max(0, parseInt(text || "0")) * 1024)
+                            onEditingFinished: dialog.updateCapture("minSize", Math.max(0, parseInt(text || "0") || 0) * 1024)
                         }
-                        Label { text: qsTr("KiB"); color: theme.colors.muted; font.pixelSize: 10 }
+                        Label { text: qsTr("KiB"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
                     }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
-                    Label {
-                        text: qsTr("Bypass key")
-                        color: theme.colors.muted
-                        font.pixelSize: 10
-                        font.letterSpacing: 0.4
-                    }
+                    Label { text: qsTr("Bypass key"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
                     AppComboBox {
-                        id: bypassBox
                         Layout.fillWidth: true
+                        implicitHeight: 32
                         property var keys: ["alt", "shift", "ctrl", "meta", "none"]
                         model: ["Alt", "Shift", "Ctrl", "Meta", "None"]
                         currentIndex: {
-                            var key = backend.settings.capture ? backend.settings.capture.bypassKey : "alt"
-                            var index = keys.indexOf(key)
+                            const key = backend.settings.capture ? backend.settings.capture.bypassKey : "alt"
+                            const index = keys.indexOf(key)
                             return index < 0 ? 0 : index
                         }
-                        onActivated: dialog.updateCapture("bypassKey", keys[currentIndex])
+                        onActivated: function(idx) { dialog.updateCapture("bypassKey", keys[idx]) }
                     }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Video button style"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        property var styles: ["full", "compact"]
+                        model: [qsTr("Full button"), qsTr("Compact icon")]
+                        currentIndex: (backend.settings.capture && backend.settings.capture.videoButtonStyle === "compact") ? 1 : 0
+                        onActivated: function(idx) { dialog.updateCapture("videoButtonStyle", styles[idx]) }
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label { text: qsTr("Captured extensions"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                AppTextField {
+                    Layout.fillWidth: true
+                    compact: true
+                    font.family: theme.monoFont
+                    text: backend.settings.capture ? (backend.settings.capture.extensions || []).join(" ") : ""
+                    onTextChanged: if (!activeFocus) cursorPosition = 0
+                    onEditingFinished: dialog.applyExtensions(text)
                 }
             }
             ColumnLayout {
@@ -407,17 +683,17 @@ AppDialog {
                 spacing: 6
                 Label {
                     text: qsTr("Sites never captured (one per line)")
-                    color: theme.colors.muted
-                    font.pixelSize: 10
-                    font.letterSpacing: 0.4
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.weight: Font.Medium
                 }
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 64
-                    radius: Math.min(8, theme.radius)
-                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.045)
+                    Layout.preferredHeight: 62
+                    radius: theme.radiusSm
+                    color: excludedArea.activeFocus ? theme.background : theme.surfaceRaised
                     border.width: 1
-                    border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                    border.color: excludedArea.activeFocus ? theme.accent : theme.border
                     ScrollView {
                         anchors.fill: parent
                         anchors.margins: 7
@@ -425,11 +701,11 @@ AppDialog {
                             id: excludedArea
                             color: theme.foreground
                             placeholderText: "example.com\n*.bank.com"
-                            placeholderTextColor: theme.colors.muted
-                            selectionColor: theme.accent
-                            selectedTextColor: theme.accentForeground
-                            font.pixelSize: 10
-                            font.family: "monospace"
+                            placeholderTextColor: theme.muted
+                            selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)
+                            selectedTextColor: theme.foreground
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.family: theme.monoFont
                             wrapMode: TextArea.Wrap
                             background: null
                             text: backend.settings.capture ? (backend.settings.capture.excludedSites || []).join("\n") : ""
@@ -439,57 +715,38 @@ AppDialog {
                 }
             }
             Item { Layout.fillHeight: true }
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Chrome, Edge, Brave, Opera, Vivaldi and Firefox. The extension asks Cascade only; it never opens a port of its own.")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                wrapMode: Text.Wrap
-            }
         }
 
-        // About
+        // 4 — About
         ColumnLayout {
-            spacing: 12
+            id: aboutPage
+            spacing: 14
             RowLayout {
                 spacing: 12
                 Image {
                     source: "qrc:/cascade.svg"
-                    sourceSize.width: 56
-                    sourceSize.height: 56
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
+                    sourceSize.width: 64
+                    sourceSize.height: 64
+                    Layout.preferredWidth: 46
+                    Layout.preferredHeight: 46
                 }
                 ColumnLayout {
                     spacing: 2
-                    Label { text: "Cascade"; color: theme.foreground; font.pixelSize: 18; font.weight: Font.DemiBold }
+                    Label { text: "Cascade"; color: theme.foreground; font.pixelSize: theme.textSize + 6; font.weight: Font.DemiBold }
                     Label {
-                        text: qsTr("A fast, native download manager for Linux.")
-                        color: theme.colors.muted
-                        font.pixelSize: 10
+                        text: qsTr("Version") + " " + Qt.application.version
+                        color: theme.muted
+                        font.pixelSize: Math.max(10, theme.textSize - 1)
                     }
                 }
             }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Built with Qt Quick and libcurl. No web view, no AI, no accounts, no telemetry. MIT licensed.")
-                color: theme.foreground
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
+                text: "Qt Quick · libcurl · yt-dlp · MIT"
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
             }
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Video downloads use yt-dlp; audio is converted with ffmpeg. Both are ordinary system tools, not bundled binaries.")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                wrapMode: Text.Wrap
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
-            }
-            Label { text: qsTr("Version") + " " + Qt.application.version; color: theme.colors.muted; font.pixelSize: 10 }
             Item { Layout.fillHeight: true }
         }
     }

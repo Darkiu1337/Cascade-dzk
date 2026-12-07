@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRandomGenerator>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QPointer>
 
@@ -64,11 +65,12 @@ bool IpcServer::start() {
     object.insert(QStringLiteral("pid"), static_cast<qint64>(QCoreApplication::applicationPid()));
     object.insert(QStringLiteral("version"), QCoreApplication::applicationVersion());
 
-    QFile file(path);
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
-        file.close();
-        QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+        if (file.commit())
+            QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
     }
     return true;
 }

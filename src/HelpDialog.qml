@@ -4,9 +4,8 @@ import QtQuick.Layouts
 
 AppDialog {
     id: dialog
-    dialogWidth: 680
-    title: qsTr("Cascade")
-    subtitle: qsTr("Downloads from the keyboard, and from your browser.")
+    dialogWidth: 660
+    title: qsTr("Shortcuts and help")
     acceptText: qsTr("Done")
     showCancel: false
     signal browserSettingsRequested()
@@ -14,7 +13,6 @@ AppDialog {
     readonly property var keys: [
         { key: "/", what: qsTr("Search downloads") },
         { key: "N", what: qsTr("New download") },
-        { key: "V", what: qsTr("Video or audio") },
         { key: "B", what: qsTr("Batch links") },
         { key: "G", what: qsTr("Site grabber") },
         { key: "Space", what: qsTr("Pause or resume") },
@@ -28,39 +26,40 @@ AppDialog {
 
     component KeyCap: Rectangle {
         property string label
-        implicitWidth: Math.max(26, keyLabel.implicitWidth + 12)
-        implicitHeight: 22
-        radius: Math.min(5, theme.radius)
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06)
+        implicitWidth: Math.max(28, keyLabel.implicitWidth + 14)
+        implicitHeight: 24
+        radius: theme.radiusSm
+        color: theme.surfaceRaised
         border.width: 1
-        border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.13)
+        border.color: theme.borderStrong
         Label {
             id: keyLabel
             anchors.centerIn: parent
             text: label
             color: theme.foreground
-            font.pixelSize: 10
-            font.weight: Font.Medium
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.family: theme.monoFont
+            font.weight: Font.DemiBold
         }
     }
 
     GridLayout {
         Layout.fillWidth: true
         columns: 2
-        columnSpacing: 20
-        rowSpacing: 7
+        columnSpacing: 22
+        rowSpacing: 8
         Repeater {
             model: dialog.keys
             RowLayout {
                 required property var modelData
                 Layout.fillWidth: true
-                spacing: 9
+                spacing: 10
                 KeyCap { label: modelData.key }
                 Label {
                     Layout.fillWidth: true
                     text: modelData.what
                     color: theme.foreground
-                    font.pixelSize: 11
+                    font.pixelSize: theme.textSize
                     elide: Text.ElideRight
                 }
             }
@@ -70,7 +69,7 @@ AppDialog {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1
-        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+        color: theme.border
     }
 
     ColumnLayout {
@@ -79,21 +78,21 @@ AppDialog {
         Label {
             text: qsTr("Browser extension")
             color: theme.foreground
-            font.pixelSize: 12
+            font.pixelSize: theme.textSize + 1
             font.weight: Font.DemiBold
         }
         Label {
             Layout.fillWidth: true
             text: qsTr("Settings › Browser has “Open extension folder”. In Chrome or Brave, open chrome://extensions, turn on Developer mode, choose Load unpacked and pick the chromium folder. Firefox: about:debugging → This Firefox → Load Temporary Add-on → firefox/manifest.json.")
-            color: theme.colors.muted
-            font.pixelSize: 10
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
             wrapMode: Text.Wrap
         }
         Label {
             Layout.fillWidth: true
             text: qsTr("The extension captures downloads and the video button. Hold Alt while clicking a link to leave it to the browser.")
-            color: theme.colors.muted
-            font.pixelSize: 10
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
             wrapMode: Text.Wrap
         }
     }
@@ -119,8 +118,8 @@ AppDialog {
         Item { Layout.fillWidth: true }
         Label {
             text: qsTr("Cascade %1 · MIT").arg(Qt.application.version)
-            color: theme.colors.muted
-            font.pixelSize: 10
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
         }
     }
 }

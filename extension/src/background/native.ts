@@ -70,6 +70,12 @@ export class NativeClient {
     return port;
   }
 
+  /** Clears any host-missing backoff so an explicit retry connects immediately. */
+  resetBackoff(): void {
+    this.hostMissingUntil = 0;
+    this.lastMissingError = null;
+  }
+
   /** Closes the port (the host exits on EOF). */
   disconnect(): void {
     const p = this.port;

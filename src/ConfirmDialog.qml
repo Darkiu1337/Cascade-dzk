@@ -11,8 +11,8 @@ AppDialog {
     Label {
         Layout.fillWidth: true
         text: dialog.message
-        color: theme.colors.muted
-        font.pixelSize: 12
+        color: theme.muted
+        font.pixelSize: theme.textSize
         wrapMode: Text.Wrap
     }
 

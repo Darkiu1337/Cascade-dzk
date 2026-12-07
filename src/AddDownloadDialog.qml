@@ -8,14 +8,15 @@ AppDialog {
     id: dialog
     dialogWidth: 560
     title: browserMode ? qsTr("Download this file") : qsTr("New download")
-    subtitle: browserMode
-              ? qsTr("Captured in your browser. The link, cookies and referrer come from that tab.")
-              : qsTr("A direct link, a video page, or anything the server can send.")
-    acceptText: qsTr("Download")
+    acceptText: startPausedSwitch.checked ? qsTr("Add to queue") : qsTr("Download")
     acceptEnabled: urlField.text.trim() !== ""
 
+    signal openVideoRequested(string url)
+
     property bool browserMode: false
+    property bool showAdvanced: false
     property var context: ({})
+    readonly property bool looksLikeVideo: !browserMode && urlField.text.trim() !== "" && backend.isVideoSiteUrl(urlField.text)
     property var categories: [
         { key: "Auto", label: qsTr("Automatic") },
         { key: "Video", label: qsTr("Video") },
@@ -29,25 +30,35 @@ AppDialog {
 
     function openManual() {
         browserMode = false
+        showAdvanced = false
         context = ({})
         urlField.text = ""
         nameField.text = ""
         folderField.text = backend.downloadDir
         categoryBox.currentIndex = 0
         connectionsSlider.value = backend.settings.connections
+        referrerField.text = ""
+        cookiesField.text = ""
+        speedLimitBox.currentIndex = 0
+        startPausedSwitch.checked = false
         open()
         urlField.forceActiveFocus()
     }
 
     function openBrowser(payload) {
         browserMode = true
+        showAdvanced = false
         context = payload
         urlField.text = payload.url || ""
-        var name = payload.filename || Format.fileNameFromUrl(payload.url || "")
+        const name = payload.filename || payload.fileName || Format.fileNameFromUrl(payload.url || "")
         nameField.text = name
         folderField.text = payload.saveDir || backend.downloadDir
         categoryBox.currentIndex = 0
         connectionsSlider.value = backend.settings.connections
+        referrerField.text = payload.referrer || ""
+        cookiesField.text = payload.cookies || ""
+        speedLimitBox.currentIndex = 0
+        startPausedSwitch.checked = false
         open()
         nameField.forceActiveFocus()
         nameField.selectAll()
@@ -70,17 +81,54 @@ AppDialog {
         spacing: 6
         Label {
             text: qsTr("Link")
-            color: theme.colors.muted
-            font.pixelSize: 10
-            font.letterSpacing: 0.4
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.weight: Font.Medium
         }
         AppTextField {
             id: urlField
             Layout.fillWidth: true
             placeholderText: "https://…"
             iconName: "link"
+            showClear: !dialog.browserMode
             readOnly: dialog.browserMode
-            onAccepted: if (dialog.acceptEnabled) dialog.accepted()
+            onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); dialog.close() }
+        }
+    }
+
+    Rectangle {
+        visible: dialog.looksLikeVideo
+        Layout.fillWidth: true
+        implicitHeight: videoHintRow.implicitHeight + 18
+        radius: theme.radiusSm
+        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10)
+        border.width: 1
+        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
+
+        RowLayout {
+            id: videoHintRow
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 10
+            AppIcon { name: "video"; size: 16; color: theme.accent }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This looks like a video page. Open the video picker to choose quality or MP3.")
+                color: theme.foreground
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                wrapMode: Text.Wrap
+            }
+            AppButton {
+                text: qsTr("Video picker")
+                small: true
+                primary: true
+                onClicked: {
+                    const targetUrl = urlField.text.trim()
+                    dialog.close()
+                    dialog.openVideoRequested(targetUrl)
+                }
+            }
         }
     }
 
@@ -89,14 +137,15 @@ AppDialog {
         spacing: 6
         Label {
             text: qsTr("File name")
-            color: theme.colors.muted
-            font.pixelSize: 10
-            font.letterSpacing: 0.4
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.weight: Font.Medium
         }
         AppTextField {
             id: nameField
             Layout.fillWidth: true
             placeholderText: qsTr("Leave empty to use the server's name")
+            onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); dialog.close() }
         }
     }
 
@@ -105,13 +154,13 @@ AppDialog {
         spacing: 6
         Label {
             text: qsTr("Save in")
-            color: theme.colors.muted
-            font.pixelSize: 10
-            font.letterSpacing: 0.4
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.weight: Font.Medium
         }
         RowLayout {
             Layout.fillWidth: true
-            spacing: 6
+            spacing: 8
             AppTextField {
                 id: folderField
                 Layout.fillWidth: true
@@ -133,9 +182,9 @@ AppDialog {
             spacing: 6
             Label {
                 text: qsTr("Category")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                font.letterSpacing: 0.4
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.Medium
             }
             AppComboBox {
                 id: categoryBox
@@ -150,9 +199,9 @@ AppDialog {
             spacing: 6
             Label {
                 text: qsTr("Connections") + " · " + connectionsSlider.value
-                color: theme.colors.muted
-                font.pixelSize: 10
-                font.letterSpacing: 0.4
+                color: theme.muted
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.weight: Font.Medium
             }
             Slider {
                 id: connectionsSlider
@@ -165,44 +214,120 @@ AppDialog {
         }
     }
 
-    Rectangle {
-        visible: dialog.browserMode && ((dialog.context.fileSize || 0) > 0
-                                       || (dialog.context.mime !== undefined && dialog.context.mime !== ""))
+    // Collapsible advanced options
+    RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
-        radius: Math.min(8, theme.radius)
-        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.06)
+        spacing: 6
+        AppButton {
+            text: qsTr("Advanced")
+            small: true
+            ghost: true
+            iconName: "chevron"
+            onClicked: dialog.showAdvanced = !dialog.showAdvanced
+        }
+        Item { Layout.fillWidth: true }
+        Label {
+            visible: dialog.browserMode && ((dialog.context.fileSize || dialog.context.size || 0) > 0
+                                           || (dialog.context.mime !== undefined && dialog.context.mime !== ""))
+            readonly property real sz: dialog.context.fileSize || dialog.context.size || 0
+            text: [dialog.context.mime || "", sz > 0 ? Format.bytes(sz) : ""]
+                  .filter(function(x) { return x !== "" }).join(" · ")
+            color: theme.muted
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+        }
+    }
+
+    Rectangle {
+        visible: dialog.showAdvanced
+        Layout.fillWidth: true
+        implicitHeight: advCol.implicitHeight + 24
+        radius: theme.radiusSm
+        color: theme.background
         border.width: 1
-        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.2)
-        RowLayout {
+        border.color: theme.border
+
+        ColumnLayout {
+            id: advCol
             anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            spacing: 8
-            AppIcon { name: "globe"; size: 13; color: theme.accent }
-            Label {
+            anchors.margins: 12
+            spacing: 10
+
+            RowLayout {
                 Layout.fillWidth: true
-                text: [dialog.context.mime || "", dialog.context.fileSize > 0 ? Format.bytes(dialog.context.fileSize) : ""]
-                      .filter(function(x) { return x !== "" }).join("  ·  ")
-                color: theme.colors.muted
-                font.pixelSize: 10
-                elide: Text.ElideRight
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Referrer"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                    AppTextField {
+                        id: referrerField
+                        Layout.fillWidth: true
+                        compact: true
+                        placeholderText: "https://…"
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 160
+                    spacing: 4
+                    Label { text: qsTr("Speed limit"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                    AppComboBox {
+                        id: speedLimitBox
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        property var limits: [0, 512 * 1024, 1024 * 1024, 5 * 1024 * 1024, 10 * 1024 * 1024, 25 * 1024 * 1024]
+                        model: [qsTr("Unlimited"), "512 KiB/s", "1 MiB/s", "5 MiB/s", "10 MiB/s", "25 MiB/s"]
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: qsTr("Cookies"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                AppTextField {
+                    id: cookiesField
+                    Layout.fillWidth: true
+                    compact: true
+                    placeholderText: "session=…"
+                }
+            }
+
+            AppSwitch {
+                id: startPausedSwitch
+                Layout.fillWidth: true
+                text: qsTr("Add paused (start later)")
+                checked: false
             }
         }
     }
 
+    onClosed: {
+        if (browserMode)
+            backend.dismissPendingDownload()
+    }
+
     onAccepted: {
-        var fields = {
-            url: urlField.text.trim(),
+        const rawUrl = urlField.text.trim()
+        if (dialog.looksLikeVideo) {
+            dialog.openVideoRequested(rawUrl)
+            return
+        }
+        const fields = {
+            url: rawUrl,
             fileName: nameField.text.trim(),
             saveDir: folderField.text.trim(),
             category: categoryBox.currentValue,
             connections: connectionsSlider.value,
-            start: true
+            speedLimit: speedLimitBox.limits[speedLimitBox.currentIndex],
+            start: !startPausedSwitch.checked
         }
+        if (referrerField.text.trim() !== "")
+            fields.referrer = referrerField.text.trim()
+        if (cookiesField.text.trim() !== "")
+            fields.cookies = cookiesField.text.trim()
         if (dialog.browserMode) {
-            fields.size = dialog.context.fileSize
-            fields.mime = dialog.context.mime
+            fields.size = dialog.context.fileSize || dialog.context.size || -1
+            fields.mime = dialog.context.mime || ""
             backend.acceptDownload(fields)
         } else {
             backend.addDownload(fields)
