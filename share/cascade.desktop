@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Cascade
+Comment=Fast, native downloads with browser capture, video and audio
+Exec=cascade %f
+Icon=cascade
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=download;manager;browser;video;audio;
+StartupWMClass=cascade
+StartupNotify=true
+
+Name[pt_BR]=Cascade
+Comment[pt_BR]=Downloads nativos e rápidos, com captura do navegador, vídeo e áudio

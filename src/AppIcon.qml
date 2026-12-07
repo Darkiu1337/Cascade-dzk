@@ -1,0 +1,63 @@
+import QtQuick
+import QtQuick.Shapes
+
+// A small stroked icon set, drawn from 24×24 path data so every glyph matches
+// the weight and joins of the rest of the window.
+Item {
+    id: root
+    property string name: "download"
+    property color color: theme.foreground
+    property int size: 16
+    property bool filled: false
+
+    implicitWidth: size
+    implicitHeight: size
+
+    readonly property var paths: ({
+        "plus": "M12 5v14M5 12h14",
+        "minus": "M5 12h14",
+        "search": "M10.5 3.5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM15.6 15.6L21 21",
+        "sliders": "M4 7h16M4 12h16M4 17h16M8 4v6M16 9v6M11 14v6",
+        "help": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.6 9.4a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2 1-1.2 1.9M12 17h.01",
+        "pause": "M9 5v14M15 5v14",
+        "play": "M8 5.5l11 6.5-11 6.5z",
+        "close": "M6 6l12 12M18 6L6 18",
+        "folder": "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        "trash": "M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5",
+        "copy": "M9 9h10.5v12H9zM5 15.5V3h10.5",
+        "link": "M10 13.5a4 4 0 0 0 5.7 0l2.1-2.1a4 4 0 0 0-5.7-5.7l-1 1M14 10.5a4 4 0 0 0-5.7 0l-2.1 2.1a4 4 0 0 0 5.7 5.7l1-1",
+        "chevron": "M8 10l4 4 4-4",
+        "download": "M12 3v12M7 10l5 5 5-5M4 20h16",
+        "video": "M3 6h13v12H3zM16 10l5-3v10l-5-3",
+        "audio": "M9 18V5l10-2v13M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z",
+        "archive": "M4 4h16v5H4zM5.5 9v11h13V9M10 13h4",
+        "image": "M3 5h18v14H3zM3 15l5-5 4 4 3-3 6 6M15.5 8.5h.01",
+        "doc": "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+        "app": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+        "globe": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3.2 3.5 3.2 14.5 0 18M12 3c-3.2 3.5-3.2 14.5 0 18",
+        "check": "M5 13l4 4L19 7",
+        "alert": "M12 4l9 16H3zM12 10v4M12 17h.01",
+        "clipboard": "M9 4.5h6v3H9zM7 5.5H5v15.5h14V5.5h-2M9 11h6M9 15h6",
+        "filter": "M3 5h18l-7 8v6l-4 2v-8z",
+        "refresh": "M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4",
+        "external": "M14 4h6v6M20 4l-9 9M18 14v5H5V5h5",
+        "list": "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
+        "stop": "M7 7h10v10H7z"
+    })
+
+    Shape {
+        width: 24
+        height: 24
+        transformOrigin: Item.TopLeft
+        scale: root.size / 24
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: root.filled ? "transparent" : root.color
+            strokeWidth: 1.7
+            fillColor: root.filled ? root.color : "transparent"
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+            PathSvg { path: root.paths[root.name] || root.paths["download"] }
+        }
+    }
+}

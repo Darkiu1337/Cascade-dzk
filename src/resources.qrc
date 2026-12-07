@@ -1,0 +1,30 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="Format.js">Format.js</file>
+        <file alias="AppButton.qml">AppButton.qml</file>
+        <file alias="AppComboBox.qml">AppComboBox.qml</file>
+        <file alias="AppDialog.qml">AppDialog.qml</file>
+        <file alias="AppIcon.qml">AppIcon.qml</file>
+        <file alias="AppIconButton.qml">AppIconButton.qml</file>
+        <file alias="AppProgressBar.qml">AppProgressBar.qml</file>
+        <file alias="AppScrollBar.qml">AppScrollBar.qml</file>
+        <file alias="AppSwitch.qml">AppSwitch.qml</file>
+        <file alias="AppTextField.qml">AppTextField.qml</file>
+        <file alias="AddDownloadDialog.qml">AddDownloadDialog.qml</file>
+        <file alias="BatchDialog.qml">BatchDialog.qml</file>
+        <file alias="ConfirmDialog.qml">ConfirmDialog.qml</file>
+        <file alias="DetailPane.qml">DetailPane.qml</file>
+        <file alias="DownloadRow.qml">DownloadRow.qml</file>
+        <file alias="GrabberDialog.qml">GrabberDialog.qml</file>
+        <file alias="HelpDialog.qml">HelpDialog.qml</file>
+        <file alias="NavItem.qml">NavItem.qml</file>
+        <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
+        <file alias="Sidebar.qml">Sidebar.qml</file>
+        <file alias="Toast.qml">Toast.qml</file>
+        <file alias="VideoDialog.qml">VideoDialog.qml</file>
+        <file alias="cascade.svg">../share/cascade.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/pt-BR.json">i18n/pt-BR.json</file>
+    </qresource>
+</RCC>

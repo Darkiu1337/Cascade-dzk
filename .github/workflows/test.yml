@@ -1,0 +1,42 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install git for the checkout
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: >-
+          pacman -S --noconfirm --needed
+          base-devel cmake qt6-base qt6-declarative qt6-svg qt6-wayland
+          curl dbus ttf-dejavu
+
+      - name: Set up an ordinary user
+        run: |
+          useradd -m builder
+          chown -R builder .
+
+      - name: Build and test
+        run: |
+          su builder -c '
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release &&
+            cmake --build build -j"$(nproc)" &&
+            QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+          '

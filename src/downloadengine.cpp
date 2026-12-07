@@ -1,0 +1,1346 @@
+// The download engine: libcurl's multi interface, one easy handle per
+// connection, IDM-style work stealing over byte ranges, positioned writes into
+// a single .cascadepart file, and resumable segment state.
+#include "downloadengine.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QtMath>
+
+#include <curl/curl.h>
+
+#include <csignal>
+#include <cstring>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
+
+namespace {
+constexpr qint64 kMinSplit = 512 * 1024;   // never split a remainder smaller than this
+constexpr qint64 kProgressMs = 250;        // UI refresh rate
+constexpr qint64 kCheckpointMs = 1500;     // resume state on disk
+constexpr int kMaxFailures = 12;
+constexpr int kMaxProbeAttempts = 5;
+constexpr qint64 kFsyncEveryMs = 15000;
+
+QByteArray defaultAgent() {
+    return QByteArrayLiteral(
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/130.0 Safari/537.36 Cascade/1.0");
+}
+
+QString percentDecode(QString value) {
+    return QUrl::fromPercentEncoding(value.toUtf8());
+}
+
+} // namespace
+
+DownloadEngine::DownloadEngine(QObject *parent) : QObject(parent) {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    m_multi = curl_multi_init();
+    curl_multi_setopt(m_multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 64L);
+    m_timer = new QTimer(this);
+    m_timer->setInterval(25);
+    m_timer->setTimerType(Qt::CoarseTimer);
+    connect(m_timer, &QTimer::timeout, this, &DownloadEngine::tick);
+}
+
+DownloadEngine::~DownloadEngine() {
+    shutdown();
+    if (m_multi)
+        curl_multi_cleanup(m_multi);
+}
+
+qint64 DownloadEngine::now() const {
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
+void DownloadEngine::start() {
+}
+
+// ---------------------------------------------------------------------------
+// Public commands. Each arrives over a queued connection, so the whole engine
+// (including its QFile handles) lives on one thread.
+
+void DownloadEngine::enqueue(const DownloadSpec &spec) {
+    if (spec.id.isEmpty() || spec.url.isEmpty())
+        return;
+    if (m_jobs.contains(spec.id)) {
+        Job *existing = m_jobs.value(spec.id);
+        if (existing->state == QStringLiteral("paused")) {
+            resume(spec);
+            return;
+        }
+        return;
+    }
+    auto *job = new Job;
+    job->spec = spec;
+    job->target = qBound(1, spec.connections, 16);
+    job->targetCeiling = job->target;
+    job->size = spec.size;
+    job->speedLimit = spec.speedLimit;
+    job->retryAt = 0;
+    job->lastTick = now();
+    m_jobs.insert(spec.id, job);
+    startJob(job);
+    if (!m_timer->isActive())
+        m_timer->start();
+}
+
+void DownloadEngine::resume(const DownloadSpec &spec) {
+    Job *job = m_jobs.value(spec.id);
+    if (!job) {
+        enqueue(spec);
+        return;
+    }
+    // A pause inside this run keeps its live segment table; a resume after a
+    // restart brings one in the spec and the probe loads it below.
+    job->spec = spec;
+    job->speedLimit = spec.speedLimit;
+    job->target = qBound(1, spec.connections, 16);
+    job->targetCeiling = job->target;
+    job->paused = false;
+    job->canceled = false;
+    job->failures = 0;
+    job->retryAt = 0;
+    if (job->process) {
+        if (job->process->state() == QProcess::NotRunning) {
+            // The extractor ended while spawn was held; start it again.
+            job->process->deleteLater();
+            job->process = nullptr;
+            startVideo(job);
+            if (!m_timer->isActive())
+                m_timer->start();
+            return;
+        }
+#ifdef Q_OS_UNIX
+        ::kill(static_cast<pid_t>(job->process->processId()), SIGCONT);
+#endif
+        job->state = QStringLiteral("downloading");
+        emit stateChanged(job->spec.id, job->state, {});
+        if (!m_timer->isActive())
+            m_timer->start();
+        return;
+    }
+    startProbe(job);
+    if (!m_timer->isActive())
+        m_timer->start();
+}
+
+void DownloadEngine::pause(const QString &id) {
+    Job *job = m_jobs.value(id);
+    if (!job)
+        return;
+    job->paused = true;
+    job->state = QStringLiteral("paused");
+    if (job->process) {
+#ifdef Q_OS_UNIX
+        ::kill(static_cast<pid_t>(job->process->processId()), SIGSTOP);
+#endif
+    } else {
+        for (Limb *limb : QList<Limb *>(job->limbs))
+            dropLimb(job, limb);
+        if (job->fileOpen) {
+            job->file.flush();
+#ifdef Q_OS_UNIX
+            if (job->file.handle() >= 0)
+                ::fsync(job->file.handle());
+#endif
+            job->file.close();
+            job->fileOpen = false;
+        }
+        writeCheckpoint(job);
+    }
+    emitProgress(job);
+    emit stateChanged(id, job->state, {});
+}
+
+void DownloadEngine::cancel(const QString &id, bool removeFiles) {
+    Job *job = m_jobs.value(id);
+    if (!job)
+        return;
+    job->canceled = true;
+    if (job->process) {
+        // Disconnect first: terminate() can run the finished handler, which
+        // would delete the job underneath us.
+        job->process->disconnect(this);
+        job->process->terminate();
+        if (!job->process->waitForFinished(1200))
+            job->process->kill();
+        job->process->deleteLater();
+        job->process = nullptr;
+    }
+    for (Limb *limb : QList<Limb *>(job->limbs))
+        dropLimb(job, limb);
+    if (job->fileOpen) {
+        job->file.close();
+        job->fileOpen = false;
+    }
+    if (removeFiles) {
+        if (!job->partPath.isEmpty())
+            QFile::remove(job->partPath);
+        if (!job->finalPath.isEmpty() && QFileInfo::exists(job->finalPath))
+            QFile::remove(job->finalPath);
+    }
+    removeJob(job);
+}
+
+void DownloadEngine::removeActive(const QString &id) {
+    cancel(id, false);
+}
+
+void DownloadEngine::setSpeedLimit(const QString &id, qint64 bytesPerSecond) {
+    Job *job = m_jobs.value(id);
+    if (!job)
+        return;
+    job->speedLimit = qMax<qint64>(0, bytesPerSecond);
+    applyHostLimit(job);
+}
+
+void DownloadEngine::setConnectionCount(const QString &id, int connections) {
+    Job *job = m_jobs.value(id);
+    if (!job)
+        return;
+    const int wanted = qBound(1, connections, 16);
+    job->target = wanted;
+    job->targetCeiling = wanted;
+    if (job->state == QStringLiteral("downloading")) {
+        // Shrinking is immediate; growing gets work on the next tick.
+        for (int i = job->limbs.size() - 1; i >= 0 && job->limbs.size() > wanted; --i)
+            if (!job->limbs[i]->probe)
+                dropLimb(job, job->limbs[i]);
+        assignWork(job);
+    }
+}
+
+void DownloadEngine::setGlobalSpeedLimit(qint64 bytesPerSecond) {
+    m_globalLimit = qMax<qint64>(0, bytesPerSecond);
+    for (Job *job : m_jobs)
+        applyHostLimit(job);
+}
+
+void DownloadEngine::shutdown() {
+    m_timer->stop();
+    for (Job *job : QList<Job *>(m_jobs.values())) {
+        if (job->process) {
+            // See cancel(): no handler may delete the job while we still use it.
+            job->process->disconnect(this);
+            job->process->terminate();
+            if (!job->process->waitForFinished(1000))
+                job->process->kill();
+            job->process->deleteLater();
+            job->process = nullptr;
+        }
+        for (Limb *limb : QList<Limb *>(job->limbs))
+            dropLimb(job, limb);
+        if (job->fileOpen) {
+            job->file.flush();
+#ifdef Q_OS_UNIX
+            if (job->file.handle() >= 0)
+                ::fsync(job->file.handle());
+#endif
+            job->file.close();
+            job->fileOpen = false;
+        }
+        delete job;
+    }
+    m_jobs.clear();
+    m_limbs.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Probing. One GET with Range: 0-0 tells us the size, whether ranges work,
+// the final URL, validators, and the file name, in a single round trip.
+
+void DownloadEngine::startJob(Job *job) {
+    job->state = QStringLiteral("probing");
+    emit stateChanged(job->spec.id, job->state, {});
+    if (job->spec.kind == QStringLiteral("video") || job->spec.kind == QStringLiteral("audio")) {
+        startVideo(job);
+        return;
+    }
+    startProbe(job);
+}
+
+void DownloadEngine::startProbe(Job *job) {
+    for (const Limb *limb : job->limbs)
+        if (limb->probe)
+            return;
+    job->state = QStringLiteral("probing");
+    job->error.clear();
+    job->retryAt = 0;
+    emit stateChanged(job->spec.id, job->state, {});
+
+    Limb *limb = new Limb;
+    limb->engine = this;
+    limb->jobId = job->spec.id;
+    limb->probe = true;
+    limb->httpCode = 0;
+
+    CURL *easy = curl_easy_init();
+    limb->easy = easy;
+    if (!easy) {
+        delete limb;
+        failJob(job, tr("Could not initialise the network library."));
+        return;
+    }
+
+    const QString target = job->spec.finalUrl.isEmpty() ? job->spec.url : job->spec.finalUrl;
+    curl_easy_setopt(easy, CURLOPT_URL, target.toUtf8().constData());
+    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 10L);
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
+    curl_easy_setopt(easy, CURLOPT_RANGE, "0-0");
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 25L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 512L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 60L);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &DownloadEngine::writeTrampoline);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, limb);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &DownloadEngine::headerTrampoline);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, limb);
+    curl_easy_setopt(easy, CURLOPT_USERAGENT,
+                     job->spec.userAgent.isEmpty() ? defaultAgent().constData() : job->spec.userAgent.toUtf8().constData());
+
+    QList<QByteArray> lines;
+    if (!job->spec.cookies.isEmpty())
+        lines << "Cookie: " + job->spec.cookies.toUtf8();
+    if (!job->spec.referrer.isEmpty())
+        lines << "Referer: " + job->spec.referrer.toUtf8();
+    if (!job->spec.etag.isEmpty() && (!job->segments.isEmpty() || !job->spec.segments.isEmpty()))
+        lines << "If-Range: " + job->spec.etag.toUtf8();
+    else if (!job->spec.lastModified.isEmpty() && (!job->segments.isEmpty() || !job->spec.segments.isEmpty()))
+        lines << "If-Range: " + job->spec.lastModified.toUtf8();
+    for (const QString &header : job->spec.headers) {
+        const QString trimmed = header.trimmed();
+        if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r'))
+            continue;
+        const QString lower = trimmed.section(':', 0, 0).trimmed().toLower();
+        if (lower == "cookie" || lower == "referer" || lower == "user-agent" || lower == "range"
+            || lower == "if-range" || lower == "host")
+            continue;
+        lines << trimmed.toUtf8();
+    }
+    for (const QByteArray &line : lines)
+        limb->headers = curl_slist_append(limb->headers, line.constData());
+    if (limb->headers)
+        curl_easy_setopt(easy, CURLOPT_HTTPHEADER, limb->headers);
+
+    curl_easy_setopt(easy, CURLOPT_PRIVATE, limb);
+    curl_multi_add_handle(m_multi, easy);
+    m_limbs.insert(easy, limb);
+    job->limbs.append(limb);
+}
+
+void DownloadEngine::handleMessages() {
+    CURLMsg *message = nullptr;
+    int remaining = 0;
+    while ((message = curl_multi_info_read(m_multi, &remaining))) {
+        if (message->msg != CURLMSG_DONE)
+            continue;
+        CURL *easy = message->easy_handle;
+        Limb *limb = m_limbs.value(easy);
+        if (!limb)
+            continue;
+        Job *job = m_jobs.value(limb->jobId);
+        if (!job) {
+            curl_multi_remove_handle(m_multi, easy);
+            m_limbs.remove(easy);
+            if (limb->headers)
+                curl_slist_free_all(limb->headers);
+            curl_easy_cleanup(easy);
+            delete limb;
+            continue;
+        }
+        long httpCode = 0;
+        curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &httpCode);
+        limb->httpCode = httpCode;
+        char *effective = nullptr;
+        if (curl_easy_getinfo(easy, CURLINFO_EFFECTIVE_URL, &effective) == CURLE_OK && effective)
+            job->finalUrl = QString::fromUtf8(effective);
+
+        if (limb->probe) {
+            const CURLcode result = message->data.result;
+            const long code = httpCode;
+            const QHash<QByteArray, QByteArray> headers = limb->responseHeaders;
+            curl_multi_remove_handle(m_multi, easy);
+            m_limbs.remove(easy);
+            job->limbs.removeOne(limb);
+            if (limb->headers)
+                curl_slist_free_all(limb->headers);
+            curl_easy_cleanup(easy);
+            delete limb;
+
+            if (job->paused || job->canceled)
+                continue;
+
+            if (result != CURLE_OK && result != CURLE_WRITE_ERROR) {
+                const bool transient = result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT
+                                       || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR
+                                       || result == CURLE_PARTIAL_FILE || result == CURLE_GOT_NOTHING;
+                if (++job->probeAttempts <= kMaxProbeAttempts && (transient || code >= 500)) {
+                    job->retryAt = now() + qMin<qint64>(30000, 500LL * (1LL << job->probeAttempts));
+                    emit stateChanged(job->spec.id, QStringLiteral("probing"),
+                                      tr("Connection failed, retrying…"));
+                    continue;
+                }
+                failJob(job, curl_easy_strerror(result));
+                continue;
+            }
+
+            if (code == 401 || code == 403 || code == 404 || code == 410 || code == 451) {
+                failJob(job, tr("The server refused the download (HTTP %1).").arg(code));
+                continue;
+            }
+            if (code == 429 || code == 503 || code >= 500) {
+                if (++job->probeAttempts <= kMaxProbeAttempts) {
+                    job->retryAt = now() + qMin<qint64>(30000, 500LL * (1LL << job->probeAttempts));
+                    emit stateChanged(job->spec.id, QStringLiteral("probing"),
+                                      tr("Server busy, retrying…"));
+                    continue;
+                }
+                failJob(job, tr("The server is busy (HTTP %1).").arg(code));
+                continue;
+            }
+
+            const QString contentRange = QString::fromUtf8(headers.value("content-range"));
+            static const QRegularExpression rangeRe(QStringLiteral("bytes\\s+(\\d+)-(\\d+)/(\\d+)"));
+            const auto match = rangeRe.match(contentRange);
+            qint64 total = -1;
+            bool ranges = false;
+            if (match.hasMatch()) {
+                total = match.captured(3).toLongLong();
+                ranges = true;
+            } else if (code == 200) {
+                const QString length = QString::fromUtf8(headers.value("content-length"));
+                if (!length.isEmpty())
+                    total = length.toLongLong();
+                ranges = false;
+            } else if (code == 416) {
+                failJob(job, tr("The server rejected the request range."));
+                continue;
+            }
+
+            job->resumable = ranges;
+            job->size = total;
+            // A server that ignores Range gets exactly one connection: more
+            // would each receive the whole file from byte zero.
+            if (!ranges)
+                job->target = 1;
+            job->etag = QString::fromUtf8(headers.value("etag"));
+            job->lastModified = QString::fromUtf8(headers.value("last-modified"));
+            job->contentType = QString::fromUtf8(headers.value("content-type"));
+            const bool wasResumed = !job->segments.isEmpty() || !job->spec.segments.isEmpty();
+
+            // A resume with a changed file must never mix old bytes with new ones.
+            if ((wasResumed || !job->spec.segments.isEmpty())
+                && (job->spec.size > 0 && total > 0 && job->spec.size != total)) {
+                failJob(job, tr("The file changed on the server, so it cannot be resumed."));
+                continue;
+            }
+            if (wasResumed && !job->spec.etag.isEmpty() && !job->etag.isEmpty()
+                && job->spec.etag != job->etag) {
+                failJob(job, tr("The file changed on the server, so it cannot be resumed."));
+                continue;
+            }
+            if (!ranges && wasResumed) {
+                failJob(job, tr("The server no longer supports resuming this file."));
+                continue;
+            }
+
+            if (job->segments.isEmpty() && !job->spec.segments.isEmpty()) {
+                for (const QJsonValue &value : job->spec.segments) {
+                    const QJsonObject object = value.toObject();
+                    Segment segment;
+                    segment.start = static_cast<qint64>(object.value("s").toDouble());
+                    segment.pos = static_cast<qint64>(object.value("p").toDouble());
+                    segment.end = static_cast<qint64>(object.value("e").toDouble(-1));
+                    segment.done = object.value("d").toBool(false);
+                    if (segment.pos < segment.start)
+                        segment.pos = segment.start;
+                    if (segment.end >= 0 && segment.pos > segment.end)
+                        segment.pos = segment.end;
+                    if (total > 0)
+                        segment.end = segment.end < 0 ? total : qMin(segment.end, total);
+                    job->segments.append(segment);
+                }
+            }
+
+            job->fileName = job->spec.fileName;
+            if (job->fileName.isEmpty())
+                job->fileName = fileNameFromHeaders(headers);
+            if (job->fileName.isEmpty())
+                job->fileName = guessNameFromUrl(job->finalUrl.isEmpty() ? job->spec.url : job->finalUrl);
+            job->fileName = sanitizeName(job->fileName);
+            if (job->fileName.isEmpty())
+                job->fileName = QStringLiteral("download");
+
+            prepareFile(job, !job->segments.isEmpty());
+            if (!job->fileOpen) {
+                failJob(job, job->error.isEmpty() ? tr("Could not open the destination file.") : job->error);
+                continue;
+            }
+            if (job->segments.isEmpty()) {
+                beginSegments(job);
+            } else {
+                qint64 received = 0;
+                for (const Segment &segment : job->segments)
+                    received += qMax<qint64>(0, (segment.done ? segment.end : segment.pos) - segment.start);
+                job->received = received;
+            }
+
+            job->resumed = !job->segments.isEmpty() && job->received > 0;
+            job->state = QStringLiteral("downloading");
+            job->retryAt = 0;
+            job->failures = 0;
+            job->probeAttempts = 0;
+            job->lastTick = now();
+            job->lastBytes = job->received;
+
+            QVariantMap info;
+            info.insert(QStringLiteral("fileName"), job->fileName);
+            info.insert(QStringLiteral("saveDir"), QDir::cleanPath(QFileInfo(job->finalPath).absolutePath()));
+            info.insert(QStringLiteral("finalPath"), job->finalPath);
+            info.insert(QStringLiteral("partPath"), job->partPath);
+            info.insert(QStringLiteral("size"), job->size);
+            info.insert(QStringLiteral("resumable"), job->resumable);
+            info.insert(QStringLiteral("etag"), job->etag);
+            info.insert(QStringLiteral("lastModified"), job->lastModified);
+            info.insert(QStringLiteral("contentType"), job->contentType);
+            info.insert(QStringLiteral("finalUrl"), job->finalUrl);
+            emit probed(job->spec.id, info);
+            emit stateChanged(job->spec.id, job->state, {});
+            writeCheckpoint(job);
+            assignWork(job);
+            continue;
+        }
+
+        finishLimb(job, limb, message->data.result);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Segment bookkeeping.
+
+void DownloadEngine::beginSegments(Job *job) {
+    job->segments.clear();
+    Segment whole;
+    whole.start = 0;
+    whole.pos = 0;
+    whole.end = job->size > 0 ? job->size : -1;
+    job->segments.append(whole);
+    job->received = 0;
+}
+
+void DownloadEngine::assignWork(Job *job) {
+    if (!job || job->state != QStringLiteral("downloading") || job->paused || job->canceled)
+        return;
+    if (job->retryAt > now())
+        return;
+
+    // Keep every connection busy until the last byte, stealing work from the
+    // widest remaining range and splitting it in half. Only one limb may work
+    // on a range at a time; a split hands the new half to a free connection.
+    while (true) {
+        int active = 0;
+        for (const Limb *limb : job->limbs)
+            if (!limb->probe)
+                ++active;
+        if (active >= job->target)
+            break;
+
+        int idle = -1;
+        int splittable = -1;
+        qint64 idleRemaining = 0;
+        qint64 splitRemaining = 0;
+        for (int i = 0; i < job->segments.size(); ++i) {
+            const Segment &segment = job->segments.at(i);
+            if (segment.done)
+                continue;
+            const qint64 remaining = segment.end < 0 ? -1 : segment.end - segment.pos;
+            if (remaining == 0)
+                continue;
+            if (!segment.active && (idle < 0 || remaining < 0 || remaining > idleRemaining)) {
+                idleRemaining = remaining;
+                idle = i;
+            }
+            if (segment.active && remaining > 2 * kMinSplit && remaining > splitRemaining) {
+                splitRemaining = remaining;
+                splittable = i;
+            }
+        }
+        if (idle < 0 && splittable < 0)
+            break;
+
+        if (idle >= 0 && job->segments[idle].end < 0) {
+            if (!spawnLimb(job, idle))
+                break;
+            continue;
+        }
+        if (idle >= 0 && (splittable < 0 || idleRemaining <= 2 * kMinSplit)) {
+            if (!spawnLimb(job, idle))
+                break;
+            continue;
+        }
+        if (idle >= 0 && idleRemaining > 2 * kMinSplit) {
+            Segment &segment = job->segments[idle];
+            const qint64 mid = segment.pos + (segment.end - segment.pos) / 2;
+            Segment split;
+            split.start = mid;
+            split.pos = mid;
+            split.end = segment.end;
+            segment.end = mid;
+            job->segments.append(split);
+            if (!spawnLimb(job, job->segments.size() - 1))
+                break;
+            continue;
+        }
+        if (splittable >= 0) {
+            Segment &segment = job->segments[splittable];
+            const qint64 mid = segment.pos + (segment.end - segment.pos) / 2;
+            Segment split;
+            split.start = mid;
+            split.pos = mid;
+            split.end = segment.end;
+            segment.end = mid;
+            job->segments.append(split);
+            if (!spawnLimb(job, job->segments.size() - 1))
+                break;
+            continue;
+        }
+        break;
+    }
+}
+
+bool DownloadEngine::spawnLimb(Job *job, int index) {
+    if (index < 0 || index >= job->segments.size())
+        return false;
+    Segment &segment = job->segments[index];
+    if (segment.done || segment.active || (segment.end >= 0 && segment.pos >= segment.end))
+        return false;
+    segment.active = true;
+
+    Limb *limb = new Limb;
+    limb->engine = this;
+    limb->jobId = job->spec.id;
+    limb->segment = index;
+    limb->probe = false;
+    limb->writePos = segment.pos;
+
+    CURL *easy = curl_easy_init();
+    limb->easy = easy;
+    if (!easy) {
+        delete limb;
+        return false;
+    }
+    job->limbs.append(limb);
+    m_limbs.insert(easy, limb);
+
+    const QString target = !job->finalUrl.isEmpty() ? job->finalUrl : job->spec.url;
+    const QByteArray range = segment.end >= 0
+        ? QByteArray::number(segment.pos) + "-" + QByteArray::number(segment.end - 1)
+        : QByteArray::number(segment.pos) + "-";
+    curl_easy_setopt(easy, CURLOPT_URL, target.toUtf8().constData());
+    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 10L);
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
+    curl_easy_setopt(easy, CURLOPT_RANGE, range.constData());
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 25L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 45L);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &DownloadEngine::writeTrampoline);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, limb);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &DownloadEngine::headerTrampoline);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, limb);
+    curl_easy_setopt(easy, CURLOPT_USERAGENT,
+                     job->spec.userAgent.isEmpty() ? defaultAgent().constData() : job->spec.userAgent.toUtf8().constData());
+
+    QList<QByteArray> lines;
+    if (!job->spec.cookies.isEmpty())
+        lines << "Cookie: " + job->spec.cookies.toUtf8();
+    if (!job->spec.referrer.isEmpty())
+        lines << "Referer: " + job->spec.referrer.toUtf8();
+    for (const QString &header : job->spec.headers) {
+        const QString trimmed = header.trimmed();
+        if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r'))
+            continue;
+        const QString lower = trimmed.section(':', 0, 0).trimmed().toLower();
+        if (lower == "cookie" || lower == "referer" || lower == "user-agent" || lower == "range"
+            || lower == "if-range" || lower == "host")
+            continue;
+        lines << trimmed.toUtf8();
+    }
+    for (const QByteArray &line : lines)
+        limb->headers = curl_slist_append(limb->headers, line.constData());
+    if (limb->headers)
+        curl_easy_setopt(easy, CURLOPT_HTTPHEADER, limb->headers);
+    curl_easy_setopt(easy, CURLOPT_PRIVATE, limb);
+
+    applyHostLimit(job);
+    if (curl_multi_add_handle(m_multi, easy) != CURLM_OK) {
+        dropLimb(job, limb);
+        return false;
+    }
+    return true;
+}
+
+void DownloadEngine::finishLimb(Job *job, Limb *limb, CURLcode result) {
+    const int index = limb->segment;
+    const long code = limb->httpCode;
+    const bool trimmed = limb->trimmed;
+    const int active = [&] {
+        int count = 0;
+        for (const Limb *item : job->limbs)
+            if (!item->probe)
+                ++count;
+        return count;
+    }();
+
+    dropLimb(job, limb);
+    if (job->paused || job->canceled)
+        return;
+
+    if (index < 0 || index >= job->segments.size())
+        return;
+    Segment &segment = job->segments[index];
+    segment.active = false;
+    const bool complete = segment.end < 0
+        ? result == CURLE_OK
+        : segment.pos >= segment.end;
+
+    if (complete) {
+        if (segment.end >= 0)
+            segment.pos = segment.end;
+        segment.done = true;
+        job->failures = 0;
+        job->retryAt = 0;
+        assignWork(job);
+        bool allDone = true;
+        for (const Segment &item : job->segments)
+            if (!item.done)
+                allDone = false;
+        if (allDone)
+            finishJob(job);
+        return;
+    }
+
+    if (!trimmed && !job->error.isEmpty()) {
+        failJob(job, job->error);
+        return;
+    }
+
+    if (code == 416) {
+        segment.pos = segment.end;
+        segment.done = true;
+        assignWork(job);
+        return;
+    }
+
+    // A server that throttles connection count: back off to what it allows and
+    // remember it, so the remaining ranges still finish over fewer sockets.
+    if (code == 429 || code == 503 || code == 403) {
+        job->target = qMax(1, qMin(job->target, active - 1));
+        job->targetCeiling = job->target;
+    }
+    if (code == 200 && job->resumable && segment.start > 0) {
+        failJob(job, tr("The server stopped honouring byte ranges."));
+        return;
+    }
+    if (result == CURLE_WRITE_ERROR && !trimmed) {
+        failJob(job, job->error.isEmpty() ? tr("Could not write to the destination file.") : job->error);
+        return;
+    }
+
+    ++job->failures;
+    if (job->failures > kMaxFailures) {
+        failJob(job, result == CURLE_OK ? tr("The connection kept closing before the file was complete.")
+                                        : QString::fromUtf8(curl_easy_strerror(result)));
+        return;
+    }
+    const qint64 backoff = qMin<qint64>(30000, 400LL * (1LL << qMin(job->failures, 6)));
+    job->retryAt = now() + backoff;
+    emit stateChanged(job->spec.id, QStringLiteral("downloading"),
+                      tr("Connection lost, retrying…"));
+}
+
+void DownloadEngine::dropLimb(Job *job, Limb *limb) {
+    if (!limb)
+        return;
+    if (job && limb->segment >= 0 && limb->segment < job->segments.size())
+        job->segments[limb->segment].active = false;
+    if (limb->easy) {
+        curl_multi_remove_handle(m_multi, limb->easy);
+        m_limbs.remove(limb->easy);
+        curl_easy_cleanup(limb->easy);
+    }
+    if (limb->headers)
+        curl_slist_free_all(limb->headers);
+    if (job)
+        job->limbs.removeOne(limb);
+    delete limb;
+}
+
+// ---------------------------------------------------------------------------
+// libcurl callbacks.
+
+size_t DownloadEngine::writeTrampoline(char *data, size_t size, size_t count, void *user) {
+    auto *limb = static_cast<Limb *>(user);
+    if (!limb || !limb->engine)
+        return 0;
+    return limb->engine->writeCallback(data, size, count, limb);
+}
+
+size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb *limb) {
+    const size_t bytes = size * count;
+    limb->bytes += static_cast<qint64>(bytes);
+    if (limb->probe) {
+        // Headers have arrived; the body is not needed for a probe, and a
+        // server that ignores Range would otherwise send the whole file.
+        return 0;
+    }
+
+    Job *job = m_jobs.value(limb->jobId);
+    if (!job || job->paused || job->canceled)
+        return 0;
+    if (limb->segment < 0 || limb->segment >= job->segments.size())
+        return 0;
+
+    Segment &segment = job->segments[limb->segment];
+    if (segment.end >= 0 && segment.pos >= segment.end) {
+        limb->trimmed = true;
+        return 0;
+    }
+    size_t take = bytes;
+    if (segment.end >= 0) {
+        const qint64 room = segment.end - segment.pos;
+        if (room <= 0) {
+            limb->trimmed = true;
+            return 0;
+        }
+        take = static_cast<size_t>(qMin<qint64>(static_cast<qint64>(bytes), room));
+    }
+    if (!job->fileOpen) {
+        job->error = tr("The destination file was closed.");
+        return 0;
+    }
+    if (!job->file.seek(segment.pos)) {
+        job->error = tr("Could not seek in the destination file.");
+        return 0;
+    }
+    const qint64 wrote = job->file.write(data, static_cast<qint64>(take));
+    if (wrote != static_cast<qint64>(take)) {
+        job->error = tr("Could not write to the destination file: %1").arg(job->file.errorString());
+        return 0;
+    }
+    segment.pos += wrote;
+    job->received += wrote;
+    job->fsyncPending = true;
+    if (take < bytes) {
+        limb->trimmed = true;
+        return 0;
+    }
+    return bytes;
+}
+
+size_t DownloadEngine::headerTrampoline(char *data, size_t size, size_t count, void *user) {
+    auto *limb = static_cast<Limb *>(user);
+    if (!limb || !limb->engine)
+        return 0;
+    return limb->engine->headerCallback(data, size, count, limb);
+}
+
+size_t DownloadEngine::headerCallback(char *data, size_t size, size_t count, Limb *limb) {
+    const size_t bytes = size * count;
+    const QByteArray line = QByteArray(data, static_cast<int>(bytes)).trimmed();
+    if (line.startsWith("HTTP/")) {
+        limb->httpCode = line.split(' ').value(1).toLong();
+        limb->responseHeaders.clear();
+        return bytes;
+    }
+    const int colon = line.indexOf(':');
+    if (colon > 0) {
+        const QByteArray key = line.left(colon).trimmed().toLower();
+        const QByteArray value = line.mid(colon + 1).trimmed();
+        limb->responseHeaders.insert(key, value);
+    }
+    return bytes;
+}
+
+// ---------------------------------------------------------------------------
+// Files.
+
+QString DownloadEngine::sanitizeName(const QString &name) const {
+    QString clean = name;
+    clean.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|\\x00-\\x1f]")), QStringLiteral("_"));
+    clean = clean.trimmed();
+    while (clean.startsWith('.'))
+        clean.remove(0, 1);
+    if (clean.size() > 220)
+        clean = clean.left(220);
+    if (clean.isEmpty())
+        clean = QStringLiteral("download");
+    return clean;
+}
+
+QString DownloadEngine::uniquePath(const QString &directory, const QString &fileName) const {
+    const QFileInfo info(fileName);
+    const QString base = info.completeBaseName().isEmpty() ? fileName : info.completeBaseName();
+    const QString suffix = info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix();
+    QString candidate = QDir(directory).filePath(fileName);
+    if (!QFileInfo::exists(candidate) && !QFileInfo::exists(candidate + QStringLiteral(".cascadepart")))
+        return candidate;
+    for (int i = 2; i < 10000; ++i) {
+        candidate = QDir(directory).filePath(QStringLiteral("%1 (%2)%3").arg(base).arg(i).arg(suffix));
+        if (!QFileInfo::exists(candidate) && !QFileInfo::exists(candidate + QStringLiteral(".cascadepart")))
+            return candidate;
+    }
+    return QDir(directory).filePath(QStringLiteral("%1-%2%3")
+                                        .arg(base)
+                                        .arg(QDateTime::currentMSecsSinceEpoch())
+                                        .arg(suffix));
+}
+
+QString DownloadEngine::readHeader(const QHash<QByteArray, QByteArray> &headers, const char *name) {
+    return QString::fromUtf8(headers.value(QByteArray(name).toLower()));
+}
+
+QString DownloadEngine::fileNameFromHeaders(const QHash<QByteArray, QByteArray> &headers) const {
+    const QString disposition = readHeader(headers, "content-disposition");
+    if (disposition.isEmpty())
+        return {};
+    static const QRegularExpression extended(
+        QStringLiteral("filename\\*\\s*=\\s*(?:UTF-8|utf-8)''([^;]+)"), QRegularExpression::CaseInsensitiveOption);
+    auto match = extended.match(disposition);
+    if (match.hasMatch())
+        return percentDecode(match.captured(1).trimmed());
+    static const QRegularExpression plain(
+        QStringLiteral("filename\\s*=\\s*\"([^\"]+)\"|filename\\s*=\\s*([^;]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    match = plain.match(disposition);
+    if (match.hasMatch()) {
+        QString value = match.captured(1);
+        if (value.isEmpty())
+            value = match.captured(2).trimmed();
+        return percentDecode(value);
+    }
+    return {};
+}
+
+QString DownloadEngine::guessNameFromUrl(const QString &url) const {
+    const QUrl parsed(url);
+    QString name = QFileInfo(parsed.path()).fileName();
+    if (name.isEmpty())
+        name = parsed.host();
+    return percentDecode(name);
+}
+
+void DownloadEngine::prepareFile(Job *job, bool resume) {
+    QDir directory(job->spec.saveDir.isEmpty()
+                       ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)
+                       : job->spec.saveDir);
+    if (!directory.exists() && !directory.mkpath(QStringLiteral("."))) {
+        job->error = tr("Could not create the folder %1.").arg(directory.absolutePath());
+        return;
+    }
+
+    if (resume && !job->spec.partPath.isEmpty() && QFileInfo::exists(job->spec.partPath)) {
+        job->partPath = job->spec.partPath;
+        job->finalPath = QString(job->spec.partPath).remove(QStringLiteral(".cascadepart"));
+        if (job->spec.fileName.isEmpty())
+            job->fileName = QFileInfo(job->finalPath).fileName();
+    } else if (resume && QFileInfo::exists(directory.filePath(job->fileName + QStringLiteral(".cascadepart")))) {
+        job->partPath = directory.filePath(job->fileName + QStringLiteral(".cascadepart"));
+        job->finalPath = directory.filePath(job->fileName);
+    } else {
+        resume = false;
+        const QString target = uniquePath(directory.absolutePath(), job->fileName);
+        job->finalPath = target;
+        job->partPath = target + QStringLiteral(".cascadepart");
+        if (resume)
+            job->segments.clear();
+    }
+
+    if (!resume) {
+        job->segments.clear();
+    }
+    job->file.setFileName(job->partPath);
+    if (!job->file.open(QIODevice::ReadWrite)) {
+        job->error = tr("Could not open %1 for writing: %2")
+                         .arg(job->partPath, job->file.errorString());
+        return;
+    }
+    job->fileOpen = true;
+    if (!resume && job->size > 0) {
+        // Sparse on Linux: the file is created at its final size, and workers
+        // write straight to their offsets.
+        job->file.resize(job->size);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Speed, progress, checkpoints.
+
+void DownloadEngine::applyHostLimit(Job *job) {
+    if (!job)
+        return;
+    int active = 0;
+    for (const Job *other : m_jobs)
+        for (const Limb *limb : other->limbs)
+            if (!limb->probe)
+                ++active;
+    qint64 perJob = job->speedLimit > 0 ? job->speedLimit / qMax(1, job->target) : 0;
+    qint64 perGlobal = m_globalLimit > 0 ? m_globalLimit / qMax(1, active) : 0;
+    qint64 cap = 0;
+    if (perJob > 0 && perGlobal > 0)
+        cap = qMin(perJob, perGlobal);
+    else
+        cap = qMax(perJob, perGlobal);
+    for (Limb *limb : job->limbs) {
+        if (limb->probe || !limb->easy)
+            continue;
+        curl_easy_setopt(limb->easy, CURLOPT_MAX_RECV_SPEED_LARGE,
+                         cap > 0 ? static_cast<curl_off_t>(qMax<qint64>(1024, cap)) : 0);
+    }
+}
+
+void DownloadEngine::emitProgress(Job *job) {
+    int active = 0;
+    for (const Limb *limb : job->limbs)
+        if (!limb->probe)
+            ++active;
+    const qint64 eta = (job->size > 0 && job->speed > 1.0)
+                           ? static_cast<qint64>((job->size - job->received) / job->speed)
+                           : -1;
+    emit progress(job->spec.id, job->received, job->size, job->speed, active, eta);
+    QVariantList ranges;
+    for (const Segment &segment : job->segments) {
+        QVariantMap map;
+        map.insert(QStringLiteral("start"), segment.start);
+        map.insert(QStringLiteral("pos"), segment.pos);
+        map.insert(QStringLiteral("end"), segment.end);
+        map.insert(QStringLiteral("done"), segment.done);
+        ranges.append(map);
+    }
+    emit segments(job->spec.id, ranges, active);
+}
+
+void DownloadEngine::writeCheckpoint(Job *job) {
+    if (!job || job->spec.kind == QStringLiteral("video") || job->spec.kind == QStringLiteral("audio"))
+        return;
+    QJsonArray segments;
+    for (const Segment &segment : job->segments) {
+        QJsonObject object;
+        object.insert(QStringLiteral("s"), static_cast<double>(segment.start));
+        object.insert(QStringLiteral("p"), static_cast<double>(segment.pos));
+        object.insert(QStringLiteral("e"), static_cast<double>(segment.end));
+        object.insert(QStringLiteral("d"), segment.done);
+        segments.append(object);
+    }
+    emit checkpoint(job->spec.id, segments, job->received, job->size, job->resumable);
+}
+
+void DownloadEngine::tick() {
+    if (!m_multi)
+        return;
+    int running = 0;
+    curl_multi_perform(m_multi, &running);
+    handleMessages();
+    curl_multi_perform(m_multi, &running);
+
+    const qint64 moment = now();
+    for (Job *job : QList<Job *>(m_jobs.values())) {
+        if (!job || job->paused || job->canceled)
+            continue;
+        if (job->state == QStringLiteral("downloading")) {
+            if (job->retryAt > 0 && job->retryAt <= moment)
+                job->retryAt = 0;
+            if (job->retryAt == 0)
+                assignWork(job);
+        } else if (job->state == QStringLiteral("probing")) {
+            if (job->retryAt > 0 && job->retryAt <= moment)
+                job->retryAt = 0;
+            if (job->retryAt == 0 && job->limbs.isEmpty())
+                startProbe(job);
+        }
+        if (moment - job->lastTick >= kProgressMs) {
+            const qint64 elapsed = qMax<qint64>(1, moment - job->lastTick);
+            const qint64 delta = job->received - job->lastBytes;
+            job->speed = (static_cast<double>(delta) * 1000.0) / static_cast<double>(elapsed);
+            job->lastBytes = job->received;
+            job->lastTick = moment;
+            if (job->state == QStringLiteral("downloading")) {
+                job->speedHistory.append(job->speed);
+                while (job->speedHistory.size() > 80)
+                    job->speedHistory.removeFirst();
+            }
+        }
+        if (job->fsyncPending && moment - m_lastCheckpoint >= kFsyncEveryMs && job->fileOpen) {
+#ifdef Q_OS_UNIX
+            if (job->file.handle() >= 0)
+                ::fsync(job->file.handle());
+#endif
+            job->fsyncPending = false;
+        }
+    }
+
+    if (moment - m_lastProgressEmit >= kProgressMs) {
+        m_lastProgressEmit = moment;
+        for (Job *job : m_jobs)
+            emitProgress(job);
+        for (Job *job : m_jobs)
+            applyHostLimit(job);
+    }
+    if (moment - m_lastCheckpoint >= kCheckpointMs) {
+        m_lastCheckpoint = moment;
+        for (Job *job : m_jobs)
+            if (job->state == QStringLiteral("downloading") && job->fileOpen) {
+                job->file.flush();
+                writeCheckpoint(job);
+            }
+    }
+
+    if (m_jobs.isEmpty()) {
+        // Keep the timer alive only while work is around.
+        m_timer->stop();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Completion and failure.
+
+void DownloadEngine::finishJob(Job *job) {
+    if (!job || job->finishing)
+        return;
+    job->finishing = true;
+    if (job->size > 0 && job->received < job->size) {
+        // A short body is not a completed file.
+        job->state = QStringLiteral("failed");
+        failJob(job, tr("The download ended before the file was complete."));
+        return;
+    }
+    if (job->fileOpen) {
+        job->file.flush();
+#ifdef Q_OS_UNIX
+        if (job->file.handle() >= 0)
+            ::fsync(job->file.handle());
+#endif
+        job->file.close();
+        job->fileOpen = false;
+    }
+    if (job->finalPath.isEmpty() || job->partPath.isEmpty()) {
+        failJob(job, tr("The destination file was never set."));
+        return;
+    }
+    if (QFileInfo::exists(job->finalPath)) {
+        // Keep both: the completed part file gets the next free name.
+        job->finalPath = uniquePath(QFileInfo(job->finalPath).absolutePath(),
+                                    QFileInfo(job->finalPath).fileName());
+    }
+    if (!QFile::rename(job->partPath, job->finalPath)) {
+        failJob(job, tr("Could not move the finished file into place."));
+        return;
+    }
+    const qint64 size = job->size > 0 ? job->size : job->received;
+    job->state = QStringLiteral("completed");
+    emit progress(job->spec.id, size, size, 0, 0, 0);
+    emit stateChanged(job->spec.id, job->state, {});
+    emit completed(job->spec.id, job->finalPath, size);
+    removeJob(job);
+}
+
+void DownloadEngine::failJob(Job *job, const QString &message) {
+    if (!job)
+        return;
+    for (Limb *limb : QList<Limb *>(job->limbs))
+        dropLimb(job, limb);
+    if (job->fileOpen) {
+        job->file.flush();
+        job->file.close();
+        job->fileOpen = false;
+    }
+    job->state = QStringLiteral("failed");
+    const QString id = job->spec.id;
+    // Keep a resumable part file, discard a stream that can only start over.
+    if (!job->resumable && !job->partPath.isEmpty())
+        QFile::remove(job->partPath);
+    removeJob(job);
+    emit stateChanged(id, QStringLiteral("failed"), message);
+    emit failed(id, message);
+}
+
+void DownloadEngine::removeJob(Job *job) {
+    if (!job)
+        return;
+    m_jobs.remove(job->spec.id);
+    if (job->process) {
+        job->process->disconnect(this);
+        job->process->deleteLater();
+        job->process = nullptr;
+    }
+    delete job;
+    if (m_jobs.isEmpty())
+        m_timer->stop();
+}
+
+// ---------------------------------------------------------------------------
+// Video and audio through yt-dlp. It does the extraction, manifest handling
+// and muxing; we show its progress and own pause, cancel and the list.
+
+void DownloadEngine::startVideo(Job *job) {
+    const QString tool = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
+    if (tool.isEmpty()) {
+        emit stateChanged(job->spec.id, QStringLiteral("failed"),
+                          tr("yt-dlp is not installed, so video downloads are unavailable."));
+        emit failed(job->spec.id, tr("yt-dlp is not installed (install the yt-dlp package)."));
+        removeJob(job);
+        return;
+    }
+    QDir directory(job->spec.saveDir.isEmpty()
+                       ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)
+                       : job->spec.saveDir);
+    if (!directory.exists() && !directory.mkpath(QStringLiteral("."))) {
+        emit failed(job->spec.id, tr("Could not create the folder %1.").arg(directory.absolutePath()));
+        removeJob(job);
+        return;
+    }
+
+    job->state = QStringLiteral("downloading");
+    job->process = new QProcess(this);
+    job->process->setProgram(tool);
+    job->process->setWorkingDirectory(directory.absolutePath());
+    job->process->setProcessChannelMode(QProcess::SeparateChannels);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    job->process->setProcessEnvironment(env);
+
+    QStringList args;
+    args << QStringLiteral("--no-warnings") << QStringLiteral("--no-playlist")
+         << QStringLiteral("--newline") << QStringLiteral("--no-mtime")
+         << QStringLiteral("--progress")
+         << QStringLiteral("--progress-template")
+         << QStringLiteral("download:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s")
+         << QStringLiteral("--print") << QStringLiteral("after_move:filepath");
+    if (job->spec.audioOnly) {
+        args << QStringLiteral("-f") << (job->spec.videoFormat.isEmpty() ? QStringLiteral("bestaudio/best") : job->spec.videoFormat)
+             << QStringLiteral("-x") << QStringLiteral("--audio-format") << QStringLiteral("mp3")
+             << QStringLiteral("--audio-quality") << QStringLiteral("0");
+    } else {
+        args << QStringLiteral("-f")
+             << (job->spec.videoFormat.isEmpty() ? QStringLiteral("bestvideo*+bestaudio/best") : job->spec.videoFormat)
+             << QStringLiteral("--merge-output-format") << QStringLiteral("mp4");
+    }
+    args << QStringLiteral("-o") << QStringLiteral("%(title).180B [%(id)s].%(ext)s");
+    if (!job->spec.cookies.isEmpty())
+        args << QStringLiteral("--add-header") << QStringLiteral("Cookie:") + job->spec.cookies;
+    if (!job->spec.referrer.isEmpty())
+        args << QStringLiteral("--add-header") << QStringLiteral("Referer:") + job->spec.referrer;
+    if (!job->spec.userAgent.isEmpty())
+        args << QStringLiteral("--user-agent") << job->spec.userAgent;
+    for (const QString &header : job->spec.headers) {
+        if (header.trimmed().isEmpty() || header.contains('\n') || header.contains('\r'))
+            continue;
+        args << QStringLiteral("--add-header") << header.trimmed();
+    }
+    args << job->spec.url;
+
+    connect(job->process, &QProcess::readyReadStandardOutput, this, [this, job] {
+        if (!m_jobs.contains(job->spec.id))
+            return;
+        job->processOut += job->process->readAllStandardOutput();
+        while (true) {
+            const int newline = job->processOut.indexOf('\n');
+            if (newline < 0)
+                break;
+            const QByteArray line = job->processOut.left(newline).trimmed();
+            job->processOut.remove(0, newline + 1);
+            if (line.startsWith("download:")) {
+                const QList<QByteArray> parts = line.mid(9).split('|');
+                if (parts.size() >= 3) {
+                    const qint64 done = parts.at(0).trimmed() == "NA" ? job->received : parts.at(0).toLongLong();
+                    const qint64 total = parts.at(1).trimmed() == "NA" ? job->size : parts.at(1).toLongLong();
+                    const double speed = parts.at(2).trimmed() == "NA" ? 0 : parts.at(2).toDouble();
+                    job->received = qMax<qint64>(0, done);
+                    if (total > 0)
+                        job->size = total;
+                    job->speed = speed;
+                    job->lastBytes = job->received;
+                    job->lastTick = now();
+                }
+            } else if (!line.isEmpty() && line.startsWith('/') && QFileInfo::exists(QString::fromUtf8(line))) {
+                job->videoPath = QString::fromUtf8(line);
+            }
+        }
+    });
+    connect(job->process, &QProcess::readyReadStandardError, this, [this, job] {
+        if (!m_jobs.contains(job->spec.id))
+            return;
+        job->processErr += job->process->readAllStandardError();
+        if (job->processErr.size() > 8192)
+            job->processErr = job->processErr.right(8192);
+    });
+    connect(job->process, &QProcess::finished, this,
+            [this, job](int exitCode, QProcess::ExitStatus status) {
+                if (!m_jobs.contains(job->spec.id))
+                    return;
+                const QByteArray rest = job->process ? job->process->readAllStandardOutput() : QByteArray();
+                job->processOut += rest;
+                const QList<QByteArray> lines = job->processOut.split('\n');
+                for (const QByteArray &raw : lines) {
+                    const QByteArray line = raw.trimmed();
+                    if (line.startsWith('/') && QFileInfo::exists(QString::fromUtf8(line)))
+                        job->videoPath = QString::fromUtf8(line);
+                }
+                job->processOut.clear();
+                if (job->canceled) {
+                    removeJob(job);
+                    return;
+                }
+                if (job->paused) {
+                    job->state = QStringLiteral("paused");
+                    emit stateChanged(job->spec.id, job->state, {});
+                    return;
+                }
+                if (exitCode == 0 && status == QProcess::NormalExit) {
+                    if (job->videoPath.isEmpty()) {
+                        // Find the newest file in the folder as a fallback.
+                        const QDir dir(job->spec.saveDir);
+                        const QFileInfoList files = dir.entryInfoList(QDir::Files, QDir::Time);
+                        if (!files.isEmpty())
+                            job->videoPath = files.first().absoluteFilePath();
+                    }
+                    const qint64 size = job->videoPath.isEmpty() ? job->received : QFileInfo(job->videoPath).size();
+                    job->size = size;
+                    job->received = size;
+                    job->state = QStringLiteral("completed");
+                    emit stateChanged(job->spec.id, job->state, {});
+                    emit progress(job->spec.id, size, size, 0, 0, 0);
+                    emit completed(job->spec.id, job->videoPath, size);
+                    removeJob(job);
+                } else {
+                    QString reason = QString::fromUtf8(job->processErr).trimmed();
+                    if (reason.isEmpty())
+                        reason = tr("yt-dlp exited with code %1.").arg(exitCode);
+                    const QStringList tail = reason.split('\n');
+                    emit stateChanged(job->spec.id, QStringLiteral("failed"), tail.last());
+                    emit failed(job->spec.id, tail.last());
+                    removeJob(job);
+                }
+            });
+
+    job->process->start();
+    if (!job->process->waitForStarted(3000)) {
+        emit stateChanged(job->spec.id, QStringLiteral("failed"), tr("Could not start yt-dlp."));
+        emit failed(job->spec.id, tr("Could not start yt-dlp."));
+        removeJob(job);
+        return;
+    }
+    emit stateChanged(job->spec.id, job->state, {});
+}
