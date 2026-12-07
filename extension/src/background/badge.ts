@@ -4,12 +4,10 @@ import type { ConnectionInfo } from '../shared/messages';
 
 const action = api.action;
 
-/** Per-tab media count (tab-specific text overrides the global "!" badge). */
-export function setTabCount(tabId: number, count: number): void {
+/** Keep the toolbar icon clean (no per-tab media counter badge). */
+export function setTabCount(tabId: number, _count: number): void {
   if (tabId < 0) return;
-  const text = count > 0 ? (count > 99 ? '99+' : String(count)) : null;
-  action.setBadgeText({ tabId, text: text as string }).catch(() => {});
-  if (text) action.setBadgeBackgroundColor({ tabId, color: '#5b6cff' }).catch(() => {});
+  action.setBadgeText({ tabId, text: '' }).catch(() => {});
 }
 
 /** Global badge: "!" while the app/host is unreachable after a failed hand-off. */
