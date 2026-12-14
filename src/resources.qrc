@@ -9,6 +9,7 @@
         <file alias="AppIcon.qml">AppIcon.qml</file>
         <file alias="AppIconButton.qml">AppIconButton.qml</file>
         <file alias="AppProgressBar.qml">AppProgressBar.qml</file>
+        <file alias="AppTopAccent.qml">AppTopAccent.qml</file>
         <file alias="AppScrollBar.qml">AppScrollBar.qml</file>
         <file alias="AppSwitch.qml">AppSwitch.qml</file>
         <file alias="AppTextField.qml">AppTextField.qml</file>

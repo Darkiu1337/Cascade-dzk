@@ -48,14 +48,12 @@ Popup {
         border.color: theme.borderStrong
         clip: true
 
-        Rectangle {
+        AppTopAccent {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.leftMargin: theme.radiusLg
-            anchors.rightMargin: theme.radiusLg
-            height: 2
-            radius: 1
+            radius: Math.max(0, theme.radiusLg - 1)
+            lineWidth: 2
             color: theme.accent
         }
     }

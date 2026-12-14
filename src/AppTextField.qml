@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 
 // Clean desktop text input with static centered placeholder, crisp border focus,
 // optional leading icon, and optional clear button (Migaki style).
@@ -14,6 +15,8 @@ TextField {
     readonly property string effectivePlaceholder: hintText !== "" ? hintText : placeholderText
 
     implicitHeight: compact ? 32 : 36
+    Layout.minimumHeight: implicitHeight
+    Layout.preferredHeight: implicitHeight
     topInset: 0
     bottomInset: 0
     leftInset: 0

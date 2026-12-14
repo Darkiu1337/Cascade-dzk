@@ -34,14 +34,13 @@ Popup {
         border.color: theme.borderStrong
         clip: true
 
-        Rectangle {
+        AppTopAccent {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            height: 1
-            opacity: 0.65
+            radius: Math.max(0, Math.max(theme.radiusSm, Math.min(10, theme.radius)) - 1)
+            lineWidth: 1
+            opacity: 0.75
             color: theme.accent
         }
     }
