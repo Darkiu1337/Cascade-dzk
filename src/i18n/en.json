@@ -29,10 +29,6 @@
     "one": "%n item found",
     "other": "%n item(s) found"
   },
-  "%n queued": {
-    "one": "%n queued",
-    "other": "%n queued"
-  },
   "About": "About",
   "Add paused (start later)": "Add paused (start later)",
   "Add selected": "Add selected",
@@ -160,7 +156,6 @@
   "Gofile did not issue an access token.": "Gofile did not issue an access token.",
   "Grab": "Grab",
   "Hide Cascade": "Hide Cascade",
-  "Idle": "Idle",
   "Ignore": "Ignore",
   "Images": "Images",
   "Installed": "Installed",
@@ -318,7 +313,6 @@
   "Waiting": "Waiting",
   "Watch the clipboard for direct file links": "Watch the clipboard for direct file links",
   "Yes": "Yes",
-  "active": "active",
   "connecting": "connecting",
   "skip": "skip",
   "to": "to",

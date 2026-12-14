@@ -421,6 +421,11 @@ void Backend::initialize() {
             });
     m_engineThread.start();
     QMetaObject::invokeMethod(m_engine, &DownloadEngine::start, Qt::QueuedConnection);
+    // A limit saved from an earlier run has to reach the fresh engine too, not
+    // only the next time the setting is edited.
+    const qint64 savedLimit = m_settings.value(QStringLiteral("globalSpeedLimit")).toLongLong();
+    QMetaObject::invokeMethod(m_engine, [engine = m_engine, savedLimit] { engine->setGlobalSpeedLimit(savedLimit); },
+                              Qt::QueuedConnection);
 
     connect(&m_picker, &PortalDirectoryPicker::folderChosen, this,
             [this](const QUrl &url) { emit folderChosen(url); });

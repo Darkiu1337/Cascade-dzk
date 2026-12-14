@@ -180,54 +180,6 @@ ApplicationWindow {
                         font.letterSpacing: -0.3
                     }
 
-                    // Live status pill (compacts cleanly on narrow tiles)
-                    Rectangle {
-                        Layout.leftMargin: 4
-                        implicitWidth: win.width < 840 ? 24 : (statusRow.implicitWidth + 18)
-                        implicitHeight: 24
-                        radius: 12
-                        color: backend.activeCount > 0
-                               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
-                               : theme.surfaceRaised
-                        border.width: 1
-                        border.color: backend.activeCount > 0
-                                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                                      : theme.border
-
-                        RowLayout {
-                            id: statusRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            Rectangle {
-                                Layout.preferredWidth: 6
-                                Layout.preferredHeight: 6
-                                radius: 3
-                                color: backend.activeCount > 0 ? theme.accent
-                                     : backend.queuedCount > 0 ? theme.warning
-                                     : theme.muted
-                                SequentialAnimation on opacity {
-                                    running: backend.activeCount > 0
-                                    loops: -1
-                                    NumberAnimation { to: 0.32; duration: 700; easing.type: Easing.InOutSine }
-                                    NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
-                                }
-                            }
-                            Label {
-                                visible: win.width >= 840
-                                text: backend.activeCount > 0
-                                      ? (backend.totalSpeed > 0
-                                         ? Format.speed(backend.totalSpeed) + " · " + backend.activeCount + " " + qsTr("active")
-                                         : backend.activeCount + " " + qsTr("connecting"))
-                                      : backend.queuedCount > 0
-                                        ? qsTr("%n queued", "", backend.queuedCount)
-                                        : qsTr("Idle")
-                                color: backend.activeCount > 0 ? theme.accent : theme.muted
-                                font.pixelSize: Math.max(10, theme.textSize - 1)
-                                font.weight: Font.Medium
-                            }
-                        }
-                    }
-
                     Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
 
                     AppTextField {

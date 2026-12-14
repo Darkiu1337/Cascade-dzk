@@ -36,11 +36,6 @@
     "one": "%n item encontrado",
     "other": "%n itens encontrados"
   },
-  "%n queued": {
-    "many": "%n na fila",
-    "one": "%n na fila",
-    "other": "%n na fila"
-  },
   "About": "Sobre",
   "Add paused (start later)": "Adicionar pausado (iniciar depois)",
   "Add selected": "Adicionar selecionados",
@@ -168,7 +163,6 @@
   "Gofile did not issue an access token.": "O Gofile não forneceu um token de acesso.",
   "Grab": "Capturar",
   "Hide Cascade": "Ocultar Cascade",
-  "Idle": "Ocioso",
   "Ignore": "Ignorar",
   "Images": "Imagens",
   "Installed": "Instalado",
@@ -328,7 +322,6 @@
   "Waiting": "Aguardando",
   "Watch the clipboard for direct file links": "Observar a área de transferência para links diretos de arquivo",
   "Yes": "Sim",
-  "active": "em andamento",
   "connecting": "conectando",
   "skip": "ignorar",
   "to": "até",

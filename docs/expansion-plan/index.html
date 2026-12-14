@@ -1,0 +1,1565 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cascade — Plano de expansão</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f0f0f;
+    --bg-soft: #131313;
+    --surface: #181818;
+    --surface-2: #1e1e1e;
+    --surface-3: #252525;
+    --border: #2b2b2b;
+    --border-strong: #3d3d3d;
+    --text: #f2f2f2;
+    --text-2: #b8b8b8;
+    --muted: #8a8a8a;
+    --accent: #df944a;
+    --accent-hover: #eda75f;
+    --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+    --accent-line: color-mix(in srgb, var(--accent) 48%, transparent);
+    --good: #4cd964;
+    --good-soft: color-mix(in srgb, var(--good) 12%, transparent);
+    --warn: #f7c348;
+    --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
+    --bad: #f74d5c;
+    --bad-soft: color-mix(in srgb, var(--bad) 12%, transparent);
+    --info: #6eb0ff;
+    --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
+    --violet: #d989dc;
+    --violet-soft: color-mix(in srgb, var(--violet) 12%, transparent);
+    --radius: 12px;
+    --radius-sm: 8px;
+    --measure: 1120px;
+    --font: "Adwaita Sans", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { overflow-x: clip; scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    overflow-x: clip;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.62 var(--font);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  html, body { background-color: var(--bg); }
+
+  /* Solid accent rule, not a gradient — the plan applies its own recommendation. */
+  .top-rule { height: 3px; background: var(--accent); }
+
+  a { color: var(--accent); text-underline-offset: 3px; }
+  a:hover { color: var(--accent-hover); }
+  a:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: .86em;
+    padding: .1em .38em;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface-2);
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .wrap {
+    width: min(var(--measure), calc(100% - 48px));
+    margin-inline: auto;
+  }
+
+  /* Header */
+  .hero { padding: 34px 0 44px; border-bottom: 1px solid var(--border); }
+  .brandbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 54px;
+  }
+  .brandbar img { width: 28px; height: 28px; display: block; }
+  .brandbar strong { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+  .brandbar .sep { color: var(--muted); }
+  .brandbar .doc-label { color: var(--muted); font-size: 13px; }
+  .brandbar .spacer { flex: 1; }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 11px;
+    border: 1px solid var(--accent-line);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .status-pill::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .hero h1 {
+    max-width: 900px;
+    margin: 0 0 18px;
+    font-size: clamp(2.35rem, 5.2vw, 4rem);
+    line-height: 1.04;
+    letter-spacing: -.045em;
+    font-weight: 650;
+    text-wrap: balance;
+  }
+  .hero .lead {
+    max-width: 760px;
+    margin: 0 0 30px;
+    font-size: clamp(1.05rem, 1.6vw, 1.24rem);
+    line-height: 1.55;
+    color: var(--text-2);
+  }
+  .hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+  }
+  .meta-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 12px;
+  }
+
+  /* Navigation */
+  .toc {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  .toc-inner {
+    display: flex;
+    gap: 4px;
+    padding: 8px 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .toc-inner::-webkit-scrollbar { display: none; }
+  .toc a {
+    flex: none;
+    padding: 7px 10px;
+    border-radius: 7px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 550;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .toc a:hover { color: var(--text); background: var(--surface-2); }
+
+  /* Sections */
+  section { padding: 58px 0; border-bottom: 1px solid var(--border); scroll-margin-top: 56px; }
+  section:last-of-type { border-bottom: 0; }
+  .section-head { margin-bottom: 28px; }
+  .kicker {
+    margin: 0 0 8px;
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 650;
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: clamp(1.65rem, 3vw, 2.35rem);
+    line-height: 1.12;
+    letter-spacing: -.032em;
+    font-weight: 640;
+    text-wrap: balance;
+  }
+  h3 {
+    margin: 0 0 8px;
+    font-size: 1.08rem;
+    line-height: 1.3;
+    letter-spacing: -.012em;
+    font-weight: 640;
+  }
+  .section-intro {
+    max-width: 780px;
+    margin: 0;
+    color: var(--text-2);
+    font-size: 16.5px;
+  }
+  .muted { color: var(--muted); }
+  .small { font-size: 13.5px; }
+
+  /* Summary strip */
+  .minutes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 26px;
+  }
+  .minute {
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .minute .n {
+    display: inline-flex;
+    width: 22px;
+    height: 22px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 9px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .minute b { display: block; margin-bottom: 3px; font-size: 14px; font-weight: 630; }
+  .minute span { display: block; color: var(--text-2); font-size: 13.5px; line-height: 1.5; }
+
+  /* Visual decision section */
+  .file-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 16px 0 26px;
+  }
+  .file-list code { font-size: 12.5px; }
+
+  figure.shot {
+    margin: 0 0 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--surface);
+  }
+  figure.shot img { display: block; width: 100%; height: auto; }
+  figure.shot figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  figure.shot figcaption a { font-size: 12.5px; white-space: nowrap; }
+
+  /* Mobile-only stacked comparison cards */
+  .mobile-compare .stack-title {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+  .mobile-compare .stack-title:first-child { margin-top: 0; }
+  .phone-shot {
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--surface);
+  }
+  .phone-shot .phone-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .phone-shot .phone-head b { font-size: 13.5px; font-weight: 630; }
+  .phone-shot .phone-head span { color: var(--muted); font-size: 12px; }
+  .phone-shot a { display: block; line-height: 0; }
+  .phone-shot img { display: block; width: 100%; height: auto; }
+  .phone-shot.options-preview a { max-height: 190px; overflow: hidden; }
+  .phone-shot .phone-link {
+    display: block;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+    color: var(--accent);
+    font-size: 12px;
+    line-height: 1.4;
+    text-decoration: none;
+  }
+  .phone-shot .phone-link:hover { color: var(--accent-hover); }
+
+  .desktop-only { display: block; }
+  .mobile-compare { display: none; }
+
+  .compare-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 26px 0 18px;
+    font-size: 14px;
+  }
+  .compare-table th,
+  .compare-table td {
+    padding: 11px 13px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .compare-table th {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .compare-table td:first-child { white-space: nowrap; font-weight: 600; }
+  .compare-table tr.recommended { background: var(--accent-soft); }
+  .tag-rec {
+    display: inline-block;
+    margin-left: 7px;
+    padding: 1px 7px;
+    border: 1px solid var(--accent-line);
+    border-radius: 999px;
+    color: var(--accent);
+    font-size: 10.5px;
+    font-weight: 650;
+    vertical-align: 1px;
+  }
+
+  .callout {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 12px;
+    margin: 22px 0 0;
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .callout .mark {
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.75;
+  }
+  .callout p { margin: 0; color: var(--text-2); font-size: 14px; }
+  .callout p + p { margin-top: 6px; }
+  .callout b { color: var(--text); }
+
+  /* Existing strengths */
+  .strength-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 22px;
+  }
+  .strength {
+    padding: 14px 15px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .strength b { display: block; margin-bottom: 4px; font-size: 13.5px; font-weight: 630; }
+  .strength span { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.48; }
+
+  /* Principles */
+  .principles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 22px;
+  }
+  .principle {
+    padding: 15px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .principle b { display: block; margin-bottom: 4px; font-size: 13.5px; }
+  .principle span { color: var(--text-2); font-size: 13px; line-height: 1.5; }
+
+  .legend-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 20px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge.effort-s { color: var(--good); border-color: color-mix(in srgb, var(--good) 38%, var(--border)); background: var(--good-soft); }
+  .badge.effort-m { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 38%, var(--border)); background: var(--warn-soft); }
+  .badge.effort-l { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 38%, var(--border)); background: var(--bad-soft); }
+  .badge.impact-high { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+  .badge.h1 { color: var(--good); }
+  .badge.h2 { color: var(--info); border-color: color-mix(in srgb, var(--info) 32%, var(--border)); background: var(--info-soft); }
+  .badge.h3 { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 32%, var(--border)); background: var(--violet-soft); }
+
+  /* Horizons */
+  .horizon { margin-top: 42px; }
+  .horizon:first-of-type { margin-top: 0; }
+  .horizon-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 10px 14px;
+    margin-bottom: 18px;
+  }
+  .horizon-head h3 { margin: 0; font-size: 1.35rem; letter-spacing: -.025em; }
+  .horizon-head p { margin: 0; flex-basis: 100%; color: var(--text-2); font-size: 14.5px; max-width: 820px; }
+
+  .idea {
+    padding: 22px 22px 20px;
+    margin-bottom: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .idea-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .idea-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    margin-right: 2px;
+    border-radius: 7px;
+    background: var(--surface-3);
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .idea-top h4 {
+    flex: 1 1 320px;
+    margin: 0;
+    font-size: 1.13rem;
+    line-height: 1.3;
+    letter-spacing: -.015em;
+    font-weight: 640;
+  }
+  .idea-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
+    gap: 20px 28px;
+  }
+  .idea-body p { margin: 0 0 9px; font-size: 14px; line-height: 1.58; color: var(--text-2); }
+  .idea-body p:last-child { margin-bottom: 0; }
+  .idea-body strong {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 650;
+  }
+  .idea-body strong .file-ref { font-weight: 500; }
+  .idea-body b { color: var(--text); font-weight: 600; }
+  .idea-body ul {
+    margin: 0 0 10px;
+    padding: 0;
+    list-style: none;
+    color: var(--text-2);
+    font-size: 14px;
+    line-height: 1.58;
+  }
+  .idea-body li { position: relative; padding-left: 15px; margin-bottom: 5px; }
+  .idea-body li::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: .63em;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .idea-body li:last-child { margin-bottom: 0; }
+  .idea-body .side {
+    padding-left: 20px;
+    border-left: 1px solid var(--border);
+  }
+  .deps { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+  .deps b { color: var(--text-2); font-weight: 600; }
+
+  /* Map table */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  table.map {
+    width: 100%;
+    min-width: 760px;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  table.map th, table.map td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+  }
+  table.map tr:last-child td { border-bottom: 0; }
+  table.map th { color: var(--muted); font-size: 11.5px; font-weight: 650; background: var(--bg-soft); }
+  table.map td:first-child { color: var(--muted); font-variant-numeric: tabular-nums; width: 36px; }
+  table.map td.name { font-weight: 550; color: var(--text); }
+  table.map td.dep { color: var(--muted); }
+
+  .sequence {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 18px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .sequence b { color: var(--text-2); font-weight: 600; margin-right: 4px; }
+  .sequence .step {
+    padding: 3px 7px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+  .sequence .arrow { color: var(--border-strong); padding: 0 1px; }
+
+  /* Anti-features */
+  .avoid-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 22px;
+  }
+  .avoid {
+    padding: 15px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .avoid b { display: block; margin-bottom: 4px; font-size: 13.5px; font-weight: 630; }
+  .avoid span { display: block; color: var(--text-2); font-size: 13px; line-height: 1.52; }
+
+  /* Sources */
+  .method {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 22px 0;
+  }
+  .method div {
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .method b { display: block; margin-bottom: 3px; font-size: 13px; font-weight: 630; }
+  .method span { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+  .sources {
+    margin: 14px 0 0;
+    padding-left: 20px;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.7;
+    columns: 2;
+    column-gap: 32px;
+  }
+  .sources li { break-inside: avoid; margin-bottom: 3px; }
+  .sources a { color: var(--text-2); text-decoration: none; border-bottom: 1px solid var(--border-strong); }
+  .sources a:hover { color: var(--accent); border-color: var(--accent); }
+
+  /* Decision */
+  .decision-box {
+    padding: 26px 26px 24px;
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .decision-box h3 { font-size: 1.22rem; margin-bottom: 12px; }
+  .decision-list {
+    counter-reset: decision;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .decision-list li {
+    counter-increment: decision;
+    position: relative;
+    padding: 0 0 14px 36px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .decision-list li:last-child { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
+  .decision-list li::before {
+    content: counter(decision);
+    position: absolute;
+    left: 0;
+    top: 1px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .decision-list b { display: block; margin-bottom: 3px; font-size: 14.5px; font-weight: 630; }
+  .decision-list span { display: block; color: var(--text-2); font-size: 13.8px; line-height: 1.55; }
+
+  footer {
+    padding: 26px 0 34px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .footer-inner { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; }
+
+  @media (max-width: 980px) {
+    .strength-grid, .principles, .method { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .idea-body { grid-template-columns: minmax(0, 1fr); }
+    .idea-body .side { padding-left: 0; border-left: 0; padding-top: 14px; border-top: 1px solid var(--border); }
+  }
+  @media (max-width: 720px) {
+    .wrap { width: min(var(--measure), calc(100% - 32px)); }
+    .hero { padding: 26px 0 34px; }
+    .brandbar { margin-bottom: 30px; flex-wrap: wrap; gap: 8px; }
+    .brandbar .spacer { display: none; }
+    .status-pill {
+      margin-left: 0;
+      max-width: 100%;
+      white-space: normal;
+      border-radius: 10px;
+      line-height: 1.35;
+      padding: 6px 10px;
+    }
+    .hero h1 { font-size: clamp(2.05rem, 10.5vw, 2.6rem); }
+    .hero .lead { font-size: 1rem; margin-bottom: 22px; }
+    .toc-inner { padding: 6px 0; }
+    .toc a { padding: 8px 10px; font-size: 12.5px; }
+    .minutes, .avoid-grid { grid-template-columns: minmax(0, 1fr); }
+    .strength-grid, .principles, .method { grid-template-columns: minmax(0, 1fr); }
+    .sources { columns: 1; }
+    section { padding: 40px 0; }
+
+    /* Comparison boards are too wide for phones: stack individual previews */
+    .shot.desktop-only { display: none; }
+    .mobile-compare { display: grid; gap: 12px; margin: 0 0 24px; }
+
+    figure.shot figcaption { flex-wrap: wrap; }
+    figure.shot figcaption a { white-space: normal; }
+
+    /* Tables become stacked cards instead of clipped/scrolling horizontally */
+    .compare-table,
+    .compare-table tbody,
+    .compare-table tr,
+    .compare-table td,
+    table.map,
+    table.map tbody,
+    table.map tr,
+    table.map td { display: block; width: 100%; }
+    .compare-table thead,
+    table.map thead { display: none; }
+    .compare-table { margin: 0 0 18px; font-size: 13.5px; }
+    .table-wrap { overflow: visible; border: 0; border-radius: 0; background: transparent; }
+    table.map { min-width: 0; font-size: 13.5px; }
+    .compare-table tr,
+    table.map tr {
+      margin-bottom: 12px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+    }
+    .compare-table tr:last-child,
+    table.map tr:last-child { margin-bottom: 0; }
+    .compare-table td,
+    table.map td {
+      padding: 4px 0;
+      border: 0;
+      text-align: left;
+      vertical-align: top;
+    }
+    .compare-table td::before,
+    table.map td::before {
+      content: attr(data-label);
+      display: block;
+      margin-bottom: 2px;
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 650;
+      white-space: normal;
+    }
+    .compare-table td:first-child {
+      white-space: normal;
+      font-size: 14.5px;
+      margin-bottom: 4px;
+    }
+    .compare-table td:first-child::before { display: none; }
+    .compare-table tr.recommended { background: var(--accent-soft); }
+
+    /* Compact 2-column grid for the 18-row map on phones */
+    table.map tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px 12px;
+    }
+    table.map td { width: auto; }
+    table.map td:first-child { display: none; }
+    table.map td.name { grid-column: 1 / -1; margin-bottom: 4px; font-size: 15px; }
+    .idea { padding: 18px 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+  @media print {
+    .toc { display: none; }
+    body { background: var(--bg); }
+    section { break-inside: avoid-page; }
+    .idea, figure.shot, .decision-box { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="top-rule" aria-hidden="true"></div>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="brandbar">
+      <img src="assets/cascade.svg" alt="">
+      <strong>Cascade</strong>
+      <span class="sep">/</span>
+      <span class="doc-label">Plano de expansão</span>
+      <span class="spacer"></span>
+      <span class="status-pill">Nada alterado no app · aguardando aprovação</span>
+    </div>
+    <h1>Cascade, depois do que já funciona.</h1>
+    <p class="lead">Um plano de expansão em três horizontes para somar confiança, automação e alcance sem trair a identidade do app: nativo, leve, local-first, sem web view, sem contas, sem telemetria e sem IA.</p>
+    <div class="hero-meta">
+      <span class="meta-chip">14 de dezembro de 2026</span>
+      <span class="meta-chip">Pesquisa com 4 agentes</span>
+      <span class="meta-chip">18 frentes avaliadas</span>
+      <span class="meta-chip">Decisão visual incluída</span>
+    </div>
+    <div class="minutes">
+      <div class="minute">
+        <span class="n">1</span>
+        <b>Barrinhas em gradiente</b>
+        <span>Recomendação: trocar por cor sólida de acento — mantém a assinatura visual e elimina o ruído do gradiente. A opção de remover também está pronta para sua escolha.</span>
+      </div>
+      <div class="minute">
+        <span class="n">2</span>
+        <b>Começar pelo Horizonte 1</b>
+        <span>Seis frentes de confiança: retomar de verdade, integridade, fila real, disco/migração, noite tranquila e extensão confiável.</span>
+      </div>
+      <div class="minute">
+        <span class="n">3</span>
+        <b>Depois, escolher as apostas</b>
+        <span>Renovar link expirado, pacotes/playlists, regras por site, modo carona e extensão viva são os maiores diferenciais do Horizonte 2.</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Índice do plano">
+  <div class="wrap toc-inner">
+    <a href="#visual">Decisão visual</a>
+    <a href="#partida">Ponto de partida</a>
+    <a href="#criterios">Como priorizamos</a>
+    <a href="#horizonte-1">Horizonte 1</a>
+    <a href="#horizonte-2">Horizonte 2</a>
+    <a href="#horizonte-3">Horizonte 3</a>
+    <a href="#mapa">Mapa e sequência</a>
+    <a href="#fora">Fora do escopo</a>
+    <a href="#fontes">Método e fontes</a>
+    <a href="#aprovacao">Aprovação</a>
+  </div>
+</nav>
+
+<main>
+  <section id="visual">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">01 · Decisão visual</p>
+        <h2>As barrinhas em gradiente</h2>
+        <p class="section-intro">Você pediu para ver como ficariam a cor sólida e a remoção. As imagens abaixo foram geradas a partir do aplicativo real e dos estilos reais da extensão, em uma cópia temporária do build, com o tema Caramel Dawn atual e os tokens sincronizados no navegador. Nenhum arquivo do app foi modificado.</p>
+      </div>
+
+      <div class="file-list" aria-label="Arquivos afetados pela decisão visual">
+        <code>App · src/AppDialog.qml (2px)</code>
+        <code>App · src/AppComboBox.qml (1px)</code>
+        <code>App · src/AppContextMenu.qml (1px)</code>
+        <code>Extensão · extension/src/shared/ui.css (body::before, 2px)</code>
+        <code>Extensão · extension/src/content/styles.ts (.menu::before, 2px)</code>
+      </div>
+
+      <figure class="shot desktop-only">
+        <img src="assets/gradient-app-compare.png" alt="Comparação no app principal: barrinha em gradiente atual, sólida em laranja de acento e removida, no topo do diálogo Novo download.">
+        <figcaption>
+          <span>App principal · topo do diálogo “Novo download” (recorte)</span>
+          <a href="assets/main-solid.png">Abrir captura completa</a>
+        </figcaption>
+      </figure>
+
+      <div class="mobile-compare" aria-label="Comparação no app principal em formato para celular">
+        <h3 class="stack-title">App principal · diálogo “Novo download”</h3>
+        <figure class="phone-shot">
+          <div class="phone-head"><b>Atual</b><span>Gradiente acento → secundário</span></div>
+          <a href="assets/main-current.png" aria-label="Abrir captura completa da opção atual"><img src="assets/crop-current.png" alt="Barrinha em gradiente no topo do diálogo Novo download."></a>
+        </figure>
+        <figure class="phone-shot">
+          <div class="phone-head"><b>Sólida</b><span>Cor de acento do tema</span><span class="tag-rec">recomendada</span></div>
+          <a href="assets/main-solid.png" aria-label="Abrir captura completa da opção sólida"><img src="assets/crop-solid.png" alt="Barrinha sólida em laranja no topo do diálogo Novo download."></a>
+        </figure>
+        <figure class="phone-shot">
+          <div class="phone-head"><b>Removida</b><span>Sem faixa no topo</span></div>
+          <a href="assets/main-removed.png" aria-label="Abrir captura completa da opção sem faixa"><img src="assets/crop-removed.png" alt="Diálogo Novo download sem barrinha no topo."></a>
+        </figure>
+      </div>
+
+      <figure class="shot desktop-only">
+        <img src="assets/gradient-popup-compare.png" alt="Comparação no popup da extensão: barrinha em gradiente, sólida e removida no topo do popup.">
+        <figcaption>
+          <span>Extensão · popup (largura real de 356 px)</span>
+          <a href="assets/popup-solid.png">Abrir captura individual</a>
+        </figcaption>
+      </figure>
+
+      <div class="mobile-compare" aria-label="Comparação no popup da extensão em formato para celular">
+        <h3 class="stack-title">Extensão · popup</h3>
+        <figure class="phone-shot">
+          <div class="phone-head"><b>Atual</b><span>Gradiente acento → secundário</span></div>
+          <a href="assets/popup-current.png" aria-label="Abrir captura do popup atual"><img src="assets/popup-current.png" alt="Popup da extensão com barrinha em gradiente no topo."></a>
+        </figure>
+        <figure class="phone-shot">
+          <div class="phone-head"><b>Sólida</b><span>Cor de acento do tema</span><span class="tag-rec">recomendada</span></div>
+          <a href="assets/popup-solid.png" aria-label="Abrir captura do popup sólido"><img src="assets/popup-solid.png" alt="Popup da extensão com barrinha sólida laranja no topo."></a>
+        </figure>
+        <figure class="phone-shot">
+          <div class="phone-head"><b>Removida</b><span>Sem faixa no topo</span></div>
+          <a href="assets/popup-removed.png" aria-label="Abrir captura do popup sem faixa"><img src="assets/popup-removed.png" alt="Popup da extensão sem barrinha no topo."></a>
+        </figure>
+      </div>
+
+      <figure class="shot desktop-only">
+        <img src="assets/gradient-options-compare.png" alt="Comparação na página de opções da extensão: faixa em gradiente, faixa sólida e sem faixa no topo da página.">
+        <figcaption>
+          <span>Extensão · página de opções (recorte do cabeçalho)</span>
+          <a href="assets/options-solid.png">Abrir captura individual</a>
+        </figcaption>
+      </figure>
+
+      <div class="mobile-compare" aria-label="Comparação na página de opções da extensão em formato para celular">
+        <h3 class="stack-title">Extensão · página de opções</h3>
+        <figure class="phone-shot options-preview">
+          <div class="phone-head"><b>Atual</b><span>Gradiente acento → secundário</span></div>
+          <a href="assets/options-current.png" aria-label="Abrir captura completa das opções atuais"><img src="assets/options-current.png" alt="Página de opções da extensão com faixa em gradiente no topo."></a>
+          <a class="phone-link" href="assets/options-current.png">Abrir captura completa</a>
+        </figure>
+        <figure class="phone-shot options-preview">
+          <div class="phone-head"><b>Sólida</b><span>Cor de acento do tema</span><span class="tag-rec">recomendada</span></div>
+          <a href="assets/options-solid.png" aria-label="Abrir captura completa das opções sólidas"><img src="assets/options-solid.png" alt="Página de opções da extensão com faixa sólida laranja no topo."></a>
+          <a class="phone-link" href="assets/options-solid.png">Abrir captura completa</a>
+        </figure>
+        <figure class="phone-shot options-preview">
+          <div class="phone-head"><b>Removida</b><span>Sem faixa no topo</span></div>
+          <a href="assets/options-removed.png" aria-label="Abrir captura completa das opções sem faixa"><img src="assets/options-removed.png" alt="Página de opções da extensão sem faixa no topo."></a>
+          <a class="phone-link" href="assets/options-removed.png">Abrir captura completa</a>
+        </figure>
+      </div>
+
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th>Opção</th>
+            <th>O que ganha</th>
+            <th>O que perde</th>
+            <th>Quando faz sentido</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Opção">Atual · gradiente</td>
+            <td data-label="O que ganha">Assinatura dupla acento → secundário; faz a ponte com o logotipo.</td>
+            <td data-label="O que perde">Depende de duas cores do tema; em temas com secundária muito contrastante vira ruído e puxa atenção para uma linha de 1–2 px.</td>
+            <td data-label="Quando faz sentido">Se a intenção é manter exatamente a leitura visual de hoje.</td>
+          </tr>
+          <tr class="recommended">
+            <td data-label="Opção">Sólida · acento <span class="tag-rec">recomendada</span></td>
+            <td data-label="O que ganha">Mantém a assinatura da faixa e conversa com botões, foco e barras de progresso; fica previsível em qualquer tema e combina com a direção plana do restante da UI.</td>
+            <td data-label="O que perde">Perde a transição para a cor secundária; a linha fica um pouco mais presente no topo.</td>
+            <td data-label="Quando faz sentido">Primeira escolha: mudança mínima, remove o gradiente e preserva a identidade.</td>
+          </tr>
+          <tr>
+            <td data-label="Opção">Removida · sem faixa</td>
+            <td data-label="O que ganha">Superfície mais limpa; borda, raio e tipografia conduzem a hierarquia sem nenhuma linha decorativa.</td>
+            <td data-label="O que perde">Abre mão de um detalhe de marca; em janelas escuras a separação fica mais discreta.</td>
+            <td data-label="Quando faz sentido">Se o objetivo for o máximo de calma visual, especialmente nos menus de 1 px.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <span class="mark">Nota</span>
+        <div>
+          <p><b>Escopo exato desta decisão:</b> as faixas de acento no topo de diálogos, comboboxes, menus de contexto, popup/opções da extensão e menu flutuante de vídeo. O logotipo (gradiente da marca) e o preenchimento do gráfico de velocidade ficam como estão; se quiser, trato o gráfico em uma decisão separada.</p>
+          <p><b>Implementação:</b> são 3 arquivos QML no app e 2 fontes de estilo na extensão, mais o rebuild do recurso QML e dos zips da extensão. Baixo risco e fácil de reverter. Se você escolher “remover”, os menus de 1 px também somem junto — ou podemos fazer um híbrido (sólida nos diálogos/popup, removida nos menus pequenos), se preferir.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="partida">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">02 · Ponto de partida</p>
+        <h2>O que o Cascade já faz bem</h2>
+        <p class="section-intro">O plano não repete o que já existe. Estas capacidades foram verificadas no código atual e continuam sendo a base das expansões propostas.</p>
+      </div>
+      <div class="strength-grid">
+        <div class="strength"><b>Motor segmentado</b><span>HTTP(S) e FTP com até 16 conexões, work stealing, escrita posicionada em um único <code>.cascadepart</code> e retomada por checkpoints.</span></div>
+        <div class="strength"><b>Navegador integrado</b><span>Captura em Chromium/Brave/Edge/Vivaldi/Opera/Firefox via host nativo e IPC loopback autenticado, com bypass de tecla e cookies por origem.</span></div>
+        <div class="strength"><b>Vídeo e áudio</b><span>yt-dlp + ffmpeg com escolha de formato, MP3, metadados, miniatura, legendas embutidas e HLS/DASH via sniffing.</span></div>
+        <div class="strength"><b>Lotes e captura de página</b><span>Expansão de padrões, site grabber com profundidade/filtro e resolvedores nativos para MediaFire, Pixeldrain, Gofile, GitHub, Archive.org, Hugging Face e X/Twitter.</span></div>
+        <div class="strength"><b>Rede e fila</b><span>Proxy system/none/custom, UA customizado, limites global e por download, até 16 conexões, retries, agendamento diário e detecção de duplicatas.</span></div>
+        <div class="strength"><b>Sistema e desktop</b><span>Bandeja, fechar para tray, clipboard watch, notificações de conclusão, pasta via xdg-desktop-portal, instância única e modo <code>--background</code>.</span></div>
+        <div class="strength"><b>Identidade Omarchy</b><span>Tema ao vivo (claro/escuro, arredondamento, tamanho do shell), paleta Cascade Midnight, tradução reativa en/pt-BR e RTL.</span></div>
+        <div class="strength"><b>Persistência local</b><span>SQLite em WAL, <code>settings.json</code> atômico via <code>QSaveFile</code>, estado de segmentos, histórico de downloads e testes offscreen.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="criterios">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">03 · Critérios</p>
+        <h2>Como priorizamos</h2>
+        <p class="section-intro">Cada frente foi avaliada por impacto real no uso, esforço aproximado, aderência à filosofia do Cascade e dependências técnicas. As estimativas de esforço são ordens de grandeza para uma pessoa familiarizada com o código, incluindo testes.</p>
+      </div>
+      <div class="principles">
+        <div class="principle"><b>Confiança primeiro</b><span>Se o app promete retomada e integridade, isso precisa ser verdade em todos os caminhos — inclusive no botão de tentar de novo.</span></div>
+        <div class="principle"><b>Diferencial nativo</b><span>Priorizar o que nasce da arquitetura local e da integração com o navegador, não o que copia a complexidade de suítes pesadas.</span></div>
+        <div class="principle"><b>Uma janela, um processo</b><span>Nada de servidor remoto, web view, runtime JS interno, contas, nuvem ou IA. Automação só local e explícita.</span></div>
+        <div class="principle"><b>Menos configuração, mais clareza</b><span>Quando uma regra age, o app deve mostrar o motivo: “1 conexão: regra do site”, “aguardando janela”, “limite efetivo”.</span></div>
+      </div>
+      <div class="legend-row" aria-label="Legenda de esforço e impacto">
+        <span class="badge effort-s">S · dias</span>
+        <span class="badge effort-m">M · 1 a 3 semanas</span>
+        <span class="badge effort-l">L · 3 a 6+ semanas</span>
+        <span class="badge impact-high">alto impacto</span>
+        <span class="badge">impacto médio-alto</span>
+      </div>
+      <div class="callout">
+        <span class="mark">Leitura</span>
+        <div>
+          <p><b>Ordem sugerida:</b> fechar as lacunas de confiança do Horizonte 1 antes de crescer a superfície. Várias frentes dos Horizontes 2 e 3 dependem de peças simples do Horizonte 1 — sobretudo migração de banco, fila real e integridade.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="horizonte-1">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">04 · Horizonte 1</p>
+        <h2>Confiança que se percebe</h2>
+        <p class="section-intro">Ganhos de curto e médio prazo que corrigem dores concretas e preparam o terreno para o resto. Se você quiser começar pequeno, eu começaria por aqui.</p>
+      </div>
+
+      <div class="horizon">
+        <div class="horizon-head">
+          <h3>Itens 1 a 6</h3>
+          <span class="badge h1">agora</span>
+          <p>Baixo a médio risco, alto retorno percebido no uso diário — especialmente em arquivos grandes, lotes e downloads noturnos.</p>
+        </div>
+
+        <article class="idea" id="i1">
+          <div class="idea-top">
+            <span class="idea-num">1</span>
+            <h4>Retomar de verdade: tentar de novo sem apagar o progresso</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Quando um download falha, o botão principal do inspetor chama <code>restartDownload</code>, que apaga o <code>.cascadepart</code>, zera os segmentos e recomeça do byte zero. O <code>autoResume</code> só cobre itens que estavam “baixando” na inicialização; falhas transitórias ficam paradas até você clicar — e aí perde tudo. O backoff também ignora o cabeçalho <code>Retry-After</code>.</p>
+              <p><strong>Benefícios</strong>Economiza banda e tempo em arquivos grandes; transforma a promessa de retomada em algo confiável até o fim; reduz falhas por quedas de rede e respostas 429/503.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Separar claramente <b>Retomar</b> (preserva o parcial) de <b>Reiniciar</b> (começa do zero); auto-retry persistente para falhas transitórias; classificar erro de rede, disco e 4xx permanente; respeitar <code>Retry-After</code>; validar ETag/tamanho antes de continuar.</p>
+              <p><strong>Cuidados</strong>Evitar loops infinitos em servidores fora do ar; nunca retentar automaticamente erro de disco ou 404/410; deixar explícito na UI quando o arquivo mudou no servidor.</p>
+              <p class="deps"><b>Depende de:</b> nada.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i2">
+          <div class="idea-top">
+            <span class="idea-num">2</span>
+            <h4>Integridade com recibo local: checksum que fica no histórico</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Hoje o Cascade confia em tamanho, ETag e Last-Modified. O motor recebe cabeçalhos como <code>Digest</code>/<code>Content-MD5</code> no probe, mas os descarta; <code>finishJob</code> só fecha, faz <code>fsync</code> e renomeia. Corrupção em disco, truncamento silencioso ou troca de conteúdo com o mesmo tamanho passam despercebidos.</p>
+              <p><strong>Benefícios</strong>Confiança em ISOs, firmware, instaladores e backups; um “recibo” local de que o arquivo foi conferido, re-verificável depois; base para Metalink e para não rebaixar algo corrompido sem aviso.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Suportar SHA-256/SHA-512 e, por compatibilidade, MD5/SHA-1; aceitar hash colado, sidecar <code>.sha256</code>/<code>SHA256SUMS</code> e cabeçalhos do servidor; verificar em segundo plano após concluir (ou sob demanda no histórico); registrar algoritmo, hash esperado/obtido, data e resultado.</p>
+              <p><strong>Cuidados</strong>Checksum prova integridade, não autenticidade — o texto na UI precisa deixar isso claro. Em divergência, marcar como “não conferido” e explicar, sem apagar nem rebaixar automaticamente. Arquivos grandes exigem leitura sequencial em blocos.</p>
+              <p class="deps"><b>Depende de:</b> nada; habilita <a href="#i13">13</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i3">
+          <div class="idea-top">
+            <span class="idea-num">3</span>
+            <h4>Fila de verdade: prioridade, reordenação e pausa global</h4>
+            <span class="badge effort-s">S/M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O campo <code>position</code> já é salvo no banco, mas não é usado para ordenar: a fila percorre <code>m_order</code>, e novos downloads entram na frente. Um lote ou grabber de 100 arquivos começa pelo último link. Também não existe “pausar a fila”: <code>pauseAll</code> pausa item por item, mas novos downloads ainda podem arrancar.</p>
+              <p><strong>Benefícios</strong>Controle real sobre o que baixa primeiro; arquivos urgentes não esperam atrás de lotes; comportamento previsível para batches, vídeos e site grabber.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Ordem explícita baseada em <code>position</code> (ou prioridade + posição), com mover para cima/baixo; prioridade alta/normal/baixa; estado “fila pausada” separado da pausa manual de cada item; ações no menu de contexto e no inspetor; preparar multi-seleção para ações em lote.</p>
+              <p><strong>Cuidados</strong>Não confundir itens pausados pelo agendamento com pausa manual; manter filtros/busca coerentes com a ordem; notificar o modelo corretamente para não resetar a lista inteira.</p>
+              <p class="deps"><b>Depende de:</b> nada; base para <a href="#i8">8</a> e <a href="#i10">10</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i4">
+          <div class="idea-top">
+            <span class="idea-num">4</span>
+            <h4>Espaço em disco, pré-alocação e base de migração segura</h4>
+            <span class="badge effort-s">S/M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O arquivo é criado com <code>resize</code>, o que no Linux gera um arquivo esparso: o erro de disco cheio só aparece quando uma escrita falha, possivelmente nos 99%. O schema SQLite usa só <code>CREATE TABLE IF NOT EXISTS</code>, sem <code>user_version</code> nem migrações, e parciais órfãos não são tratados. Qualquer campo novo das outras frentes esbarra nisso.</p>
+              <p><strong>Benefícios</strong>Falha rápida e clara antes de começar um download grande; retomada mais confiável após queda de energia; base segura para evoluir banco e histórico sem quebrar dados antigos.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Checar espaço livre com <code>QStorageInfo</code> e avisar/abortar; usar <code>posix_fallocate</code> com fallback para <code>resize</code> em filesystems que não suportam; validar tamanho e segmentos do parcial ao retomar; coerência entre <code>fsync</code> e checkpoint; adotar <code>PRAGMA user_version</code> com migrações incrementais e idempotentes.</p>
+              <p><strong>Cuidados</strong>Não encher o disco silenciosamente com pré-alocação — transformar em opção ou avisar claramente; nunca apagar <code>.cascadepart</code> órfão automaticamente, só relatar/sugerir.</p>
+              <p class="deps"><b>Depende de:</b> nada; base para quase todas as frentes persistentes.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i5">
+          <div class="idea-top">
+            <span class="idea-num">5</span>
+            <h4>Noite tranquila: ações ao concluir e não deixar o sistema dormir</h4>
+            <span class="badge effort-s">S/M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Ao concluir, o app só atualiza o registro, mostra toast e, se ligado, manda uma notificação. Não há como abrir a pasta, rodar um comando, suspender ou desligar ao terminar a fila — nem impedir que o sistema entre em suspensão durante um download longo, algo que IDM, FDM e Varia oferecem e que é uma dor recorrente no Linux.</p>
+              <p><strong>Benefícios</strong>Downloads noturnos completos sem deixar a máquina ligada a noite toda; automação local útil (organizar, extrair, abrir); menos interrupções por suspensão em notebooks.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Ações por fila/pacote (abrir pasta, comando com vetor de argumentos e variáveis <code>CASCADE_FILE</code>/<code>CASCADE_DIR</code>/<code>CASCADE_STATUS</code>, suspender/desligar com contagem regressiva cancelável) e inibidor via D-Bus <code>org.freedesktop.login1</code> pedindo apenas <code>sleep</code> e <code>idle</code>, liberado ao pausar, concluir ou sair.</p>
+              <p><strong>Cuidados</strong>Tudo opt-in e conservador: nada dispara em falha parcial ou pausa manual; suspensão/desligamento exigem confirmação; sem shell (<code>sh -c</code>); fallback gracioso quando não há logind; nunca inibir shutdown nem fechamento de tampa.</p>
+              <p class="deps"><b>Depende de:</b> noções de pacote/fila (<a href="#i8">8</a>) para a versão completa.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i6">
+          <div class="idea-top">
+            <span class="idea-num">6</span>
+            <h4>Extensão confiável e transparente</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O <code>cascade-native-host</code> processa uma mensagem por vez; um <code>probeVideo</code> pode levar até 95 s, enquanto a captura do navegador tem deadline de 20 s. Resultado: baixar um arquivo em outra aba enquanto o menu de qualidade está aberto pode fazer a captura expirar e o navegador baixar sozinho. O popup também não mostra se a captura foi aceita nem o que está na fila; o alerta manda abrir Configurações › Navegador, mas <code>openApp</code> sempre abre a página principal — embora o backend já aceite <code>browserIntegration</code>.</p>
+              <p><strong>Benefícios</strong>Captura confiável mesmo com probes em andamento; feedback imediato no popup; diagnóstico local claro; reparo em um clique; base para eventos e notificações no navegador.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Host nativo concorrente com escrita serializada no stdout; negotiating de <code>hello</code>/capacidades com campos opcionais; diagnóstico local (versão do app/extensão/host, protocolo, <code>hostPing</code>); corrigir <code>openApp</code> para a aba certa; fila resumida no popup com pausar/retomar/cancelar/abrir e polling curto só enquanto aberto.</p>
+              <p><strong>Cuidados</strong>Framing do native messaging precisa ser atômico; MV3 pode encerrar o service worker; campos novos precisam degradar bem com app/extensão antigos; nunca expor cookies ou URLs assinadas no resumo.</p>
+              <p class="deps"><b>Depende de:</b> nada para host/diagnóstico; popup com fila combina com <a href="#i11">11</a>.</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="horizonte-2">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">05 · Horizonte 2</p>
+        <h2>Diferenciais do Cascade</h2>
+        <p class="section-intro">Aqui estão as apostas que aproveitam o que o Cascade tem de mais difícil de copiar: motor nativo, integração real com o navegador e filosofia local-first. Escolha uma ou duas para começar.</p>
+      </div>
+
+      <div class="horizon">
+        <div class="horizon-head">
+          <h3>Itens 7 a 12</h3>
+          <span class="badge h2">apostas de identidade</span>
+          <p>Maior esforço, maior diferenciação. Várias entregam valor sozinhas e se conectam bem entre si.</p>
+        </div>
+
+        <article class="idea" id="i7">
+          <div class="idea-top">
+            <span class="idea-num">7</span>
+            <h4>Renovar link expirado sem perder o que já foi baixado</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Links assinados de hosts e drives expiram em minutos ou horas. Hoje um 401/403/410 falha o download e reiniciar joga fora o parcial. XDM, MDM e Neat têm “refresh link”; o Cascade pode fazer melhor porque já fala com o navegador do usuário e tem um <code>.cascadepart</code> por offsets.</p>
+              <p><strong>Benefícios</strong>Economiza banda e tempo em arquivos grandes; resolve “pausei de madrugada, voltei à tarde”; vira um diferencial difícil de copiar sem a integração de navegador que o app já tem.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Ação <b>Renovar endereço</b> mantém o parcial e aceita um link novo capturado da mesma página/host ou colado pelo usuário; antes de trocar, faz um teste (tamanho, ETag/Last-Modified/digest, Content-Range) e só continua se for o mesmo arquivo; mostra claramente quando não há validadores suficientes e pede confirmação.</p>
+              <p><strong>Cuidados</strong>Cookies/referrer podem ser específicos do host; nunca abrir a página dentro do app (usar navegador padrão ou captura pelo host nativo); recusar se tamanho/validador divergirem em vez de corromper o parcial.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i1">1</a> (retomada), <a href="#i6">6</a> (extensão).</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i8">
+          <div class="idea-top">
+            <span class="idea-num">8</span>
+            <h4>Pacotes nativos + playlists e canais com histórico local</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Lotes, grabber, playlists e coleções viram dezenas ou centenas de linhas soltas. O vídeo usa <code>--no-playlist</code> fixo, então não dá para listar itens de uma playlist/canal nem manter um histórico local de “já baixei” para pegar só novidades. JDownloader, Gopeed e Varia mostram o valor de pacotes e playlists.</p>
+              <p><strong>Benefícios</strong>Progresso, tamanho e ações agregadas por pacote; playlists longas controláveis item a item; “baixar só novos” em canais/podcasts; base de UX para extração, pré-voo e automação por fila.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Pacote leve com nome/origem/pasta/fila/limite, exibido inline na lista única (sem segunda tela de LinkGrabber); playlist expandida em jobs individuais com archive local no estilo yt-dlp, editável; links avulsos com <code>&amp;list=</code> continuam sem playlist por padrão; opcional “baixar apenas itens novos”.</p>
+              <p><strong>Cuidados</strong>Migração de schema; limites de itens e respeito a rate limit; falha de um item não deve travar o pacote; não transformar em assinatura/gerenciador de mídia.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i3">3</a>, <a href="#i4">4</a>; habilita <a href="#i12">12</a>, <a href="#i14">14</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i9">
+          <div class="idea-top">
+            <span class="idea-num">9</span>
+            <h4>Regras por site, modo cortesia e credenciais mais seguras</h4>
+            <span class="badge effort-m">M/L</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Hoje as regras são globais: 16 conexões podem martelar um host pequeno, 429/503 não consultam <code>Retry-After</code>, e não há teto de conexões ou downloads por site. O proxy custom só é aplicado ao curl e ao yt-dlp — <code>LinkResolver</code>, grabber e probe de stream usam <code>QNetworkAccessManager</code> sem proxy. Cookies ficam em texto claro no SQLite mesmo depois de concluídos, e a UI não oferece Basic/Bearer ou cabeçalhos personalizados.</p>
+              <p><strong>Benefícios</strong>Menos bloqueios e falhas em file hosts/CDNs; download autenticado sem extensão; privacidade melhor; controle previsível por host, no espírito “modo cortesia”.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Perfil por host/domínio (máx. conexões, downloads simultâneos, intervalo mínimo, backoff, UA/Referer); reduzir agressividade automaticamente em 429/503; unificar proxy no QNAM; autenticação HTTP e editor de cabeçalhos com escopo por origem; limpar/expirar cookies após conclusão ou usar keyring opcional (com fallback); exibir “regra do site ativa” no detalhe.</p>
+              <p><strong>Cuidados</strong>Segredos nunca em logs/exportações; não vazar Authorization/Cookie em redirecionamento cross-origin; não criar gerente de contas de hosters; keyring é dependência nova — manter opcional.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i4">4</a> para settings/migrações; <a href="#i6">6</a> para captura de headers.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i10">
+          <div class="idea-top">
+            <span class="idea-num">10</span>
+            <h4>Perfis de banda, agenda por dias/fila e “modo carona”</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Existem limite global, limite por download e uma única janela diária “de/até”. Fora da janela, os itens ficam com o mesmo status “Pausado” de uma pausa manual, sem indicação de que foi o agendamento. Motrix, FDM, Varia e IDM oferecem perfis, agenda por dias e modos econômicos.</p>
+              <p><strong>Benefícios</strong>Chamadas, jogos e streaming sem lag; downloads noturnos mais rápidos; fila de fundo que não compete com a urgente; menos confusão sobre por que algo parou ou ficou lento.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Perfis (normal, carona, noturno) com limite, simultâneos e reserva de banda manual ou baseada no histórico local; agenda por dias da semana e múltiplas janelas; botão <b>Modo carona</b> no tray/barra; mostrar sempre “limite efetivo” e o motivo (perfil, agenda, reserva, regra do site); distinguir pausa agendada da manual.</p>
+              <p><strong>Cuidados</strong>Regra “menor limite vence” bem testada; DST e virada de dia; não virar um painel de configuração; nada de teste de velocidade em nuvem ou telemetria.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i3">3</a>, <a href="#i9">9</a> para regras por host.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i11">
+          <div class="idea-top">
+            <span class="idea-num">11</span>
+            <h4>Extensão viva: eventos, pastas pelo navegador e cookies renovados</h4>
+            <span class="badge effort-m">M/L</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O transporte entre app e extensão é estritamente pergunta-resposta. O popup não acompanha conclusão/falha nem a fila; o badge só mostra falha de conexão; cookies capturados não são renovados quando expiram no meio de uma fila longa. Além disso, clicar com Cascade em uma pasta MediaFire, release do GitHub, item do Archive.org ou repo do Hugging Face tenta baixar HTML/erro, porque a extensão não reconhece os provedores que o <code>LinkResolver</code> já suporta.</p>
+              <p><strong>Benefícios</strong>Controle e feedback no navegador; “resolver pasta” com um clique abre o fluxo de pacotes; menos falhas 401/403 em filas longas; base para notificações/badge opcionais sem conta nem nuvem.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Canal local autenticado de eventos app → extensão (long-poll/SSE em loopback, com fallback por polling); badge/notificações opcionais; pedido de cookies atuais quando um job falha por 401/403; nova rota de protocolo para resolver pasta/grab reutilizando o LinkResolver; encaminhar cookies/headers do navegador aos provedores privados; seleção múltipla de mídias sniffadas no popup.</p>
+              <p><strong>Cuidados</strong>Requer o host concorrente de <a href="#i6">6</a>; cuidado com ciclo de vida do MV3; regras de privacidade e SameSite; nunca logar tokens; provedores de terceiros mudam e têm rate limit; nada de CAPTCHA/DRM.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i6">6</a>; combina com <a href="#i8">8</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i12">
+          <div class="idea-top">
+            <span class="idea-num">12</span>
+            <h4>Extração segura de arquivos compactados</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Baixar arquivos compactados — inclusive multipartes — e ter que extrair manualmente é um dos fluxos que mais justificam um gerenciador dedicado (JDownloader, Gopeed e MDM oferecem). O Cascade hoje termina no arquivo.</p>
+              <p><strong>Benefícios</strong>Fluxo “baixar e estar pronto” para lotes de cenas, backups e datasets; alto valor percebido; combina com pacotes, Metalink e pré-voo; diferencial de segurança por ser explícito e contido.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Ação opt-in por pacote/download: listar o conteúdo antes, extrair ZIP/7z/tar e multipartes com ferramenta local (ou <code>libarchive</code> se disponível) para uma subpasta nova, manter o original por padrão e mostrar relatório de extraídos/recusados. Senha só na hora ou no keyring, nunca em lista padrão.</p>
+              <p><strong>Cuidados</strong>Segurança é o requisito principal: bloquear <b>Zip Slip</b> (<code>../</code>, caminhos absolutos), symlinks/hardlinks, bombs de descompressão, permissões executáveis e colisões; nunca apagar o original sem opt-in explícito; limite de tamanho e quantidade.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i8">8</a> para pacotes; <a href="#i4">4</a> para espaço em disco.</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="horizonte-3">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">06 · Horizonte 3</p>
+        <h2>Engine, alcance e polimento</h2>
+        <p class="section-intro">Frentes de maior fôlego ou de acabamento essencial para o Cascade parecer e ser um aplicativo Linux de primeira classe. Podem entrar em paralelo depois que a base estiver sólida.</p>
+      </div>
+
+      <div class="horizon">
+        <div class="horizon-head">
+          <h3>Itens 13 a 18</h3>
+          <span class="badge h3">médio e longo prazo</span>
+          <p>Algumas são apostas grandes de engine; outras são polimento de baixo risco com impacto direto em acessibilidade, idioma e distribuição.</p>
+        </div>
+
+        <article class="idea" id="i13">
+          <div class="idea-top">
+            <span class="idea-num">13</span>
+            <h4>Metalink e múltiplos espelhos por arquivo</h4>
+            <span class="badge effort-l">L</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O engine trabalha com uma única URL por download; se um espelho cai ou limita, o job sofre. aria2, KGet, FDM, uGet e DownThemAll! suportam Metalink/espelhos, e projetos grandes (ISOs, Debian, openSUSE) publicam manifestos com hashes e mirrors.</p>
+              <p><strong>Benefícios</strong>Resiliência a hosts fora do ar; maior vazão ao usar mais de uma origem; integridade embutida por hash; é o tipo de recurso que justifica um gerenciador dedicado. Sem precisar entrar em BitTorrent.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Ler Metalink v4/v3 (e <code>Link rel=duplicate</code>/<code>Digest</code> quando barato) extraindo arquivos, tamanhos, hashes e mirrors; duas fases: primeiro parse + verificação + escolha de espelho, depois distribuir segmentos entre mirrors; quarentena temporária de espelho lento/errado; exibir origem ativa e motivo de descarte.</p>
+              <p><strong>Cuidados</strong>É a maior mudança de engine da lista: só misturar origens com tamanho e validadores compatíveis; validar <code>Content-Range</code>; cookies/referrer por host; limitar fontes e tamanho do manifesto; permitir apenas http/https/ftp (nada de <code>file:</code> ou P2P).</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i2">2</a> (checksum) e <a href="#i4">4</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i14">
+          <div class="idea-top">
+            <span class="idea-num">14</span>
+            <h4>Mídia completa: HLS/DASH com áudio/legendas e presets de yt-dlp</h4>
+            <span class="badge effort-m">M/L</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O <code>runStreamProbe</code> só interpreta variantes de vídeo; não lê <code>EXT-X-MEDIA</code> (áudio/legendas) nem faixas de áudio em DASH. O <code>parseVideoJson</code> ignora <code>subtitles</code>, <code>auto-captions</code>, capítulos, entradas de playlist e faixas de áudio; legendas embutidas usam sempre “todas as línguas”. O popup no navegador baixa o manifesto sem escolher áudio/legenda.</p>
+              <p><strong>Benefícios</strong>Escolher idioma de legenda e faixa de áudio; arquivos menores (só áudio ou só a legenda desejada); paridade entre popup, menu flutuante e app; playlists selecionáveis (com <a href="#i8">8</a>); mais acessibilidade e controle sem flags cruas.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Parse completo de HLS/DASH e de mais metadados do yt-dlp; presets opinativos (“Compatível” H.264/AAC, “Arquivo”, “Só áudio”) e formatos de áudio além de MP3 (M4A, Opus, FLAC, WAV quando fizer sentido); seleção de legendas (embutir ou sidecar), faixas e itens de playlist; mostrar quando algo exigiria recodificação.</p>
+              <p><strong>Cuidados</strong>Matriz de codecs/ffmpeg instalados; flags do yt-dlp mudam; probes ficam mais lentos (reforça <a href="#i6">6</a>); DRM/CENC e lives ficam fora; não virar editor de vídeo — só remux/embed/extração suportada.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i6">6</a>; <a href="#i8">8</a> para playlists.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i15">
+          <div class="idea-top">
+            <span class="idea-num">15</span>
+            <h4>CLI local e integração real com o desktop</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O binário só reconhece <code>--background</code>, <code>--version</code> e <code>--help</code>; o <code>.desktop</code> declara <code>Exec=cascade %f</code>, mas arquivos/URLs passados como argumento são ignorados. A segunda instância só envia <code>show</code> ao servidor local. Scripts, atalhos, RSS e “Abrir com” não têm como falar com o Cascade.</p>
+              <p><strong>Benefícios</strong>Automação local sem daemon nem porta de rede; “Abrir com Cascade” funciona; atalhos do Omarchy e scripts podem enfileirar downloads; base para ações no launcher e para o empacotamento Linux.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Socket Unix local com permissões do usuário e verificação de par UID (<code>SO_PEERCRED</code>); subcomandos <code>add</code>, <code>list/status</code>, <code>pause</code>, <code>resume</code>, <code>remove</code>, <code>batch</code>, com <code>--json</code> e <code>--paused</code>; encaminhar URLs/arquivos para a instância já aberta; opcional pasta monitorada onde soltar <code>.txt</code>/<code>.url</code>; ajuda e códigos de saída estáveis.</p>
+              <p><strong>Cuidados</strong>Superfície pequena e local: nada de RPC em rede, web UI ou API remota; não incluir cookies/segredos em saídas; versão estável de JSON; não bloquear o event loop; não duplicar lógica de <code>addBatchText</code>.</p>
+              <p class="deps"><b>Depende de:</b> nada; habilita ações do <a href="#i18">18</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i16">
+          <div class="idea-top">
+            <span class="idea-num">16</span>
+            <h4>Busca avançada, ordenação, histórico arquivado e estatísticas locais</h4>
+            <span class="badge effort-m">M/L</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>A busca cobre só nome/URL; a lista não ordena por coluna; “Limpar concluídos” apaga o registro definitivamente, então o Cascade esquece onde baixou e o que já baixou — a detecção de duplicata só olha os registros ainda na lista. Não há filtros por host/status/data, retenção nem estatísticas.</p>
+              <p><strong>Benefícios</strong>Listas grandes navegáveis; histórico consultivo com caminho, data e resultado; saber se um arquivo já foi baixado mesmo após limpar a lista; resumo local opcional (total baixado, por host) sem telemetria; ações em lote e exportar/importar fila com redação de segredos.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Ordenação clicável e filtros estruturados (host, status, categoria, período, tamanho); contador de resultados filtrados; distinção entre limpar a lista e apagar/arquivar histórico; retenção configurável; “já baixado antes” e reabrir/baixar novamente; export/import JSON versionado sem cookies por padrão; seleção múltipla com ações em lote.</p>
+              <p><strong>Cuidados</strong>Nunca confundir limpeza de histórico com exclusão de arquivo do disco; limpar metadados sensíveis guardados no campo <code>request</code>; índices e performance com milhares de linhas; migração via <a href="#i4">4</a>.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i3">3</a>, <a href="#i4">4</a>; combina com <a href="#i2">2</a>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i17">
+          <div class="idea-top">
+            <span class="idea-num">17</span>
+            <h4>Acessibilidade, aparência adaptável e idiomas</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>Os controles customizados (<code>AppButton</code>, <code>AppIconButton</code>, <code>AppSwitch</code>, <code>NavItem</code>) são <code>Item</code> com <code>TapHandler</code>: não participam do foco por Tab nem expõem <code>Accessible.*</code>. Sidebar, menu de contexto, inspetor e ações de copiar dependem do mouse. Só há catálogos en/pt-BR e não existem escala de texto, densidade ou redução de movimento.</p>
+              <p><strong>Benefícios</strong>Operação completa por teclado e leitor de tela; conforto visual em HiDPI/baixa luz; mais idiomas do Omarchy; acabamento consistente em toda a UI — sem mudar o visual padrão que você já gosta.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Foco visível/Tab, papéis e nomes acessíveis, atalhos extras (sidebar, filtros, pausar/retomar tudo, Home/End/PageUp/Down) e atualização do diálogo de ajuda; tokens opcionais de escala de fonte, densidade, contraste e movimento reduzido com padrão “Seguir Omarchy”; extrair literais e unidades para i18n, novos catálogos, revisão de RTL/bidi em URLs e caminhos.</p>
+              <p><strong>Cuidados</strong>Substituir <code>TapHandler</code> sem quebrar clique/arraste; não prender foco em Popups; migrar espaçamentos em fases; o teste que exige toda string em <code>en.json</code> precisa acompanhar cada extração.</p>
+              <p class="deps"><b>Depende de:</b> nada; pode ser fatiado por entrega.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="idea" id="i18">
+          <div class="idea-top">
+            <span class="idea-num">18</span>
+            <h4>Empacotamento e presença Linux de primeira classe</h4>
+            <span class="badge effort-m">M</span>
+            <span class="badge impact-high">alto impacto</span>
+          </div>
+          <div class="idea-body">
+            <div>
+              <p><strong>Por que</strong>O CMake instala binários, <code>.desktop</code>, ícone e licença, mas não há AppStream/metainfo, man page, completions, PKGBUILD nem <code>install.sh --uninstall</code>. O <code>.desktop</code> não tem ações, MIME types ou autostart opcional em background; o instalador só fala inglês e não oferece remoção limpa.</p>
+              <p><strong>Benefícios</strong>Descoberta e metadados corretos em desktops; instalação/remoção reproduzíveis para Omarchy/Arch; ações rápidas no launcher (“Novo download”, “Pausar todos”, “Retomar todos”, “Abrir pasta”); base para pacote oficial; presença mais profissional sem inflar dependências.</p>
+            </div>
+            <div class="side">
+              <p><strong>Como entra</strong>Metainfo AppStream com screenshots/licença; <code>.desktop</code> com <code>Actions</code> e <code>MimeType</code> suportados; man page, completions (dependem da CLI de <a href="#i15">15</a>); PKGBUILD; <code>--uninstall</code> e checagem de dependências no <code>install.sh</code>; autostart XDG opcional rodando <code>--background</code>, desligado por padrão.</p>
+              <p><strong>Cuidados</strong>Convenções de pacote Arch/Omarchy; ações do launcher precisam da instância única/CLI; autostart consome recursos — precisa ser explícito e fácil de desligar; evitar dependências novas.</p>
+              <p class="deps"><b>Depende de:</b> <a href="#i15">15</a> para ações completas.</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="mapa">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">07 · Visão consolidada</p>
+        <h2>Mapa de prioridade e sequência</h2>
+        <p class="section-intro">Uma leitura única para comparar esforço, impacto e dependências antes de escolher o recorte da primeira entrega.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="map">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Iniciativa</th>
+              <th>Horizonte</th>
+              <th>Esforço</th>
+              <th>Impacto</th>
+              <th>Depende de</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>1</td><td class="name" data-label="Iniciativa">Retomar de verdade (retry inteligente)</td><td data-label="Horizonte">1</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>2</td><td class="name" data-label="Iniciativa">Integridade com recibo local</td><td data-label="Horizonte">1</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>3</td><td class="name" data-label="Iniciativa">Fila real: prioridade, reordenação, pausa global</td><td data-label="Horizonte">1</td><td data-label="Esforço"><span class="badge effort-s">S/M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>4</td><td class="name" data-label="Iniciativa">Espaço em disco, pré-alocação e migração</td><td data-label="Horizonte">1</td><td data-label="Esforço"><span class="badge effort-s">S/M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>5</td><td class="name" data-label="Iniciativa">Ações ao concluir + não dormir</td><td data-label="Horizonte">1</td><td data-label="Esforço"><span class="badge effort-s">S/M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">8 (completo)</td></tr>
+            <tr><td>6</td><td class="name" data-label="Iniciativa">Extensão confiável e transparente</td><td data-label="Horizonte">1</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>7</td><td class="name" data-label="Iniciativa">Renovar link expirado com retomada</td><td data-label="Horizonte">2</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">1, 6</td></tr>
+            <tr><td>8</td><td class="name" data-label="Iniciativa">Pacotes nativos + playlists e canais</td><td data-label="Horizonte">2</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">3, 4</td></tr>
+            <tr><td>9</td><td class="name" data-label="Iniciativa">Regras por site + cortesia + credenciais</td><td data-label="Horizonte">2</td><td data-label="Esforço"><span class="badge effort-m">M/L</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">4, 6</td></tr>
+            <tr><td>10</td><td class="name" data-label="Iniciativa">Perfis de banda + agenda + modo carona</td><td data-label="Horizonte">2</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">3, 9</td></tr>
+            <tr><td>11</td><td class="name" data-label="Iniciativa">Extensão viva: eventos, pastas, cookies</td><td data-label="Horizonte">2</td><td data-label="Esforço"><span class="badge effort-m">M/L</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">6, 8</td></tr>
+            <tr><td>12</td><td class="name" data-label="Iniciativa">Extração segura de compactados</td><td data-label="Horizonte">2</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">4, 8</td></tr>
+            <tr><td>13</td><td class="name" data-label="Iniciativa">Metalink e múltiplos espelhos</td><td data-label="Horizonte">3</td><td data-label="Esforço"><span class="badge effort-l">L</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">2, 4</td></tr>
+            <tr><td>14</td><td class="name" data-label="Iniciativa">Mídia completa: HLS/DASH e presets yt-dlp</td><td data-label="Horizonte">3</td><td data-label="Esforço"><span class="badge effort-m">M/L</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">6, 8</td></tr>
+            <tr><td>15</td><td class="name" data-label="Iniciativa">CLI local + integração com desktop</td><td data-label="Horizonte">3</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>16</td><td class="name" data-label="Iniciativa">Busca avançada, histórico e estatísticas locais</td><td data-label="Horizonte">3</td><td data-label="Esforço"><span class="badge effort-m">M/L</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">3, 4</td></tr>
+            <tr><td>17</td><td class="name" data-label="Iniciativa">Acessibilidade, aparência e idiomas</td><td data-label="Horizonte">3</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">—</td></tr>
+            <tr><td>18</td><td class="name" data-label="Iniciativa">Empacotamento Linux de primeira classe</td><td data-label="Horizonte">3</td><td data-label="Esforço"><span class="badge effort-m">M</span></td><td data-label="Impacto">alto</td><td class="dep" data-label="Depende de">15</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="sequence" aria-label="Sequência sugerida">
+        <b>Sequência sugerida</b>
+        <span class="step">1 Retomar</span><span class="arrow">›</span>
+        <span class="step">2 Integridade</span><span class="arrow">›</span>
+        <span class="step">3 Fila</span><span class="arrow">›</span>
+        <span class="step">4 Disco + migração</span><span class="arrow">›</span>
+        <span class="step">5 Noite tranquila</span><span class="arrow">›</span>
+        <span class="step">6 Extensão confiável</span><span class="arrow">›</span>
+        <span class="step">7 Renovar link</span><span class="arrow">›</span>
+        <span class="step">8 Pacotes + playlists</span><span class="arrow">›</span>
+        <span class="step">9 Regras por site</span><span class="arrow">›</span>
+        <span class="step">11 Extensão viva</span><span class="arrow">›</span>
+        <span class="step">12 Extração</span><span class="arrow">›</span>
+        <span class="step">13–18 conforme apetite</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="fora">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">08 · Limites</p>
+        <h2>O que não vamos fazer (agora)</h2>
+        <p class="section-intro">A pesquisa também mapeou recursos de concorrentes que seriam populares, mas que conflitam com a filosofia do Cascade. Deixá-los fora é parte do plano.</p>
+      </div>
+      <div class="avoid-grid">
+        <div class="avoid"><b>BitTorrent, magnet e seeding</b><span>Outro protocolo, upload, NAT, portas e segundo motor de rede. O Metalink sem P2P já entrega “múltiplas fontes + hashes”.</span></div>
+        <div class="avoid"><b>Contas de hosters, assinaturas e CAPTCHA</b><span>Contra “no accounts” e cria passivo de segurança. Reformulamos como cookies/headers locais e sessão do navegador, com escopo por origem.</span></div>
+        <div class="avoid"><b>Controle remoto, web UI, servidor/Docker</b><span>Exige daemon, porta e identidade remota. A automação fica local via CLI/socket Unix e lista de URLs.</span></div>
+        <div class="avoid"><b>IA, MCP, agentes e “download por linguagem natural”</b><span>Explicitamente contra “no AI”. Não há reformulação; fica fora.</span></div>
+        <div class="avoid"><b>Telemetria, analytics e teste de velocidade em nuvem</b><span>Contra “no telemetry”. Limites e reserva de banda usam valores manuais ou o histórico local.</span></div>
+        <div class="avoid"><b>Plugins/extensões JS e marketplace</b><span>Traz runtime JS, código de terceiros e supply chain para dentro do app. A extensão de navegador já é a única ponte.</span></div>
+        <div class="avoid"><b>Player, conversão de mídia e antivírus em nuvem</b><span>Web view/player/transcodificador pesado e envio de arquivos/hashes a terceiros. Presets usam yt-dlp/ffmpeg e o sistema abre o arquivo.</span></div>
+        <div class="avoid"><b>Event Scripter / plataforma de automação interna</b><span>Viraria uma linguagem dentro do app. Preferimos ações declarativas por fila e comando externo com vetor de argumentos.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="fontes">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">09 · Método e fontes</p>
+        <h2>Como este plano foi montado</h2>
+        <p class="section-intro">Quatro agentes exploraram o código e o cenário externo em paralelo. Consolidei os achados, removi duplicatas e cortei o que conflita com a filosofia do app.</p>
+      </div>
+      <div class="method">
+        <div><b>Engine e backend</b><span><code>downloadengine.*</code>, <code>backend.*</code>, <code>ipcserver.*</code>, <code>linkresolver.*</code>, testes e schema.</span></div>
+        <div><b>Extensão e captura</b><span><code>extension/src/**</code>, native host, IPC, captura, cookies, sniffing, vídeo e popup.</span></div>
+        <div><b>UI e plataforma</b><span>QML completo, tema, tradução, tray, diálogos, <code>install.sh</code>, empacotamento e testes.</span></div>
+        <div><b>Cenário competitivo</b><span>IDM, FDM, JDownloader, Motrix, aria2, XDM, Varia, Parabolic, Gopeed, KGet e outros.</span></div>
+      </div>
+      <p class="small muted">A análise considerou a árvore de trabalho atual, incluindo as alterações ainda não commitadas em <code>src/downloadengine.*</code>, <code>src/backend.cpp</code>, <code>src/Main.qml</code>, i18n e testes. Nenhum arquivo do aplicativo foi alterado durante a pesquisa; as capturas de gradiente em <code>assets/</code> vem de uma cópia temporária do build. Datas, tamanhos e referências de arquivo foram conferidos no estado atual.</p>
+      <ul class="sources">
+        <li><a href="https://www.internetdownloadmanager.com/features2.html">IDM — recursos</a></li>
+        <li><a href="https://www.internetdownloadmanager.com/support/idm-scheduler/idm_scheduler.html">IDM — agendador</a></li>
+        <li><a href="https://www.freedownloadmanager.org/features.htm">Free Download Manager — recursos</a></li>
+        <li><a href="https://jdownloader.org/home/features">JDownloader — recursos</a></li>
+        <li><a href="https://motrix.app/features/">Motrix — recursos</a></li>
+        <li><a href="https://www.motrix.app/manual/speed-limits">Motrix — limites de velocidade</a></li>
+        <li><a href="https://aria2.github.io/manual/en/html/README.html">aria2 — manual</a></li>
+        <li><a href="https://xtremedownloadmanager.com/guide/refresh-link">XDM — refresh link</a></li>
+        <li><a href="https://xtremedownloadmanager.com/wiki/verify-checksum">XDM — verificação de checksum</a></li>
+        <li><a href="https://giantpinkrobots.github.io/varia/">Varia — recursos</a></li>
+        <li><a href="https://github.com/NickvisionApps/Parabolic">Parabolic — yt-dlp</a></li>
+        <li><a href="https://github.com/GopeedLab/gopeed">Gopeed — recursos</a></li>
+        <li><a href="https://apps.kde.org/kget">KGet — recursos</a></li>
+        <li><a href="https://wiki.debian.org/Metalink">Debian Wiki — Metalink</a></li>
+        <li><a href="https://yt-dlp.net/guides/download-playlist">yt-dlp — playlists e archive</a></li>
+        <li><a href="https://www.freedesktop.org/software/systemd/man/latest/systemd-inhibit.html">systemd-inhibit — manual</a></li>
+        <li><a href="https://systemd.io/INHIBITOR_LOCKS/">systemd — inhibitor locks</a></li>
+        <li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Path_Traversal_Prevention_Cheat_Sheet.html">OWASP — path traversal</a></li>
+        <li><a href="https://www.gnu.org/software/tar/manual/html_section/Security.html">GNU tar — segurança na extração</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="aprovacao">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">10 · Próximo passo</p>
+        <h2>O que preciso saber para seguir</h2>
+        <p class="section-intro">Nada será implementado antes do seu “pode ir”. Estas são as decisões que destravam o trabalho.</p>
+      </div>
+      <div class="decision-box">
+        <h3>Para aprovar</h3>
+        <ol class="decision-list">
+          <li>
+            <b>Barrinhas em gradiente: sólida ou removida?</b>
+            <span>Minha recomendação é a <strong>cor sólida de acento</strong> (opção 2), aplicada aos 3 arquivos QML do app e aos 2 pontos de estilo da extensão. Se preferir, removo todas as faixas; ou fazemos o híbrido (sólida em diálogos/popup, removida em menus de 1 px).</span>
+          </li>
+          <li>
+            <b>Qual recorte do Horizonte 1 para a primeira entrega?</b>
+            <span>Sugestão: começar por <strong>1 Retomar</strong>, <strong>2 Integridade</strong>, <strong>3 Fila</strong> e <strong>4 Disco/migração</strong>. Os itens <strong>5 Noite tranquila</strong> e <strong>6 Extensão confiável</strong> podem entrar na sequência logo depois, ou já no primeiro pacote se você quiser o Horizonte 1 completo.</span>
+          </li>
+          <li>
+            <b>Qual aposta do Horizonte 2 quer detalhar primeiro?</b>
+            <span>As mais fortes são <strong>7 Renovar link expirado</strong> (muito ligado à extensão), <strong>8 Pacotes + playlists</strong> (base para muita coisa) e <strong>9 Regras por site + credenciais</strong> (dor real de hosts/CDNs). <strong>10 Modo carona</strong>, <strong>11 Extensão viva</strong> e <strong>12 Extração segura</strong> são excelentes na sequência.</span>
+          </li>
+          <li>
+            <b>Quer que eu transforme o recorte aprovado em especificação antes de codar?</b>
+            <span>Posso abrir cada item escolhido em tarefas pequenas com arquivos, critérios de aceite, casos de teste e ordem de commits — mantendo suas alterações locais intactas e sem tocar no código até o seu sinal verde.</span>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap footer-inner">
+    <span>Cascade · Plano de expansão · 14 dez 2026</span>
+    <span>Documento local · nenhum arquivo do aplicativo foi modificado</span>
+  </div>
+</footer>
+</body>
+</html>

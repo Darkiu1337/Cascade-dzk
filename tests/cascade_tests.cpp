@@ -509,6 +509,57 @@ private slots:
         QCOMPARE(file.readAll(), payload);
     }
 
+    void engineHonorsGlobalSpeedLimit() {
+        QTemporaryDir dir;
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray payload = server.payload();
+
+        DownloadEngine engine;
+        QThread thread;
+        engine.moveToThread(&thread);
+        auto stopEngine = qScopeGuard([&] {
+            if (thread.isRunning()) {
+                QMetaObject::invokeMethod(&engine, &DownloadEngine::shutdown, Qt::BlockingQueuedConnection);
+                thread.quit();
+                thread.wait(3000);
+            }
+        });
+        QSignalSpy completed(&engine, &DownloadEngine::completed);
+        QSignalSpy failed(&engine, &DownloadEngine::failed);
+        QSignalSpy progress(&engine, &DownloadEngine::progress);
+        thread.start();
+
+        DownloadSpec spec;
+        spec.id = "limit-test";
+        spec.url = QStringLiteral("http://127.0.0.1:%1/file.bin").arg(server.serverPort());
+        spec.saveDir = dir.path();
+        spec.fileName = "limited.bin";
+        spec.size = payload.size();
+        spec.connections = 4;
+
+        const qint64 limit = 1024 * 1024;
+        QMetaObject::invokeMethod(&engine, [&engine, limit] { engine.setGlobalSpeedLimit(limit); },
+                                  Qt::QueuedConnection);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        QMetaObject::invokeMethod(&engine, [&engine, spec] { engine.enqueue(spec); }, Qt::QueuedConnection);
+        QTRY_VERIFY_WITH_TIMEOUT(completed.count() > 0 || failed.count() > 0, 15000);
+        QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.first().at(1).toString()));
+
+        // 2 MiB at 1 MiB/s has to take about two seconds. A bursty limiter had
+        // finished this in a fraction of the time and then gone quiet.
+        QVERIFY2(elapsed.elapsed() >= 1400, qPrintable(QStringLiteral("finished in %1 ms").arg(elapsed.elapsed())));
+        double peak = 0;
+        for (const QList<QVariant> &signal : progress)
+            peak = qMax(peak, signal.at(3).toDouble());
+        QVERIFY2(peak <= limit * 1.25, qPrintable(QStringLiteral("peak %1 B/s").arg(peak)));
+
+        QFile file(dir.path() + "/limited.bin");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
+    }
+
     void engineRejectsHttp4xxErrors() {
         QTemporaryDir data, config;
         qputenv("CASCADE_DATA_DIR", data.path().toUtf8());

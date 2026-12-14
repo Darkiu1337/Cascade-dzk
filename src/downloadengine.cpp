@@ -29,6 +29,15 @@ constexpr qint64 kProgressMs = 400;        // calm UI refresh rate (2.5 Hz)
 constexpr qint64 kCheckpointMs = 1500;     // resume state on disk
 constexpr int kMaxProbeAttempts = 5;
 constexpr qint64 kFsyncEveryMs = 15000;
+// The speed limiter hands out byte budgets in small slices instead of letting
+// libcurl burst a whole second at a time, so the rate stays flat and honest.
+constexpr double kLimitBurstSeconds = 0.02;
+constexpr qint64 kLimitMinBurst = 32 * 1024;
+
+double limitBurst(qint64 rate) {
+    return qMax<double>(static_cast<double>(kLimitMinBurst),
+                        static_cast<double>(rate) * kLimitBurstSeconds);
+}
 
 double smoothSpeed(double current, double sample) {
     if (sample < 0.0)
@@ -268,7 +277,8 @@ void DownloadEngine::setSpeedLimit(const QString &id, qint64 bytesPerSecond) {
     if (!job)
         return;
     job->speedLimit = qMax<qint64>(0, bytesPerSecond);
-    applyHostLimit(job);
+    job->limitTokens = job->speedLimit > 0 ? qMin(job->limitTokens, limitBurst(job->speedLimit)) : 0;
+    resumeLimitPaused();
 }
 
 void DownloadEngine::setConnectionCount(const QString &id, int connections) {
@@ -289,8 +299,8 @@ void DownloadEngine::setConnectionCount(const QString &id, int connections) {
 
 void DownloadEngine::setGlobalSpeedLimit(qint64 bytesPerSecond) {
     m_globalLimit = qMax<qint64>(0, bytesPerSecond);
-    for (Job *job : m_jobs)
-        applyHostLimit(job);
+    m_globalTokens = m_globalLimit > 0 ? qMin(m_globalTokens, limitBurst(m_globalLimit)) : 0;
+    resumeLimitPaused();
 }
 
 void DownloadEngine::shutdown() {
@@ -825,7 +835,6 @@ bool DownloadEngine::spawnLimb(Job *job, int index) {
         curl_easy_setopt(easy, CURLOPT_HTTPHEADER, limb->headers);
     curl_easy_setopt(easy, CURLOPT_PRIVATE, limb);
 
-    applyHostLimit(job);
     if (curl_multi_add_handle(m_multi, easy) != CURLM_OK) {
         dropLimb(job, limb);
         return false;
@@ -962,7 +971,6 @@ size_t DownloadEngine::writeTrampoline(char *data, size_t size, size_t count, vo
 
 size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb *limb) {
     const size_t bytes = size * count;
-    limb->bytes += static_cast<qint64>(bytes);
     if (limb->probe) {
         // Headers have arrived; the body is not needed for a probe, and a
         // server that ignores Range would otherwise send the whole file.
@@ -986,6 +994,13 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
         limb->trimmed = true;
         return 0;
     }
+    // Pause until the token bucket can pay for this chunk. libcurl re-delivers
+    // the same buffer after curl_easy_pause(CURLPAUSE_CONT), so nothing is lost.
+    if (!takeLimitBudget(job, static_cast<qint64>(bytes))) {
+        limb->limitPaused = true;
+        return CURL_WRITEFUNC_PAUSE;
+    }
+    limb->bytes += static_cast<qint64>(bytes);
     size_t take = bytes;
     if (segment.end >= 0) {
         const qint64 room = segment.end - segment.pos;
@@ -1169,26 +1184,55 @@ void DownloadEngine::prepareFile(Job *job, bool resume) {
 // ---------------------------------------------------------------------------
 // Speed, progress, checkpoints.
 
-void DownloadEngine::applyHostLimit(Job *job) {
-    if (!job)
+void DownloadEngine::refillLimitBuckets() {
+    const qint64 moment = now();
+    if (m_lastRefill == 0) {
+        m_lastRefill = moment;
         return;
-    int active = 0;
-    for (const Job *other : m_jobs)
-        for (const Limb *limb : other->limbs)
-            if (!limb->probe)
-                ++active;
-    qint64 perJob = job->speedLimit > 0 ? job->speedLimit / qMax(1, job->target) : 0;
-    qint64 perGlobal = m_globalLimit > 0 ? m_globalLimit / qMax(1, active) : 0;
-    qint64 cap = 0;
-    if (perJob > 0 && perGlobal > 0)
-        cap = qMin(perJob, perGlobal);
-    else
-        cap = qMax(perJob, perGlobal);
-    for (Limb *limb : job->limbs) {
-        if (limb->probe || !limb->easy)
-            continue;
-        curl_easy_setopt(limb->easy, CURLOPT_MAX_RECV_SPEED_LARGE,
-                         cap > 0 ? static_cast<curl_off_t>(qMax<qint64>(1024, cap)) : 0);
+    }
+    const double seconds = static_cast<double>(qMax<qint64>(0, moment - m_lastRefill)) / 1000.0;
+    m_lastRefill = moment;
+    if (seconds <= 0.0)
+        return;
+    m_globalTokens = m_globalLimit > 0
+                         ? qMin(limitBurst(m_globalLimit),
+                                m_globalTokens + static_cast<double>(m_globalLimit) * seconds)
+                         : 0.0;
+    for (Job *job : m_jobs) {
+        job->limitTokens = job->speedLimit > 0
+                               ? qMin(limitBurst(job->speedLimit),
+                                      job->limitTokens + static_cast<double>(job->speedLimit) * seconds)
+                               : 0.0;
+    }
+}
+
+bool DownloadEngine::takeLimitBudget(Job *job, qint64 bytes) {
+    if (job->speedLimit <= 0 && m_globalLimit <= 0)
+        return true;
+    if (job->speedLimit > 0 && job->limitTokens < static_cast<double>(bytes))
+        return false;
+    if (m_globalLimit > 0 && m_globalTokens < static_cast<double>(bytes))
+        return false;
+    if (job->speedLimit > 0)
+        job->limitTokens -= static_cast<double>(bytes);
+    if (m_globalLimit > 0)
+        m_globalTokens -= static_cast<double>(bytes);
+    return true;
+}
+
+void DownloadEngine::resumeLimitPaused() {
+    for (Job *job : m_jobs) {
+        const bool jobReady = job->speedLimit <= 0 || job->limitTokens > 0.0;
+        for (Limb *limb : job->limbs) {
+            if (!limb->limitPaused || !limb->easy)
+                continue;
+            if (m_globalLimit > 0 && m_globalTokens <= 0.0)
+                continue;
+            if (!jobReady)
+                continue;
+            limb->limitPaused = false;
+            curl_easy_pause(limb->easy, CURLPAUSE_CONT);
+        }
     }
 }
 
@@ -1231,6 +1275,8 @@ void DownloadEngine::writeCheckpoint(Job *job) {
 void DownloadEngine::tick() {
     if (!m_multi)
         return;
+    refillLimitBuckets();
+    resumeLimitPaused();
     int running = 0;
     curl_multi_perform(m_multi, &running);
     handleMessages();
@@ -1295,9 +1341,6 @@ void DownloadEngine::tick() {
         for (Job *job : m_jobs)
             if (job && !job->paused && !job->canceled)
                 emitProgress(job);
-        for (Job *job : m_jobs)
-            if (job && !job->paused && !job->canceled)
-                applyHostLimit(job);
     }
     if (moment - m_lastCheckpoint >= kCheckpointMs) {
         m_lastCheckpoint = moment;

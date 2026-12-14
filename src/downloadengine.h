@@ -111,6 +111,7 @@ private:
         QByteArray statusLine;
         QHash<QByteArray, QByteArray> responseHeaders;
         qint64 bytes = 0;
+        bool limitPaused = false;
     };
 
     struct Job {
@@ -154,6 +155,7 @@ private:
         bool fsyncPending = false;
         bool disableRanges = false;
         qint64 lastFsync = 0;
+        double limitTokens = 0;
     };
 
     void tick();
@@ -173,7 +175,9 @@ private:
     void failJob(Job *job, const QString &message);
     void removeJob(Job *job);
     void emitProgress(Job *job);
-    void applyHostLimit(Job *job);
+    void refillLimitBuckets();
+    void resumeLimitPaused();
+    bool takeLimitBudget(Job *job, qint64 bytes);
     void applyProxy(CURL *easy, const DownloadSpec &spec) const;
     QString uniquePath(const QString &directory, const QString &fileName) const;
     QString sanitizeName(const QString &name) const;
@@ -192,6 +196,8 @@ private:
     QHash<CURL *, Limb *> m_limbs;
     QTimer *m_timer = nullptr;
     qint64 m_globalLimit = 0;
+    double m_globalTokens = 0;
+    qint64 m_lastRefill = 0;
     qint64 m_lastProgressEmit = 0;
     qint64 m_lastCheckpoint = 0;
     bool m_running = false;
