@@ -1,9 +1,13 @@
 import { setDocumentLanguage, t } from '../shared/i18n';
 import { api, sendInternal } from '../shared/api';
+import { capabilityAllowed, capabilityDenied, markCapabilityDenied } from '../shared/capabilities';
+import { isTransportErrorCode } from '../shared/correlator';
 import { icons, cascadeMark } from '../shared/icons';
+import { isFolderUrl } from '../shared/folders';
 import { type MediaItem, type StreamFamily, groupStreams, humanSize, variantLabel } from '../shared/media';
-import type { ActionResult, ConnectionInfo, PopupState } from '../shared/messages';
-import type { BatchKind } from '../shared/protocol';
+import type { ActionResult, ConnectionInfo, PopupState, QueueResult, ResolveFolderResult } from '../shared/messages';
+import type { BatchKind, ControlAction, QueueItem, QueueSummary } from '../shared/protocol';
+import { classifyQueueReply, nextQueueRetryDelay, QUEUE_POLL_MS, type QueueStatus as PollStatus, shouldPollQueue } from '../shared/queue-poll';
 import { STATE_KEY, normalizeState } from '../shared/settings';
 import { applyTheme } from '../shared/theme';
 
@@ -25,6 +29,14 @@ let state: PopupState | null = null;
 let busy = false;
 /** The rendition picked in each stream's row (by family key); the best one otherwise. */
 const chosen = new Map<string, string>();
+
+type QueueStatus = PollStatus;
+let queue: QueueSummary | null = null;
+let queueStatus: QueueStatus = 'unknown';
+let queueTimer: ReturnType<typeof setTimeout> | undefined;
+let queueInFlight = false;
+let queueRetryDelay = QUEUE_POLL_MS;
+let popupClosed = false;
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -62,7 +74,10 @@ function alertCard(c: ConnectionInfo): string {
     <span class="ic">${icons.alert(18)}</span><b>${title}</b>
     <p>${hint}${c.error ? `<br><span class="small">${esc(t('details', c.error))}</span>` : ''}</p>
     <div class="actions">
-      ${missing ? '' : `<button class="btn primary" data-act="launch">${icons.external(14)}${t('startCascade')}</button>`}
+      ${missing
+        ? `<button class="btn primary" data-act="repair">${icons.external(14)}${t('openCascade')}</button>`
+        : `<button class="btn primary" data-act="launch">${icons.external(14)}${t('startCascade')}</button>
+           <button class="btn" data-act="repair">${icons.external(14)}${t('openCascade')}</button>`}
       <button class="btn" data-act="retry">${icons.refresh(14)}${t('retry')}</button>
     </div>
   </section>`;
@@ -110,10 +125,122 @@ function mediaSection(media: MediaItem[]): string {
       }</div>`;
 }
 
+// ---- queue UI -----------------------------------------------------------------
+
+function queueStatusLabel(status: string): string {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'downloading':
+    case 'active':
+    case 'running':
+      return t('queueStatusDownloading');
+    case 'probing':
+      return t('queueStatusProbing');
+    case 'queued':
+    case 'waiting':
+      return t('queueStatusQueued');
+    case 'paused':
+      return t('queueStatusPaused');
+    case 'completed':
+    case 'complete':
+    case 'done':
+      return t('queueStatusCompleted');
+    case 'failed':
+    case 'error':
+      return t('queueStatusFailed');
+    default:
+      return status;
+  }
+}
+
+function queueKindIcon(kind: string): string {
+  switch (String(kind ?? '').toLowerCase()) {
+    case 'audio':
+      return icons.audio(16);
+    case 'video':
+    case 'stream':
+    case 'hls':
+    case 'dash':
+      return icons.film(16);
+    case 'image':
+      return icons.image(16);
+    case 'archive':
+    case 'package':
+    case 'folder':
+      return icons.folder(16);
+    default:
+      return icons.download(16);
+  }
+}
+
+function queueButtons(item: QueueItem, controlAllowed: boolean): string {
+  if (!controlAllowed) return '';
+  const status = String(item.status ?? '').toLowerCase();
+  const active = status === 'downloading' || status === 'probing' || status === 'active' || status === 'running';
+  const resumable = status === 'paused' || status === 'queued' || status === 'waiting';
+  const failed = status === 'failed' || status === 'error';
+  const completed = status === 'completed' || status === 'complete' || status === 'done';
+  const btn = (action: ControlAction, icon: string, label: string) =>
+    `<button class="btn ghost icon" data-act="queue" data-action="${action}" data-id="${esc(item.id)}" title="${esc(label)}" aria-label="${esc(label)}">${icon}</button>`;
+  let out = '';
+  if (active) out += btn('pause', icons.pause(14), t('queuePause'));
+  else if (failed) out += btn('resume', icons.play(14), t('queueRetry'));
+  else if (resumable) out += btn('resume', icons.play(14), t('queueResume'));
+  if (!completed) out += btn('remove', icons.close(14), t('queueCancel'));
+  if (completed) out += btn('open', icons.external(14), t('queueOpen'));
+  if (completed || failed) out += btn('reveal', icons.folder(14), t('queueReveal'));
+  return out;
+}
+
+function queueRow(item: QueueItem, controlAllowed: boolean): string {
+  const status = String(item.status ?? '').toLowerCase();
+  const progress: string[] = [];
+  if (item.size > 0) progress.push(`${humanSize(item.received)} / ${humanSize(item.size)}`);
+  else if (item.received > 0) progress.push(humanSize(item.received));
+  if (item.speed > 0) progress.push(`${humanSize(item.speed)}/s`);
+  const pct = item.size > 0 ? Math.max(0, Math.min(100, Math.round((item.received / item.size) * 100))) : 0;
+  const showBar = item.size > 0 && pct > 0 && (status === 'downloading' || status === 'probing' || status === 'active' || status === 'paused');
+  const meta = [queueStatusLabel(item.status), progress.join(' · ')].filter(Boolean).join(' · ');
+  const name = item.name ?? '';
+  return `<div class="queue-item" data-id="${esc(item.id ?? '')}">
+    <span class="kind">${queueKindIcon(item.kind)}</span>
+    <span class="tx">
+      <span class="name" title="${esc(name)}">${esc(name)}</span>
+      <span class="meta">${esc(meta)}</span>
+      ${item.error ? `<span class="q-error" title="${esc(item.error)}">${esc(item.error)}</span>` : ''}
+      ${showBar ? `<span class="q-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>` : ''}
+    </span>
+    <span class="q-actions">${queueButtons(item, controlAllowed)}</span>
+  </div>`;
+}
+
+function queueSection(): string {
+  if (queueStatus === 'unsupported') return '';
+  if (queueStatus === 'unavailable') {
+    return `<section class="section glass" id="queue-section" data-queue="unavailable">
+      <h2>${t('queueTitle')}</h2>
+      <div class="empty"><b>${t('queueUnavailable')}</b></div>
+    </section>`;
+  }
+  if (queueStatus !== 'ok' || !queue) return '';
+  const items = Array.isArray(queue.items) ? queue.items : [];
+  const controlAllowed = capabilityAllowed(state?.state.capabilities, 'control', state?.state.unsupportedFeatures);
+  const totalSpeed = queue.totalSpeed > 0 ? `${humanSize(queue.totalSpeed)}/s` : '';
+  return `<section class="section glass" id="queue-section">
+    <h2>${t('queueTitle')} <span class="count">${items.length}</span>${
+      totalSpeed ? `<span class="spacer"></span><span class="queue-total">${esc(totalSpeed)}</span>` : ''
+    }</h2>
+    <div class="list queue-list">${
+      items.length ? items.map((item) => queueRow(item, controlAllowed)).join('') : `<div class="empty"><b>${t('queueEmpty')}</b></div>`
+    }</div>
+  </section>`;
+}
+
 function render(): void {
   if (!state) return;
   const { connection, media, state: st } = state;
   const capturing = st.settings.captureEnabled && !st.paused;
+  const folderUrl =
+    state.tabUrl && isFolderUrl(state.tabUrl) && capabilityAllowed(st.capabilities, 'resolveFolder', st.unsupportedFeatures) ? state.tabUrl : '';
   app.innerHTML = `
     <header class="top">
       <span class="tile">${cascadeMark(24)}</span>
@@ -129,17 +256,91 @@ function render(): void {
         st.settings.captureEnabled ? '' : 'disabled'
       } aria-label="${t('captureDownloads')}"><span></span></label>
     </section>
+    <div id="queue-host">${queueSection()}</div>
     <section class="section glass" id="media-section">${mediaSection(media)}</section>
     <section class="grab">
       <button class="btn" data-act="collect" data-mode="links">${icons.link(18)}${t('allLinks')}</button>
       <button class="btn" data-act="collect" data-mode="images">${icons.image(18)}${t('allImages')}</button>
       <button class="btn" data-act="collect" data-mode="videos">${icons.film(18)}${t('allVideos')}</button>
+      ${folderUrl ? `<button class="btn resolve-folder" data-act="resolveFolder">${icons.folder(16)}${t('resolvePageFolder')}</button>` : ''}
     </section>
     <footer class="foot">
       <button class="btn ghost" data-act="open">${cascadeMark(16)}${t('openCascade')}</button>
       <span class="spacer"></span>
       <button class="btn ghost icon" data-act="options" title="${t('options')}" aria-label="${t('options')}">${icons.gear(16)}</button>
     </footer>`;
+}
+
+function renderQueue(): void {
+  const host = document.getElementById('queue-host');
+  if (!host) {
+    render();
+    return;
+  }
+  host.innerHTML = queueSection();
+}
+
+function stopQueuePolling(): void {
+  if (queueTimer !== undefined) {
+    clearTimeout(queueTimer);
+    queueTimer = undefined;
+  }
+}
+
+function scheduleQueuePoll(delay?: number): void {
+  if (queueTimer !== undefined || popupClosed || !state || document.hidden || !shouldPollQueue(queueStatus)) return;
+  const wait = delay ?? (queueStatus === 'unavailable' ? queueRetryDelay : QUEUE_POLL_MS);
+  queueTimer = setTimeout(() => {
+    queueTimer = undefined;
+    void pollQueue().finally(() => scheduleQueuePoll());
+  }, wait);
+}
+
+async function pollQueue(): Promise<void> {
+  if (queueInFlight || popupClosed || !state || document.hidden) return;
+  if (capabilityDenied(state.state.capabilities, 'queue', state.state.unsupportedFeatures)) {
+    queue = null;
+    queueStatus = 'unsupported';
+    stopQueuePolling();
+    renderQueue();
+    return;
+  }
+  queueInFlight = true;
+  try {
+    const r = await sendInternal<QueueResult>({ kind: 'queue' });
+    if (popupClosed || !state) return;
+    const kind = classifyQueueReply(r);
+    if (kind === 'ok' && r?.queue) {
+      queue = r.queue;
+      queueStatus = 'ok';
+      queueRetryDelay = QUEUE_POLL_MS;
+      renderQueue();
+      return;
+    }
+    if (kind === 'unsupported') {
+      queue = null;
+      queueStatus = 'unsupported';
+      stopQueuePolling();
+      renderQueue();
+      return;
+    }
+    // Transient failure (including sendInternal returning undefined): show unavailable and keep
+    // polling with backoff so we recover automatically when the app/worker comes back.
+    queue = null;
+    queueStatus = 'unavailable';
+    queueRetryDelay = nextQueueRetryDelay(queueRetryDelay);
+    renderQueue();
+    if (r?.code && isTransportErrorCode(r.code)) void refreshStatus();
+  } catch {
+    if (!popupClosed && state) {
+      queue = null;
+      queueStatus = 'unavailable';
+      queueRetryDelay = nextQueueRetryDelay(queueRetryDelay);
+      renderQueue();
+    }
+  } finally {
+    queueInFlight = false;
+  }
 }
 
 async function load(): Promise<void> {
@@ -172,10 +373,26 @@ function follow(): void {
   }, 700);
 }
 
-async function refreshStatus(): Promise<void> {
+async function refreshStatus(forceQueueRetry = false): Promise<void> {
   const c = await sendInternal<ConnectionInfo>({ kind: 'refreshStatus' });
   if (c && state) {
+    const wasConnected = state.connection.state === 'connected';
     state.connection = c;
+    if (c.state === 'connected') {
+      if (forceQueueRetry) {
+        queueStatus = capabilityDenied(state.state.capabilities, 'queue', state.state.unsupportedFeatures) ? 'unsupported' : 'unknown';
+        queueRetryDelay = QUEUE_POLL_MS;
+        stopQueuePolling();
+        scheduleQueuePoll(0);
+      } else if (!wasConnected) {
+        queueStatus = 'unknown';
+        queueRetryDelay = QUEUE_POLL_MS;
+        stopQueuePolling();
+        scheduleQueuePoll(0);
+      } else if (queueStatus === 'unavailable' && queueTimer === undefined && !queueInFlight) {
+        scheduleQueuePoll();
+      }
+    }
     render();
   }
 }
@@ -208,16 +425,68 @@ async function act(el: HTMLElement): Promise<void> {
         r = await sendInternal<ActionResult>({ kind: 'collect', tabId, mode: el.dataset.mode as BatchKind });
         if (r?.ok) toast(r.count === 1 ? t('sentOne') : r.count ? t('sentMany', String(r.count)) : t('nothingFound'));
         break;
-      case 'open':
-      case 'launch':
-        r = await sendInternal<ActionResult>({ kind: 'openApp', page: 'main' });
-        if (r?.ok) {
-          if (a === 'open') window.close();
-          else await refreshStatus();
+      case 'queue': {
+        const id = el.dataset.id;
+        const action = el.dataset.action as ControlAction | undefined;
+        if (!id || !action) {
+          r = { ok: false, error: t('somethingWentWrong') };
+          break;
+        }
+        r = await sendInternal<ActionResult>({ kind: 'control', action, id });
+        if (r?.code === 'unsupported') {
+          if (state) {
+            const next = markCapabilityDenied(state.state.capabilities, state.state.unsupportedFeatures, 'control');
+            if (next.capabilities === undefined) delete state.state.capabilities;
+            else state.state.capabilities = next.capabilities;
+            state.state.unsupportedFeatures = next.unsupportedFeatures;
+            render();
+          }
+          r = { ok: true };
+          break;
+        }
+        if (r?.ok) await pollQueue();
+        break;
+      }
+      case 'resolveFolder': {
+        const url = state?.tabUrl;
+        if (!url) {
+          r = { ok: false, error: t('nothingFound') };
+          break;
+        }
+        const res = await sendInternal<ResolveFolderResult>({ kind: 'resolveFolder', url, tabId });
+        if (res?.code === 'unsupported') {
+          toast(t('folderUnsupported'), true);
+          if (state) {
+            const next = markCapabilityDenied(state.state.capabilities, state.state.unsupportedFeatures, 'resolveFolder');
+            if (next.capabilities === undefined) delete state.state.capabilities;
+            else state.state.capabilities = next.capabilities;
+            state.state.unsupportedFeatures = next.unsupportedFeatures;
+            render();
+          }
+          r = { ok: true };
+        } else if (res?.ok) {
+          if (res.accepted) toast(t('folderAccepted'));
+          else toast(res.message || t('folderUnsupported'), true);
+          r = { ok: true };
+        } else {
+          r = { ok: false, error: res?.error ?? t('couldNotReachCascade') };
         }
         break;
+      }
+      case 'open':
+        r = await sendInternal<ActionResult>({ kind: 'openApp', page: 'main' });
+        if (r?.ok) window.close();
+        break;
+      case 'launch':
+        r = await sendInternal<ActionResult>({ kind: 'openApp', page: 'main' });
+        if (r?.ok) await refreshStatus();
+        break;
+      case 'repair':
+        r = await sendInternal<ActionResult>({ kind: 'openApp', page: 'browserIntegration' });
+        if (r?.ok) await refreshStatus();
+        break;
       case 'retry':
-        await refreshStatus();
+        await refreshStatus(true);
         r = { ok: true };
         break;
     }
@@ -226,7 +495,7 @@ async function act(el: HTMLElement): Promise<void> {
   } finally {
     busy = false;
     (el as HTMLButtonElement).disabled = false;
-    if (a !== 'retry' && a !== 'launch') void refreshStatus();
+    if (a !== 'retry' && a !== 'launch' && a !== 'repair' && a !== 'queue') void refreshStatus();
   }
 }
 
@@ -252,6 +521,19 @@ api.runtime.onMessage.addListener((msg: { kind?: string; tabId?: number }) => {
   return false;
 });
 
+window.addEventListener('pagehide', () => {
+  popupClosed = true;
+  stopQueuePolling();
+});
+window.addEventListener('unload', () => {
+  popupClosed = true;
+  stopQueuePolling();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopQueuePolling();
+  else if (!popupClosed && state) scheduleQueuePoll(0);
+});
+
 (async () => {
   const q = new URLSearchParams(location.search).get('tabId');
   if (q) tabId = Number(q);
@@ -261,4 +543,5 @@ api.runtime.onMessage.addListener((msg: { kind?: string; tabId?: number }) => {
   }
   await load();
   await refreshStatus();
+  scheduleQueuePoll(0);
 })();

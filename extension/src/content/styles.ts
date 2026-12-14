@@ -62,7 +62,7 @@ export const VIDEO_BUTTON_CSS = `
   height: 2px;
   margin: -5px 6px 5px;
   border-radius: 1px;
-  background: linear-gradient(90deg, transparent, var(--accent, #38bdf8) 20%, var(--accent-2, #a78bfa) 80%, transparent);
+  background: var(--accent, #38bdf8);
 }
 .menu.open { display: block; animation: pop .1s ease-out; }
 .menu.up { top: auto; bottom: calc(100% + 5px); }

@@ -371,5 +371,95 @@
   },
   "quality": {
     "message": "Quality"
+  },
+  "queueTitle": {
+    "message": "Cascade queue"
+  },
+  "queueEmpty": {
+    "message": "Nothing in the queue"
+  },
+  "queueStatusDownloading": {
+    "message": "Downloading"
+  },
+  "queueStatusQueued": {
+    "message": "Queued"
+  },
+  "queueStatusPaused": {
+    "message": "Paused"
+  },
+  "queueStatusCompleted": {
+    "message": "Completed"
+  },
+  "queueStatusFailed": {
+    "message": "Failed"
+  },
+  "queueStatusProbing": {
+    "message": "Checking link…"
+  },
+  "queuePause": {
+    "message": "Pause"
+  },
+  "queueResume": {
+    "message": "Resume"
+  },
+  "queueCancel": {
+    "message": "Cancel"
+  },
+  "queueOpen": {
+    "message": "Open"
+  },
+  "resolvePageFolder": {
+    "message": "Resolve page/folder"
+  },
+  "resolveFolderWithCascade": {
+    "message": "Resolve folder with Cascade"
+  },
+  "folderAccepted": {
+    "message": "Cascade is resolving the folder"
+  },
+  "folderUnsupported": {
+    "message": "Cascade can't resolve this folder or page"
+  },
+  "diagnosticsTitle": {
+    "message": "Diagnostics"
+  },
+  "appVersionLabel": {
+    "message": "Cascade version"
+  },
+  "extensionVersionLabel": {
+    "message": "Extension version"
+  },
+  "protocolLabel": {
+    "message": "Protocol"
+  },
+  "nativeHostLabel": {
+    "message": "Native host"
+  },
+  "openBrowserIntegration": {
+    "message": "Open Browser integration settings"
+  },
+  "installed": {
+    "message": "Installed"
+  },
+  "notInstalled": {
+    "message": "Not installed"
+  },
+  "unavailable": {
+    "message": "Unavailable"
+  },
+  "diagnosticsUnavailable": {
+    "message": "Diagnostics unavailable — is Cascade running?"
+  },
+  "queueRetry": {
+    "message": "Retry"
+  },
+  "queueReveal": {
+    "message": "Show in folder"
+  },
+  "queueUnavailable": {
+    "message": "Queue unavailable — retrying…"
+  },
+  "diagnosticsUnsupported": {
+    "message": "Diagnostics aren’t supported by this version of Cascade."
   }
 }

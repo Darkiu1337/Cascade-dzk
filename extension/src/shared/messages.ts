@@ -1,6 +1,6 @@
 /** Messages between content scripts / popup / options and the background (field `kind`). */
 import type { ElementSource, MediaItem } from './media';
-import type { BatchKind, VideoStream } from './protocol';
+import type { BatchKind, ControlAction, DiagnosticsReply, QueueSummary, VideoStream } from './protocol';
 import type { StoredState } from './settings';
 
 export type ConnectionState = 'unknown' | 'connected' | 'app_down' | 'host_missing' | 'error';
@@ -47,7 +47,11 @@ export type InternalMessage =
   | { kind: 'setPaused'; paused: boolean }
   | { kind: 'openApp'; page?: 'main' | 'browserIntegration' | 'settings' }
   | { kind: 'syncSettings' }
-  | { kind: 'saveSettings'; settings: unknown };
+  | { kind: 'saveSettings'; settings: unknown }
+  | { kind: 'queue' }
+  | { kind: 'control'; action: ControlAction; id: string }
+  | { kind: 'resolveFolder'; url: string; tabId?: number }
+  | { kind: 'diagnostics' };
 
 export interface PopupState {
   connection: ConnectionInfo;
@@ -59,5 +63,23 @@ export interface PopupState {
 export interface ActionResult {
   ok: boolean;
   error?: string;
+  /** Protocol error code, e.g. `unsupported` or a transport failure code. */
+  code?: string;
   count?: number;
+}
+
+export interface QueueResult extends ActionResult {
+  queue?: QueueSummary;
+  code?: string;
+}
+
+export interface ResolveFolderResult extends ActionResult {
+  accepted?: boolean;
+  message?: string;
+}
+
+export interface DiagnosticsResult extends ActionResult {
+  diagnostics?: DiagnosticsReply;
+  connection?: ConnectionInfo;
+  code?: string;
 }

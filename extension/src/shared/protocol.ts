@@ -78,6 +78,9 @@ export interface AppInfo {
 export interface HelloReply extends OkReply {
   app: AppInfo;
   protocol?: number;
+  /** Optional feature list for backward compatibility; values may include "queue", "control",
+   *  "resolveFolder", "diagnostics" and "refreshCookies". */
+  capabilities?: string[];
   /** Partial settings are merged over the defaults. */
   settings?: Partial<CaptureSettings>;
 }
@@ -261,6 +264,96 @@ export interface HostPingReply extends OkReply {
   host: { version: string; dataDir?: string };
 }
 
+// ---- queue / control -----------------------------------------------------
+
+export interface QueueItem {
+  id: string;
+  name: string;
+  status: string;
+  received: number;
+  size: number;
+  speed: number;
+  kind: string;
+  error?: string;
+  errorCode?: string;
+  /** Present only when `errorCode === "auth_expired"`. */
+  url?: string;
+  /** URL after redirects, when known (`auth_expired` items). May be empty. */
+  finalUrl?: string;
+  /** Top-level page that started the download (`auth_expired` items). May be empty. */
+  pageUrl?: string;
+  /** Whether the download belongs to an incognito/private store (`auth_expired` items). */
+  incognito?: boolean;
+}
+
+export interface QueueSummary {
+  active: number;
+  queued: number;
+  completed: number;
+  failed: number;
+  totalSpeed: number;
+  items: QueueItem[];
+}
+
+export interface QueueRequest {
+  type: 'queue';
+}
+
+export interface QueueReply extends OkReply {
+  queue: QueueSummary;
+}
+
+export type ControlAction = 'pause' | 'resume' | 'remove' | 'open' | 'reveal';
+
+export interface ControlRequest {
+  type: 'control';
+  action: ControlAction;
+  id: string;
+}
+
+// ---- folder / package resolver -------------------------------------------
+
+export interface ResolveFolderRequest {
+  type: 'resolveFolder';
+  url: string;
+  cookies?: string;
+  userAgent?: string;
+}
+
+export interface ResolveFolderReply extends OkReply {
+  accepted: boolean;
+  message?: string;
+}
+
+// ---- diagnostics ---------------------------------------------------------
+
+export interface DiagnosticsRequest {
+  type: 'diagnostics';
+}
+
+export interface DiagnosticsHost {
+  name: string;
+  version?: string;
+}
+
+export interface DiagnosticsReply extends OkReply {
+  app: AppInfo;
+  protocol: number;
+  host?: DiagnosticsHost;
+  browserHostInstalled: boolean;
+  extensionVersion: string;
+  browser: string;
+}
+
+// ---- auth-expired cookie refresh -----------------------------------------
+
+export interface RefreshCookiesRequest {
+  type: 'refreshCookies';
+  id: string;
+  cookies: string;
+  finalUrlCookies?: string;
+}
+
 export type AppRequest =
   | HelloRequest
   | DownloadRequest
@@ -270,6 +363,11 @@ export type AppRequest =
   | ProbeStreamRequest
   | StatusRequest
   | OpenRequest
+  | QueueRequest
+  | ControlRequest
+  | ResolveFolderRequest
+  | DiagnosticsRequest
+  | RefreshCookiesRequest
   | { type: 'hostPing' };
 
 export interface ReplyMap {
@@ -281,5 +379,10 @@ export interface ReplyMap {
   probeStream: ProbeStreamReply;
   status: StatusReply;
   open: OkReply;
+  queue: QueueReply;
+  control: OkReply;
+  resolveFolder: ResolveFolderReply;
+  diagnostics: DiagnosticsReply;
+  refreshCookies: OkReply;
   hostPing: HostPingReply;
 }

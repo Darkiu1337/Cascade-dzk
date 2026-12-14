@@ -58,13 +58,13 @@ body {
   position: relative;
 }
 
-/* Signature 2px gradient strip matching Cascade & Migaki */
+/* Signature 2px accent strip matching Cascade & Migaki */
 body::before {
   content: "";
   display: block;
   height: 2px;
   width: 100%;
-  background: linear-gradient(90deg, var(--accent) 0%, var(--accent-2) 55%, var(--accent) 100%);
+  background: var(--accent);
 }
 
 button { font: inherit; color: inherit; }

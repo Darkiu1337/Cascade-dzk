@@ -1,4 +1,5 @@
 import { api } from '../shared/api';
+import { normalizeUnsupportedFeatures } from '../shared/capabilities';
 import type { NativeError } from '../shared/correlator';
 import type { ConnectionInfo } from '../shared/messages';
 import type { CaptureSettings } from '../shared/protocol';
@@ -28,7 +29,11 @@ export function peekState(): StoredState | null {
 
 export async function updateState(patch: Partial<StoredState>): Promise<StoredState> {
   const cur = await getState();
-  cached = { ...cur, ...patch };
+  const next = { ...cur, ...patch } as Record<string, unknown>;
+  for (const key of Object.keys(patch)) {
+    if ((patch as Record<string, unknown>)[key] === undefined) delete next[key];
+  }
+  cached = next as unknown as StoredState;
   await api.storage.local.set({ [STATE_KEY]: cached });
   return cached;
 }
@@ -39,17 +44,47 @@ export async function applyAppSettings(
   appVersion?: string,
   force = false,
   rawTheme?: unknown,
+  capabilities?: string[],
 ): Promise<void> {
   const cur = await getState();
   const patch: Partial<StoredState> = {};
   if (appVersion) patch.appVersion = appVersion;
+  // An explicit capability list (even []) is authoritative; absent means an older/legacy app,
+  // so keep the persisted unknown/previous state instead of replacing it with an empty denial.
+  if (capabilities !== undefined) {
+    patch.capabilities = capabilities;
+    // An explicit list that advertises a feature again supersedes an older degradation marker.
+    const unsupported = normalizeUnsupportedFeatures(cur.unsupportedFeatures);
+    if (unsupported) {
+      const remaining = unsupported.filter((f) => !capabilities.includes(f));
+      if (remaining.length !== unsupported.length) patch.unsupportedFeatures = remaining.length ? remaining : undefined;
+    }
+  }
   if (partial && (cur.settingsSource === 'app' || force)) {
     patch.settings = normalizeSettings(partial);
     patch.settingsSource = 'app';
   }
   const theme = normalizeTheme(rawTheme);
   if (theme && !themesEqual(cur.theme, theme)) patch.theme = theme;
-  if (Object.keys(patch).length) await updateState(patch);
+  await updateState(patch);
+}
+
+/**
+ * Remembers that the app answered `unsupported` for a feature. The degradation is recorded
+ * separately from the app's explicit capability list so a legacy/unknown app keeps `capabilities`
+ * undefined (allowing unrelated features such as queue/control to keep working). For an explicit
+ * capability list we also remove the feature from that list.
+ */
+export async function markCapabilityUnsupported(capability: string): Promise<StoredState> {
+  const cur = await getState();
+  const patch: Partial<StoredState> = {};
+  const unsupported = normalizeUnsupportedFeatures(cur.unsupportedFeatures) ?? [];
+  if (!unsupported.includes(capability)) patch.unsupportedFeatures = [...unsupported, capability];
+  if (Array.isArray(cur.capabilities) && cur.capabilities.includes(capability)) {
+    patch.capabilities = cur.capabilities.filter((c) => c !== capability);
+  }
+  if (!Object.keys(patch).length) return cur;
+  return updateState(patch);
 }
 
 /** Updates only the live theme palette when any native reply carries one. */

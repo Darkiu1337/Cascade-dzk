@@ -87,6 +87,22 @@ export class Correlator<T extends { id?: unknown }> {
   }
 }
 
+/** Error codes that mean the app/host transport failed (not an app-level refusal). */
+export const TRANSPORT_ERROR_CODES = new Set([
+  'app_not_running',
+  'app_unreachable',
+  'timeout',
+  'host_exited',
+  'disconnected',
+  'host_missing',
+  'host_forbidden',
+  'unauthorized',
+]);
+
+export function isTransportErrorCode(code: string | undefined): boolean {
+  return !!code && TRANSPORT_ERROR_CODES.has(code);
+}
+
 /** Maps a port disconnect message to a protocol-style error code. */
 export function classifyDisconnect(message: string | undefined): string {
   const m = (message ?? '').toLowerCase();

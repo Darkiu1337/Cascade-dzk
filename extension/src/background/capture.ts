@@ -13,7 +13,7 @@ import { t } from '../shared/i18n';
  */
 import { BypassTracker } from '../shared/bypass';
 import { api } from '../shared/api';
-import type { NativeError } from '../shared/correlator';
+import { type NativeError, isTransportErrorCode } from '../shared/correlator';
 import type { DownloadRequest } from '../shared/protocol';
 import { type CaptureCandidate, decideCapture, filenameFromContentDisposition, filenameFromUrl, isAttachment } from '../shared/rules';
 import { showUnreachable } from './badge';
@@ -107,7 +107,9 @@ export async function maybeHandOff({ candidate, req, incognito }: HandOffInput):
     lastCapture.deliveredMs = performance.now() - t0;
     lastCapture.result = `fail-open: ${err.code}`;
     console.warn('[cascade] hand-off failed, letting the browser download:', err.code, err.message);
-    showUnreachable(true, t('downloadKept', err.code));
+    // App-level refusals (unsupported, bad_request, not_found, …) mean the app is reachable: only
+    // transport/host failures mark the `!` badge unreachable.
+    if (isTransportErrorCode(err.code)) showUnreachable(true, t('downloadKept', err.code));
     return false;
   }
 }

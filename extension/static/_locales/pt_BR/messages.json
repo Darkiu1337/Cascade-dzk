@@ -137,5 +137,43 @@
   "mediaGone": { "message": "item de mídia indisponível (a página mudou?)" },
   "clearMedia": { "message": "Limpar" },
   "clearMediaHint": { "message": "Limpar a lista. Mídias reproduzidas depois voltam a aparecer." },
-  "quality": { "message": "Qualidade" }
+  "quality": { "message": "Qualidade" },
+  "queueTitle": { "message": "Fila no Cascade" },
+  "queueEmpty": { "message": "Nada na fila" },
+  "queueStatusDownloading": { "message": "Baixando" },
+  "queueStatusQueued": { "message": "Na fila" },
+  "queueStatusPaused": { "message": "Pausado" },
+  "queueStatusCompleted": { "message": "Concluído" },
+  "queueStatusFailed": { "message": "Falhou" },
+  "queueStatusProbing": { "message": "Verificando link…" },
+  "queuePause": { "message": "Pausar" },
+  "queueResume": { "message": "Retomar" },
+  "queueCancel": { "message": "Cancelar" },
+  "queueOpen": { "message": "Abrir" },
+  "resolvePageFolder": { "message": "Resolver página/pasta" },
+  "resolveFolderWithCascade": { "message": "Resolver pasta com Cascade" },
+  "folderAccepted": { "message": "O Cascade está resolvendo a pasta" },
+  "folderUnsupported": { "message": "O Cascade não consegue resolver esta pasta ou página" },
+  "diagnosticsTitle": { "message": "Diagnóstico" },
+  "appVersionLabel": { "message": "Versão do Cascade" },
+  "extensionVersionLabel": { "message": "Versão da extensão" },
+  "protocolLabel": { "message": "Protocolo" },
+  "nativeHostLabel": { "message": "Host nativo" },
+  "openBrowserIntegration": { "message": "Abrir configurações de integração do navegador" },
+  "installed": { "message": "Instalado" },
+  "notInstalled": { "message": "Não instalado" },
+  "unavailable": { "message": "Indisponível" },
+  "diagnosticsUnavailable": { "message": "Diagnóstico indisponível — o Cascade está aberto?" },
+  "queueRetry": {
+    "message": "Tentar novamente"
+  },
+  "queueReveal": {
+    "message": "Mostrar na pasta"
+  },
+  "queueUnavailable": {
+    "message": "Fila indisponível — tentando novamente…"
+  },
+  "diagnosticsUnsupported": {
+    "message": "Esta versão do Cascade não oferece diagnóstico."
+  }
 }

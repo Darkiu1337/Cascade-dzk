@@ -1,3 +1,4 @@
+import { normalizeUnsupportedFeatures } from './capabilities';
 import type { BypassKey, CaptureSettings } from './protocol';
 import { type ThemePalette, normalizeTheme } from './theme';
 
@@ -119,6 +120,10 @@ export interface StoredState {
   /** `app`: settings follow the app (refreshed on every hello); `local`: user edited them in Options. */
   settingsSource: 'app' | 'local';
   appVersion?: string;
+  /** Optional feature list reported by the app in its `hello` reply. */
+  capabilities?: string[];
+  /** Features that answered `unsupported`, kept separate so legacy `capabilities` stays undefined. */
+  unsupportedFeatures?: string[];
   /** Live palette synced from Cascade (Omarchy or Cascade Midnight). */
   theme?: ThemePalette;
 }
@@ -134,11 +139,17 @@ export function normalizeState(raw: unknown): StoredState {
   if (!raw || typeof raw !== 'object') return d;
   const r = raw as Record<string, unknown>;
   const theme = normalizeTheme(r.theme);
+  const capabilities = Array.isArray(r.capabilities)
+    ? r.capabilities.filter((c): c is string => typeof c === 'string')
+    : undefined;
+  const unsupportedFeatures = normalizeUnsupportedFeatures(r.unsupportedFeatures);
   return {
     settings: normalizeSettings(r.settings),
     paused: typeof r.paused === 'boolean' ? r.paused : d.paused,
     settingsSource: r.settingsSource === 'local' ? 'local' : 'app',
     ...(typeof r.appVersion === 'string' ? { appVersion: r.appVersion } : {}),
+    ...(capabilities ? { capabilities } : {}),
+    ...(unsupportedFeatures ? { unsupportedFeatures } : {}),
     ...(theme ? { theme } : {}),
   };
 }

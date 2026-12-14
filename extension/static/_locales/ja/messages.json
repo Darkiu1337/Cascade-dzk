@@ -371,5 +371,95 @@
   },
   "quality": {
     "message": "画質"
+  },
+  "queueTitle": {
+    "message": "Cascade のキュー"
+  },
+  "queueEmpty": {
+    "message": "キューは空です"
+  },
+  "queueStatusDownloading": {
+    "message": "ダウンロード中"
+  },
+  "queueStatusQueued": {
+    "message": "待機中"
+  },
+  "queueStatusPaused": {
+    "message": "一時停止中"
+  },
+  "queueStatusCompleted": {
+    "message": "完了"
+  },
+  "queueStatusFailed": {
+    "message": "失敗"
+  },
+  "queueStatusProbing": {
+    "message": "リンクを確認中…"
+  },
+  "queuePause": {
+    "message": "一時停止"
+  },
+  "queueResume": {
+    "message": "再開"
+  },
+  "queueCancel": {
+    "message": "キャンセル"
+  },
+  "queueOpen": {
+    "message": "開く"
+  },
+  "resolvePageFolder": {
+    "message": "ページ/フォルダーを解決"
+  },
+  "resolveFolderWithCascade": {
+    "message": "Cascade でフォルダーを解決"
+  },
+  "folderAccepted": {
+    "message": "Cascade がフォルダーを解決しています"
+  },
+  "folderUnsupported": {
+    "message": "Cascade はこのフォルダーまたはページを解決できません"
+  },
+  "diagnosticsTitle": {
+    "message": "診断"
+  },
+  "appVersionLabel": {
+    "message": "Cascade のバージョン"
+  },
+  "extensionVersionLabel": {
+    "message": "拡張機能のバージョン"
+  },
+  "protocolLabel": {
+    "message": "プロトコル"
+  },
+  "nativeHostLabel": {
+    "message": "ネイティブホスト"
+  },
+  "openBrowserIntegration": {
+    "message": "ブラウザー連携の設定を開く"
+  },
+  "installed": {
+    "message": "インストール済み"
+  },
+  "notInstalled": {
+    "message": "未インストール"
+  },
+  "unavailable": {
+    "message": "利用不可"
+  },
+  "diagnosticsUnavailable": {
+    "message": "診断を利用できません。Cascade は起動していますか？"
+  },
+  "queueRetry": {
+    "message": "再試行"
+  },
+  "queueReveal": {
+    "message": "フォルダーで表示"
+  },
+  "queueUnavailable": {
+    "message": "キューを利用できません — 再試行中…"
+  },
+  "diagnosticsUnsupported": {
+    "message": "このバージョンの Cascade は診断に対応していません。"
   }
 }

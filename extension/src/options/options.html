@@ -19,6 +19,24 @@
         <button class="btn" id="sync" type="button" data-i18n="syncFromCascade">Sync from Cascade</button>
       </header>
 
+      <section class="glass diag" aria-labelledby="diag-title">
+        <div class="diag-head">
+          <h2 id="diag-title" data-i18n="diagnosticsTitle">Diagnostics</h2>
+          <span class="chip unknown" id="diag-connection"><span class="dot"></span><span id="diag-connection-text"></span></span>
+        </div>
+        <dl class="diag-grid">
+          <div><dt data-i18n="appVersionLabel">Cascade version</dt><dd id="diag-app">—</dd></div>
+          <div><dt data-i18n="extensionVersionLabel">Extension version</dt><dd id="diag-ext">—</dd></div>
+          <div><dt data-i18n="protocolLabel">Protocol</dt><dd id="diag-protocol">—</dd></div>
+          <div><dt data-i18n="nativeHostLabel">Native host</dt><dd id="diag-host">—</dd></div>
+        </dl>
+        <div class="diag-foot">
+          <span class="muted small" id="diag-note" role="status"></span>
+          <span class="spacer"></span>
+          <button class="btn" type="button" id="open-integration" data-i18n="openBrowserIntegration">Open Browser integration settings</button>
+        </div>
+      </section>
+
       <form id="form" class="glass card" autocomplete="off">
         <section class="field toggle">
           <div><label for="captureEnabled" data-i18n="captureDownloads">Capture downloads</label><p class="muted small" data-i18n="captureHint">Hand matching browser downloads to Cascade.</p></div>

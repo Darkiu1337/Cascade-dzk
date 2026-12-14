@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import en from '../static/_locales/en/messages.json';
 import ja from '../static/_locales/ja/messages.json';
+import ptBR from '../static/_locales/pt_BR/messages.json';
 import { t } from '../src/shared/i18n';
 
 const placeholders = (message: string) => [...message.matchAll(/\$(\w+)\$/g)].map((m) => m[1]).sort();
@@ -11,6 +12,14 @@ describe('extension translations', () => {
     for (const key of Object.keys(en) as Array<keyof typeof en>) {
       expect(ja[key].message.trim(), key).not.toBe('');
       expect(placeholders(ja[key].message), key).toEqual(placeholders(en[key].message));
+    }
+  });
+
+  it('keeps every key and placeholder in the Brazilian Portuguese catalog', () => {
+    expect(Object.keys(ptBR).sort()).toEqual(Object.keys(en).sort());
+    for (const key of Object.keys(en) as Array<keyof typeof en>) {
+      expect(ptBR[key as keyof typeof ptBR].message.trim(), key).not.toBe('');
+      expect(placeholders(ptBR[key as keyof typeof ptBR].message), key).toEqual(placeholders(en[key].message));
     }
   });
 

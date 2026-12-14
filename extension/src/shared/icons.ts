@@ -34,4 +34,7 @@ export const icons = {
   alert: (n?: number) => s('<path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.2"/><path d="M12 17.2h.01"/>', n),
   refresh: (n?: number) => s('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>', n),
   close: (n?: number) => s('<path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>', n),
+  pause: (n?: number) => s('<path d="M8.5 5v14M15.5 5v14"/>', n),
+  play: (n?: number) => s('<path d="m8 5.5 10 6.5-10 6.5z" fill="currentColor"/>', n),
+  folder: (n?: number) => s('<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>', n),
 };

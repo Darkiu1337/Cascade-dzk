@@ -43,7 +43,7 @@ main {
 .alert .ic { color: var(--bad); padding-top: 1px; grid-row: span 2; }
 .alert b { font-size: 12px; }
 .alert p { margin: 0; font-size: 11px; color: var(--text-2); }
-.alert .actions { grid-column: 2; display: flex; gap: 6px; margin-top: 6px; }
+.alert .actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .alert .actions .btn { height: 26px; font-size: 11.5px; }
 
 .row {
@@ -155,6 +155,73 @@ main {
 }
 .empty b { display: block; color: var(--text); font-weight: 600; margin-bottom: 2px; }
 
+.queue-total { font-size: 10px; letter-spacing: 0; color: var(--text-2); text-transform: none; }
+.queue-list { max-height: 190px; }
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 7px;
+  border-radius: var(--radius-sm);
+  transition: background .08s ease;
+}
+.queue-item:hover { background: var(--surface-hover); }
+.queue-item .kind {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.queue-item .tx { flex: 1; min-width: 0; }
+.queue-item .name {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-item .meta {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-item .q-status[data-status="failed"],
+.queue-item .q-status[data-status="error"] { color: var(--bad); }
+.queue-item .q-status[data-status="completed"],
+.queue-item .q-status[data-status="complete"],
+.queue-item .q-status[data-status="done"] { color: var(--ok); }
+.queue-item .q-status[data-status="paused"] { color: var(--warn); }
+.queue-item .q-error {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--bad);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-item .q-bar {
+  display: block;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+.queue-item .q-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.queue-item .q-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.queue-item .btn.icon { width: 24px; height: 24px; border-radius: 5px; }
+.queue-item .btn.icon svg { width: 14px; height: 14px; }
+
 .grab {
   margin: 8px 10px 10px;
   display: grid;
@@ -175,6 +242,12 @@ main {
   border-color: var(--border-strong);
 }
 .grab .btn svg { color: var(--accent); width: 15px; height: 15px; }
+.grab .btn.resolve-folder {
+  grid-column: 1 / -1;
+  height: 32px;
+  flex-direction: row;
+  gap: 6px;
+}
 
 .foot {
   display: flex;

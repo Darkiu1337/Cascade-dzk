@@ -10,7 +10,7 @@ const optionsSender = { id: ownId, tab: { id: 2 } as chrome.tabs.Tab, url: `${ex
 
 describe('isAllowedSender', () => {
   it('rejects privileged messages from content scripts in web pages', () => {
-    for (const kind of ['popupState', 'refreshStatus', 'downloadMedia', 'collect', 'setPaused', 'openApp', 'syncSettings', 'saveSettings'] as const) {
+    for (const kind of ['popupState', 'refreshStatus', 'downloadMedia', 'collect', 'setPaused', 'openApp', 'syncSettings', 'saveSettings', 'queue', 'control', 'resolveFolder', 'diagnostics'] as const) {
       expect(isAllowedSender(kind, tabSender, ownId, extBase)).toBe(false);
       expect(isAllowedSender(kind, popupSender, ownId, extBase)).toBe(true);
       expect(isAllowedSender(kind, optionsSender, ownId, extBase)).toBe(true);
