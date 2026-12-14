@@ -18,6 +18,27 @@ Item {
     Layout.minimumWidth: 32
     Layout.minimumHeight: 32
     opacity: enabled ? 1.0 : 0.42
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.Button
+    Accessible.name: control.tip !== "" ? control.tip : control.iconName
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+            if (control.enabled)
+                control.clicked()
+            event.accepted = true
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: theme.radiusSm + 2
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: control.activeFocus
+        z: 5
+    }
 
     Rectangle {
         anchors.fill: parent

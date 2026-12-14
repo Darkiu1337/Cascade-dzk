@@ -26,7 +26,10 @@ Item {
         visible: !root.indeterminate
         width: Math.max(0, Math.min(1, root.value)) * parent.width
         color: root.barColor
-        Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+        Behavior on width {
+            enabled: !theme.reducedMotion
+            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+        }
     }
 
     Rectangle {
@@ -36,7 +39,7 @@ Item {
         width: parent.width * 0.32
         color: root.barColor
         SequentialAnimation on x {
-            running: root.indeterminate
+            running: root.indeterminate && !theme.reducedMotion
             loops: -1
             NumberAnimation { from: -root.width * 0.32; to: root.width; duration: 1150; easing.type: Easing.InOutSine }
         }

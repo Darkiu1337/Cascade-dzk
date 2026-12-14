@@ -28,6 +28,10 @@ AppDialog {
     property string selectedFormatId: ""
     property string selectedStreamUrl: ""
     property string selectedExt: ""
+    property bool selectedPlaylist: false
+    property bool selectedPlaylistNewOnly: false
+    property string selectedSubtitles: ""
+    property string playlistItems: ""
 
     function openManual() {
         browserMode = false
@@ -39,7 +43,15 @@ AppDialog {
         result = ({})
         entries = []
         selectedKey = ""
+        selectedAudio = false
+        selectedFormatId = ""
+        selectedStreamUrl = ""
+        selectedExt = ""
         errorText = ""
+        selectedPlaylist = false
+        selectedPlaylistNewOnly = false
+        selectedSubtitles = ""
+        playlistItems = ""
         urlField.text = ""
         open()
         urlField.forceActiveFocus()
@@ -61,7 +73,15 @@ AppDialog {
         result = ({})
         entries = []
         selectedKey = ""
+        selectedAudio = false
+        selectedFormatId = ""
+        selectedStreamUrl = ""
+        selectedExt = ""
         errorText = ""
+        selectedPlaylist = false
+        selectedPlaylistNewOnly = false
+        selectedSubtitles = ""
+        playlistItems = ""
         urlField.text = pageUrl
         if (streams.length > 0) {
             buildStreams()
@@ -134,6 +154,10 @@ AppDialog {
         result = ({})
         entries = []
         selectedKey = ""
+        selectedPlaylist = false
+        selectedPlaylistNewOnly = false
+        selectedSubtitles = ""
+        playlistItems = ""
         probing = true
         backend.probeVideo(urlField.text.trim(), cookies, userAgent)
     }
@@ -416,6 +440,72 @@ AppDialog {
         }
     }
 
+    ColumnLayout {
+        visible: !dialog.probing && dialog.result.formats !== undefined
+        Layout.fillWidth: true
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Label { text: qsTr("Subtitles"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+            AppComboBox {
+                id: subtitlesBox
+                Layout.fillWidth: true
+                implicitHeight: 30
+                fontSize: Math.max(10, theme.textSize - 1)
+                property var langs: dialog.result.subtitles || []
+                model: {
+                    const list = [qsTr("Default (settings)"), qsTr("None")]
+                    for (let i = 0; i < langs.length; ++i)
+                        list.push(langs[i])
+                    return list
+                }
+                currentIndex: {
+                    if (dialog.selectedSubtitles === "none")
+                        return 1
+                    if (dialog.selectedSubtitles === "")
+                        return 0
+                    const idx = langs.indexOf(dialog.selectedSubtitles)
+                    return idx >= 0 ? idx + 2 : 0
+                }
+                onActivated: function(idx) {
+                    const list = dialog.result.subtitles || []
+                    if (idx === 0)
+                        dialog.selectedSubtitles = ""
+                    else if (idx === 1)
+                        dialog.selectedSubtitles = "none"
+                    else
+                        dialog.selectedSubtitles = list[idx - 2] || ""
+                }
+            }
+        }
+
+        AppSwitch {
+            Layout.fillWidth: true
+            text: qsTr("Download entire playlist")
+            checked: dialog.selectedPlaylist
+            onToggled: dialog.selectedPlaylist = checked
+        }
+        RowLayout {
+            visible: dialog.selectedPlaylist
+            Layout.fillWidth: true
+            spacing: 12
+            AppTextField {
+                Layout.fillWidth: true
+                compact: true
+                placeholderText: qsTr("Items (e.g. 1-5,8)")
+                text: dialog.playlistItems
+                onEditingFinished: dialog.playlistItems = text.trim()
+            }
+            AppSwitch {
+                text: qsTr("Only new items")
+                checked: dialog.selectedPlaylistNewOnly
+                onToggled: dialog.selectedPlaylistNewOnly = checked
+            }
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -445,7 +535,11 @@ AppDialog {
             saveDir: backend.downloadDir,
             audioOnly: dialog.selectedAudio,
             formatId: dialog.selectedFormatId,
-            ext: dialog.selectedExt
+            ext: dialog.selectedExt,
+            subtitles: dialog.selectedSubtitles,
+            playlist: dialog.selectedPlaylist,
+            playlistNewOnly: dialog.selectedPlaylistNewOnly,
+            playlistItems: dialog.playlistItems
         }
         if (dialog.browserMode && dialog.streams.length > 0 && dialog.selectedKey.startsWith("stream:")) {
             const index = parseInt(dialog.selectedKey.split(":")[1])

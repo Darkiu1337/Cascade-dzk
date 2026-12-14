@@ -23,6 +23,35 @@ Item {
     implicitHeight: 36
     implicitWidth: 180
     opacity: enabled ? 1.0 : 0.45
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: root.displayText
+    Keys.onPressed: function(event) {
+        if (!root.enabled)
+            return
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            if (root.count > 0) {
+                const delta = event.key === Qt.Key_Up ? -1 : 1
+                const nextIndex = (root.currentIndex + delta + root.count) % root.count
+                root.activated(nextIndex)
+            }
+            event.accepted = true
+        } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            root.togglePopup()
+            event.accepted = true
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: theme.radiusSm + 2
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: root.activeFocus
+        z: 5
+    }
 
     function textForIndex(idx) {
         if (!model || idx < 0 || idx >= model.length)
@@ -127,7 +156,10 @@ Item {
 
     TapHandler {
         enabled: root.enabled
-        onTapped: root.togglePopup()
+        onTapped: {
+            root.forceActiveFocus()
+            root.togglePopup()
+        }
     }
 
     Popup {
@@ -165,13 +197,7 @@ Item {
                 anchors.rightMargin: 10
                 height: 1
                 opacity: 0.65
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.3; color: theme.accent }
-                    GradientStop { position: 0.7; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
+                color: theme.accent
             }
         }
 
@@ -237,7 +263,6 @@ Item {
 
                 TapHandler {
                     onTapped: {
-                        root.currentIndex = optRow.index
                         root.activated(optRow.index)
                         menuPopup.close()
                     }

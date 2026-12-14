@@ -17,6 +17,22 @@ Item {
     readonly property bool failed: item.status === "failed"
     readonly property bool hasSegments: segments.length > 0 && !completed
     readonly property bool hasGraph: history.length >= 2 && active
+    readonly property bool isArchive: /\.(zip|7z|rar|tar|gz|tgz|xz|txz|bz2|tbz2|zst)$/i.test(item.fileName || "")
+    property string newUrl: ""
+    property string currentItemId: ""
+    property string renewCookies: ""
+
+    Connections {
+        target: backend
+        function onDetailChanged() {
+            const id = (root.item && root.item.id) ? root.item.id : ""
+            if (id !== root.currentItemId) {
+                root.currentItemId = id
+                root.newUrl = ""
+                renewField.text = ""
+            }
+        }
+    }
     readonly property real peakSpeed: {
         let m = 0
         for (let i = 0; i < history.length; ++i)
@@ -144,6 +160,60 @@ Item {
                         color: theme.danger
                         font.pixelSize: Math.max(10, theme.textSize - 1)
                         wrapMode: Text.Wrap
+                    }
+                }
+
+                // Renew expired link without discarding the partial file
+                Rectangle {
+                    visible: (root.failed || root.item.status === "paused") && root.item.id !== undefined
+                    Layout.fillWidth: true
+                    implicitHeight: renewCol.implicitHeight + 22
+                    radius: theme.radiusSm
+                    color: theme.surface
+                    border.width: 1
+                    border.color: theme.border
+
+                    ColumnLayout {
+                        id: renewCol
+                        anchors.fill: parent
+                        anchors.margins: 11
+                        spacing: 8
+                        Label {
+                            text: qsTr("Renew link")
+                            color: theme.foreground
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.weight: Font.DemiBold
+                        }
+                        AppTextField {
+                            id: renewField
+                            Layout.fillWidth: true
+                            compact: true
+                            placeholderText: qsTr("Paste the new link to keep the partial download")
+                            text: root.newUrl
+                            onTextChanged: root.newUrl = text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppButton {
+                                text: qsTr("Update link")
+                                small: true
+                                primary: true
+                                enabled: root.newUrl.trim() !== ""
+                                onClicked: {
+                                    backend.refreshDownloadUrl(root.item.id, root.newUrl.trim())
+                                    root.newUrl = ""
+                                    renewField.text = ""
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Keeps the existing .cascadepart when the server confirms it is the same file.")
+                                color: theme.muted
+                                font.pixelSize: Math.max(9, theme.textSize - 2)
+                                wrapMode: Text.Wrap
+                            }
+                        }
                     }
                 }
 
@@ -393,6 +463,102 @@ Item {
                                    ? (root.item.finished ? Format.shortDate(root.item.finished) : "—")
                                    : (root.item.resumable ? qsTr("Yes") : qsTr("No"))
                         }
+                        Metric {
+                            visible: (root.item.packageName || "") !== ""
+                            label: qsTr("Package")
+                            value: root.item.packageName || "—"
+                        }
+                    }
+                }
+
+                // Checksum & archive actions
+                Rectangle {
+                    visible: (root.item.checksumStatus !== undefined && root.item.checksumStatus !== "none")
+                             || (root.completed && root.isArchive)
+                    Layout.fillWidth: true
+                    implicitHeight: verifyCol.implicitHeight + 22
+                    radius: theme.radiusSm
+                    color: theme.surface
+                    border.width: 1
+                    border.color: theme.border
+
+                    ColumnLayout {
+                        id: verifyCol
+                        anchors.fill: parent
+                        anchors.margins: 11
+                        spacing: 8
+
+                        RowLayout {
+                            visible: root.item.checksumStatus !== undefined && root.item.checksumStatus !== "none"
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppIcon {
+                                name: root.item.checksumStatus === "ok" ? "check"
+                                      : root.item.checksumStatus === "mismatch" ? "alert" : "file"
+                                size: 15
+                                color: root.item.checksumStatus === "ok" ? theme.success
+                                       : root.item.checksumStatus === "mismatch" ? theme.danger
+                                       : root.item.checksumStatus === "pending" ? theme.warning : theme.muted
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    text: qsTr("Checksum") + " · " + (root.item.checksumAlgo || "").toUpperCase()
+                                    color: theme.foreground
+                                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                                    font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.item.checksumStatus === "ok" ? qsTr("Verified")
+                                          : root.item.checksumStatus === "mismatch" ? qsTr("Mismatch")
+                                          : root.item.checksumStatus === "pending" ? qsTr("Verifying…")
+                                          : root.item.checksumStatus === "error" ? qsTr("Verification failed")
+                                          : qsTr("Not verified")
+                                    color: root.item.checksumStatus === "ok" ? theme.success
+                                           : root.item.checksumStatus === "mismatch" ? theme.danger
+                                           : theme.muted
+                                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: (root.item.checksumActual || "") !== ""
+                                    text: (root.item.checksumActual || "").slice(0, 24) + "…"
+                                    color: theme.muted
+                                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                                    font.family: theme.monoFont
+                                    elide: Text.ElideMiddle
+                                }
+                            }
+                            AppButton {
+                                visible: root.completed && (root.item.checksumExpected || "") !== ""
+                                text: qsTr("Verify again")
+                                small: true
+                                ghost: true
+                                onClicked: backend.verifyDownload(root.item.id)
+                            }
+                        }
+
+                        RowLayout {
+                            visible: root.completed && root.isArchive
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppIcon { name: "archive"; size: 15; color: theme.accent }
+                            Label {
+                                Layout.fillWidth: true
+                                text: root.item.extracted ? qsTr("Archive extracted") : qsTr("Archive file")
+                                color: theme.foreground
+                                font.pixelSize: Math.max(10, theme.textSize - 1)
+                            }
+                            AppButton {
+                                visible: !Boolean(root.item.extracted)
+                                text: qsTr("Extract")
+                                small: true
+                                primary: true
+                                onClicked: backend.extractDownload(root.item.id)
+                            }
+                        }
                     }
                 }
 
@@ -469,6 +635,49 @@ Item {
                                     backend.setDownloadSpeedLimit(root.item.id, limits[idx])
                                 }
                             }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Priority")
+                                color: theme.muted
+                                font.pixelSize: Math.max(10, theme.textSize - 1)
+                            }
+                            AppIconButton {
+                                iconName: "chevron"
+                                iconSize: 13
+                                tip: qsTr("Move up")
+                                onClicked: backend.moveDownload(root.item.id, -1)
+                            }
+                            AppComboBox {
+                                Layout.preferredWidth: 100
+                                implicitHeight: 28
+                                fontSize: Math.max(10, theme.textSize - 1)
+                                model: [qsTr("Low"), qsTr("Normal"), qsTr("High")]
+                                currentIndex: root.item.priority !== undefined ? root.item.priority : 1
+                                onActivated: function(idx) {
+                                    backend.setDownloadPriority(root.item.id, idx)
+                                }
+                            }
+                            AppIconButton {
+                                iconName: "chevron"
+                                iconSize: 13
+                                rotation: 180
+                                tip: qsTr("Move down")
+                                onClicked: backend.moveDownload(root.item.id, 1)
+                            }
+                        }
+
+                        AppSwitch {
+                            Layout.fillWidth: true
+                            text: qsTr("Extract when finished")
+                            checked: root.item.extractAfter || false
+                            onToggled: backend.setDownloadExtractAfter(root.item.id, checked)
                         }
                     }
                 }
@@ -590,12 +799,24 @@ Item {
                     if (root.completed)
                         backend.openFile(root.item.id)
                     else if (root.failed)
-                        backend.restartDownload(root.item.id)
+                        backend.resumeDownload(root.item.id)
                     else
                         backend.toggleDownload(root.item.id)
                 }
             }
             Item { Layout.fillWidth: true }
+            AppIconButton {
+                visible: root.failed || root.item.status === "paused"
+                iconName: "refresh"
+                tip: qsTr("Restart from scratch")
+                onClicked: backend.restartDownload(root.item.id)
+            }
+            AppIconButton {
+                visible: root.completed
+                iconName: "download"
+                tip: qsTr("Download again")
+                onClicked: backend.redownloadDownload(root.item.id)
+            }
             AppIconButton {
                 iconName: "folder"
                 tip: qsTr("Show in folder")
@@ -610,6 +831,7 @@ Item {
                 iconName: "trash"
                 tip: qsTr("Delete file…")
                 danger: true
+                enabled: !Boolean(root.item.archived)
                 onClicked: root.deleteFileRequested(root.item.id, root.item.fileName || "")
             }
         }

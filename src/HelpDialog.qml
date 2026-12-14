@@ -21,6 +21,12 @@ AppDialog {
         { key: ",", what: qsTr("Settings") },
         { key: "Ctrl+Q", what: qsTr("Quit") },
         { key: "↑ ↓", what: qsTr("Move through the list") },
+        { key: "Home / End", what: qsTr("First or last download") },
+        { key: "PageUp / PageDown", what: qsTr("Move a page in the list") },
+        { key: "Ctrl+Shift+P", what: qsTr("Pause the queue") },
+        { key: "Ctrl+Shift+R", what: qsTr("Resume the queue") },
+        { key: "Ctrl+O", what: qsTr("Open download folder") },
+        { key: "Tab", what: qsTr("Move focus between controls") },
         { key: "?", what: qsTr("This help") }
     ]
 

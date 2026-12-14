@@ -41,6 +41,10 @@ AppDialog {
         connectionsSlider.value = backend.settings.connections
         referrerField.text = ""
         cookiesField.text = ""
+        checksumField.text = ""
+        usernameField.text = ""
+        passwordField.text = ""
+        extractSwitch.checked = false
         speedLimitBox.currentIndex = 0
         startPausedSwitch.checked = false
         open()
@@ -59,6 +63,10 @@ AppDialog {
         connectionsSlider.value = backend.settings.connections
         referrerField.text = payload.referrer || ""
         cookiesField.text = payload.cookies || ""
+        checksumField.text = ""
+        usernameField.text = ""
+        passwordField.text = ""
+        extractSwitch.checked = false
         speedLimitBox.currentIndex = 0
         startPausedSwitch.checked = false
         open()
@@ -231,6 +239,7 @@ AppDialog {
                 model: dialog.categories
                 textRole: "label"
                 valueRole: "key"
+                onActivated: function(idx) { currentIndex = idx }
             }
         }
         ColumnLayout {
@@ -315,6 +324,7 @@ AppDialog {
                         implicitHeight: 32
                         property var limits: [0, 512 * 1024, 1024 * 1024, 5 * 1024 * 1024, 10 * 1024 * 1024, 25 * 1024 * 1024]
                         model: [qsTr("Unlimited"), "512 KiB/s", "1 MiB/s", "5 MiB/s", "10 MiB/s", "25 MiB/s"]
+                        onActivated: function(idx) { currentIndex = idx }
                     }
                 }
             }
@@ -331,11 +341,58 @@ AppDialog {
                 }
             }
 
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: qsTr("Checksum (optional)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                AppTextField {
+                    id: checksumField
+                    Layout.fillWidth: true
+                    compact: true
+                    placeholderText: qsTr("sha256:… or paste a hash")
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Username"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                    AppTextField {
+                        id: usernameField
+                        Layout.fillWidth: true
+                        compact: true
+                        placeholderText: qsTr("HTTP authentication")
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Password"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                    AppTextField {
+                        id: passwordField
+                        Layout.fillWidth: true
+                        compact: true
+                        echoMode: TextInput.Password
+                    }
+                }
+            }
+
             AppSwitch {
                 id: startPausedSwitch
                 Layout.fillWidth: true
                 text: qsTr("Add paused (start later)")
                 checked: false
+                onToggled: function(checked) { startPausedSwitch.checked = checked }
+            }
+            AppSwitch {
+                id: extractSwitch
+                Layout.fillWidth: true
+                text: qsTr("Extract archive when finished")
+                checked: false
+                onToggled: function(checked) { extractSwitch.checked = checked }
             }
         }
     }
@@ -368,6 +425,14 @@ AppDialog {
             fields.referrer = referrerField.text.trim()
         if (cookiesField.text.trim() !== "")
             fields.cookies = cookiesField.text.trim()
+        if (checksumField.text.trim() !== "")
+            fields.checksum = checksumField.text.trim()
+        if (usernameField.text !== "")
+            fields.username = usernameField.text
+        if (passwordField.text !== "")
+            fields.password = passwordField.text
+        if (extractSwitch.checked)
+            fields.extractAfter = true
         if (dialog.browserMode) {
             fields.size = dialog.context.fileSize || dialog.context.size || -1
             fields.mime = dialog.context.mime || ""

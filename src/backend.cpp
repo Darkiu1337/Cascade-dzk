@@ -1,24 +1,31 @@
 #include "backend.h"
 
+#include "extractor.h"
+#include "metalink.h"
+
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
-#include <QTime>
+#include <QDBusReply>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QLocalSocket>
+#include <QNetworkProxy>
 #include <QNetworkReply>
-#include <QPointer>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -26,12 +33,19 @@
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QTime>
 #include <QUrl>
 #include <QUuid>
 #include <QVariant>
+#include <QtConcurrent>
 #include <QtMath>
+#include <QXmlStreamReader>
 
 #include <algorithm>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -52,7 +66,9 @@ QString cleanFileName(QString name) {
 }
 
 QString defaultDownloads() {
-    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    QString dir = qEnvironmentVariable("XDG_DOWNLOAD_DIR").trimmed();
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     if (dir.isEmpty())
         dir = QDir::homePath() + QStringLiteral("/Downloads");
     QDir().mkpath(dir);
@@ -136,6 +152,21 @@ QVariantMap defaultSettings() {
     settings.insert(QStringLiteral("embedMetadata"), true);
     settings.insert(QStringLiteral("capture"), defaultCaptureSettings());
     settings.insert(QStringLiteral("categoryFolders"), QVariantMap{});
+    settings.insert(QStringLiteral("autoRetry"), true);
+    settings.insert(QStringLiteral("historyRetentionDays"), 0);
+    settings.insert(QStringLiteral("extractAfterDownload"), false);
+    settings.insert(QStringLiteral("postAction"), QStringLiteral("none"));
+    settings.insert(QStringLiteral("postCommand"), QString());
+    settings.insert(QStringLiteral("inhibitSleep"), true);
+    settings.insert(QStringLiteral("caronaMode"), false);
+    settings.insert(QStringLiteral("caronaLimit"), 200 * 1024);
+    settings.insert(QStringLiteral("scheduleDays"), QStringLiteral("1,2,3,4,5,6,7"));
+    settings.insert(QStringLiteral("scheduleWindows"), QString());
+    settings.insert(QStringLiteral("siteRules"), QString());
+    settings.insert(QStringLiteral("clearCookiesOnComplete"), true);
+    settings.insert(QStringLiteral("reducedMotion"), false);
+    settings.insert(QStringLiteral("fontScale"), 1.0);
+    settings.insert(QStringLiteral("verifySidecar"), true);
     return settings;
 }
 
@@ -214,6 +245,155 @@ QString formatBytes(qint64 bytes) {
     return QStringLiteral("%1 %2").arg(QString::number(value, 'f', value >= 100 ? 0 : 1), units[unit]);
 }
 
+struct ChecksumSpec {
+    QString algorithm;
+    QString expected;
+    bool valid() const { return !algorithm.isEmpty() && !expected.isEmpty(); }
+};
+
+QString normalizeHashAlgorithm(QString algo) {
+    algo = algo.trimmed().toLower();
+    algo.remove('-');
+    if (algo == QStringLiteral("sha256") || algo == QStringLiteral("sha256sum"))
+        return QStringLiteral("sha256");
+    if (algo == QStringLiteral("sha512") || algo == QStringLiteral("sha512sum"))
+        return QStringLiteral("sha512");
+    if (algo == QStringLiteral("sha1") || algo == QStringLiteral("sha1sum"))
+        return QStringLiteral("sha1");
+    if (algo == QStringLiteral("md5") || algo == QStringLiteral("md5sum"))
+        return QStringLiteral("md5");
+    return {};
+}
+
+int expectedChecksumLength(const QString &algorithm) {
+    if (algorithm == QStringLiteral("sha512"))
+        return 128;
+    if (algorithm == QStringLiteral("sha256"))
+        return 64;
+    if (algorithm == QStringLiteral("sha1"))
+        return 40;
+    if (algorithm == QStringLiteral("md5"))
+        return 32;
+    return 0;
+}
+
+ChecksumSpec parseChecksumSpec(const QString &raw) {
+    ChecksumSpec result;
+    QString text = raw.trimmed();
+    if (text.isEmpty())
+        return result;
+    static const QRegularExpression prefixed(
+        QStringLiteral("^([A-Za-z0-9-]+)\\s*[:=]\\s*([0-9a-fA-F]{32,128})$"));
+    auto match = prefixed.match(text);
+    if (match.hasMatch()) {
+        result.algorithm = normalizeHashAlgorithm(match.captured(1));
+        result.expected = match.captured(2).toLower();
+        if (result.algorithm.isEmpty() || result.expected.size() != expectedChecksumLength(result.algorithm)) {
+            result.algorithm.clear();
+            result.expected.clear();
+        }
+        return result;
+    }
+    // openssl / GNU style: "SHA256 (file) = <hex>" or "<hex>  filename"
+    static const QRegularExpression gnuStyle(
+        QStringLiteral("^(SHA(?:1|256|512)|MD5)\\s*\\([^)]*\\)\\s*=\\s*([0-9a-fA-F]{32,128})$"),
+        QRegularExpression::CaseInsensitiveOption);
+    match = gnuStyle.match(text);
+    if (match.hasMatch()) {
+        result.algorithm = normalizeHashAlgorithm(match.captured(1));
+        result.expected = match.captured(2).toLower();
+        if (result.algorithm.isEmpty() || result.expected.size() != expectedChecksumLength(result.algorithm)) {
+            result.algorithm.clear();
+            result.expected.clear();
+        }
+        return result;
+    }
+    if (text.contains(QRegularExpression(QStringLiteral("^[0-9a-fA-F]{32,128}(\\s|$)"))))
+        result.expected = text.section(QRegularExpression(QStringLiteral("\\s+")), 0, 0).toLower();
+    if (result.expected.isEmpty())
+        return result;
+    if (result.expected.size() == 64)
+        result.algorithm = QStringLiteral("sha256");
+    else if (result.expected.size() == 128)
+        result.algorithm = QStringLiteral("sha512");
+    else if (result.expected.size() == 40)
+        result.algorithm = QStringLiteral("sha1");
+    else if (result.expected.size() == 32)
+        result.algorithm = QStringLiteral("md5");
+    else
+        result.expected.clear();
+    return result;
+}
+
+QString checksumFromDigestHeader(const QString &header) {
+    if (header.trimmed().isEmpty())
+        return {};
+    static const QRegularExpression entry(QStringLiteral("(sha-256|sha-512|sha-1|md5)=:?([^,\\s]+):?"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    QHash<QString, QString> found;
+    for (const QString &part : header.split(',')) {
+        const auto match = entry.match(part.trimmed());
+        if (!match.hasMatch())
+            continue;
+        const QString algo = normalizeHashAlgorithm(match.captured(1));
+        const QString encoded = match.captured(2);
+        const QByteArray bytes = QByteArray::fromBase64(encoded.toLatin1());
+        if (algo.isEmpty() || bytes.size() * 2 != expectedChecksumLength(algo))
+            continue;
+        found.insert(algo, algo + QStringLiteral(":") + QString::fromLatin1(bytes.toHex()));
+    }
+    for (const QString &preferred : {QStringLiteral("sha512"), QStringLiteral("sha256"),
+                                     QStringLiteral("sha1"), QStringLiteral("md5")}) {
+        if (found.contains(preferred))
+            return found.value(preferred);
+    }
+    return {};
+}
+
+QString checksumFromContentMd5(const QString &header) {
+    const QByteArray bytes = QByteArray::fromBase64(header.trimmed().toLatin1());
+    if (bytes.size() != 16)
+        return {};
+    return QStringLiteral("md5:") + QString::fromLatin1(bytes.toHex());
+}
+
+QString computeFileChecksum(const QString &algorithm, const QString &path) {
+    QCryptographicHash::Algorithm algo = QCryptographicHash::Sha256;
+    if (algorithm == QStringLiteral("sha512"))
+        algo = QCryptographicHash::Sha512;
+    else if (algorithm == QStringLiteral("sha1"))
+        algo = QCryptographicHash::Sha1;
+    else if (algorithm == QStringLiteral("md5"))
+        algo = QCryptographicHash::Md5;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QCryptographicHash hash(algo);
+    if (!hash.addData(&file))
+        return {};
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+QString base64Auth(const QString &user, const QString &password) {
+    return QString::fromLatin1(QStringLiteral("%1:%2").arg(user, password).toUtf8().toBase64());
+}
+
+bool headerPresent(const QStringList &headers, const QString &name) {
+    for (const QString &line : headers) {
+        if (line.section(':', 0, 0).trimmed().compare(name, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+QString sanitizePackageName(QString name) {
+    name = name.trimmed();
+    name.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|\\x00-\\x1f]")), QStringLiteral("_"));
+    while (name.startsWith('.'))
+        name.remove(0, 1);
+    return name.left(120);
+}
+
 // file[001-010].zip and file{a-f}.zip style batches.
 QStringList expandPattern(const QString &token) {
     static const QRegularExpression numeric(QStringLiteral("\\[(\\d+)-(\\d+)\\]"));
@@ -275,6 +455,14 @@ Backend::~Backend() {
         QSqlDatabase::removeDatabase(m_dbConnection);
 }
 
+QString Backend::instanceServerName() {
+#ifdef Q_OS_UNIX
+    return QStringLiteral("cascade-%1").arg(static_cast<qulonglong>(::getuid()));
+#else
+    return QStringLiteral("cascade");
+#endif
+}
+
 void Backend::initialize() {
     loadSettings();
     openDatabase();
@@ -294,6 +482,19 @@ void Backend::initialize() {
         record->etag = info.value(QStringLiteral("etag")).toString();
         record->lastModified = info.value(QStringLiteral("lastModified")).toString();
         record->contentType = info.value(QStringLiteral("contentType")).toString();
+        if (record->checksumExpected.isEmpty()) {
+            QString parsed = checksumFromDigestHeader(info.value(QStringLiteral("digest")).toString());
+            if (parsed.isEmpty())
+                parsed = checksumFromContentMd5(info.value(QStringLiteral("contentMd5")).toString());
+            if (!parsed.isEmpty()) {
+                const ChecksumSpec spec = parseChecksumSpec(parsed);
+                if (spec.valid()) {
+                    record->checksumAlgo = spec.algorithm;
+                    record->checksumExpected = spec.expected;
+                    record->checksumStatus = QStringLiteral("pending");
+                }
+            }
+        }
         const QString dir = info.value(QStringLiteral("saveDir")).toString();
         if (!dir.isEmpty())
             record->saveDir = dir;
@@ -386,19 +587,74 @@ void Backend::initialize() {
                 m_liveSegments.remove(id);
                 record->finishedAt = QDateTime::currentMSecsSinceEpoch();
                 record->error.clear();
+                record->errorCode.clear();
+                record->retryCount = 0;
+                if (m_settings.value(QStringLiteral("clearCookiesOnComplete"), true).toBool()) {
+                    record->cookies.clear();
+                    record->finalUrlCookies.clear();
+                    record->headers.erase(std::remove_if(record->headers.begin(), record->headers.end(),
+                                                         [](const QString &line) {
+                                                             const QString key = line.section(':', 0, 0).trimmed().toLower();
+                                                             return key == QStringLiteral("authorization")
+                                                                    || key == QStringLiteral("cookie")
+                                                                    || key == QStringLiteral("proxy-authorization");
+                                                         }),
+                                          record->headers.end());
+                }
+                if (record->checksumExpected.isEmpty()
+                    && m_settings.value(QStringLiteral("verifySidecar"), true).toBool()) {
+                    for (const QString &suffix : {QStringLiteral(".sha256"), QStringLiteral(".sha512"),
+                                                  QStringLiteral(".sha1"), QStringLiteral(".md5")}) {
+                        QFile sidecar(path + suffix);
+                        if (!sidecar.open(QIODevice::ReadOnly))
+                            continue;
+                        const ChecksumSpec sideSpec = parseChecksumSpec(
+                            QString::fromUtf8(sidecar.readLine(512)).trimmed());
+                        if (sideSpec.valid()) {
+                            record->checksumAlgo = sideSpec.algorithm;
+                            record->checksumExpected = sideSpec.expected;
+                        }
+                        break;
+                    }
+                }
+                const bool needsVerification = !record->checksumExpected.isEmpty();
+                if (needsVerification) {
+                    record->checksumStatus = QStringLiteral("pending");
+                    record->checksumActual.clear();
+                }
+                if (!record->archiveId.isEmpty()) {
+                    QFile archive(QDir(record->saveDir).filePath(QStringLiteral(".cascade-archive.txt")));
+                    if (archive.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+                        archive.write(QStringLiteral("cascade %1\n").arg(record->archiveId).toUtf8());
+                }
+                const bool shouldExtract = record->extractAfter
+                    || (m_settings.value(QStringLiteral("extractAfterDownload"), false).toBool()
+                        && Extractor::isSupportedArchive(path));
+                const QString verifyId = record->id;
+                const QString verifyAlgo = record->checksumAlgo;
+                const QString verifyExpected = record->checksumExpected;
                 saveRecord(*record, false);
                 refreshVisible();
                 emitRow(id, {FileNameRole, StatusRole, SizeRole, ReceivedRole, ProgressRole,
-                             SpeedRole, EtaRole, SavePathRole, SaveDirRole, FinishedRole});
+                             SpeedRole, EtaRole, SavePathRole, SaveDirRole, FinishedRole, ChecksumStatusRole});
                 emit countsChanged();
                 if (id == m_selected)
                     updateDetail();
+                if (needsVerification)
+                    verifyFileAsync(verifyId, path, verifyAlgo, verifyExpected);
                 if (m_settings.value(QStringLiteral("notifyOnComplete"), true).toBool()) {
                     const QString msg = tr("%1 finished").arg(record->fileName);
                     notify(msg, QStringLiteral("success"));
                     sendDesktopNotification(QStringLiteral("Cascade"), msg);
                 }
+                if (m_settings.value(QStringLiteral("postAction"), QStringLiteral("none")).toString()
+                    != QStringLiteral("none"))
+                    m_postActionArmed = true;
+                if (!needsVerification && shouldExtract && Extractor::isSupportedArchive(path))
+                    extractDownload(id);
+                updateSleepInhibitor();
                 pumpQueue();
+                runPostActions();
             });
     connect(m_engine, &DownloadEngine::failed, this,
             [this](const QString &id, const QString &error) {
@@ -417,7 +673,21 @@ void Backend::initialize() {
                 if (id == m_selected)
                     updateDetail();
                 notify(error, QStringLiteral("error"));
+                updateSleepInhibitor();
                 pumpQueue();
+            });
+    connect(m_engine, &DownloadEngine::failedWithCode, this,
+            [this](const QString &id, const QString &error, const QString &code) {
+                Record *record = this->record(id);
+                if (!record)
+                    return;
+                record->errorCode = code;
+                if (code != QStringLiteral("auth_expired") && !record->error.isEmpty())
+                    record->error = error;
+                saveRecord(*record, false);
+                if (id == m_selected)
+                    updateDetail();
+                scheduleRetry(id, code);
             });
     m_engineThread.start();
     QMetaObject::invokeMethod(m_engine, &DownloadEngine::start, Qt::QueuedConnection);
@@ -439,13 +709,39 @@ void Backend::initialize() {
 
     // A second launch asks the running window to come forward instead of
     // starting a second copy that would fight over the database and port.
-    if (m_instance.listen(QStringLiteral("cascade"))) {
+    m_instance.setSocketOptions(QLocalServer::UserAccessOption);
+    if (m_instance.listen(Backend::instanceServerName())) {
         connect(&m_instance, &QLocalServer::newConnection, this, [this] {
             while (QLocalSocket *socket = m_instance.nextPendingConnection()) {
                 connect(socket, &QLocalSocket::readyRead, this, [this, socket] {
-                    const QByteArray command = socket->readAll().trimmed();
-                    if (command == "show" || command.isEmpty())
+                    const QByteArray raw = socket->readAll().trimmed();
+                    if (raw.startsWith('{')) {
+                        const QJsonParseError parseError = [&] {
+                            QJsonParseError e{};
+                            QJsonDocument::fromJson(raw, &e);
+                            return e;
+                        }();
+                        if (parseError.error != QJsonParseError::NoError) {
+                            socket->write("{\"ok\":false,\"error\":\"Invalid request\"}\n");
+                            socket->flush();
+                            socket->disconnectFromServer();
+                            return;
+                        }
+                        const QJsonObject request = QJsonDocument::fromJson(raw).object();
+                        const QString command = request.value(QStringLiteral("command")).toString();
+                        const QVariantMap args = request.value(QStringLiteral("args")).toObject().toVariantMap();
+                        const QByteArray response = handleCommand(command, args).toUtf8() + '\n';
+                        socket->write(response);
+                        socket->flush();
+                        socket->waitForBytesWritten(500);
+                    } else if (raw == "show" || raw.isEmpty()) {
                         emit showRequested();
+                    } else {
+                        const QString response = handleCommand(QString::fromUtf8(raw), {});
+                        socket->write(response.toUtf8() + '\n');
+                        socket->flush();
+                        socket->waitForBytesWritten(500);
+                    }
                     socket->disconnectFromServer();
                     socket->deleteLater();
                 });
@@ -455,17 +751,30 @@ void Backend::initialize() {
     }
 
     m_net = new QNetworkAccessManager(this);
+    applyNetworkProxy();
     m_resolver = new LinkResolver(m_net, this);
     connect(m_resolver, &LinkResolver::progress, this, &Backend::grabProgress);
     connect(m_resolver, &LinkResolver::finished, this,
             [this](const QVariantList &items, const QString &packageName, const QString &provider) {
                 m_grabActive = false;
+                const bool autoAdd = m_grabFromBrowser;
+                m_grabFromBrowser = false;
                 emit grabbingChanged();
+                if (autoAdd) {
+                    if (!items.isEmpty())
+                        addGrabResults(items, packageName);
+                    else
+                        notify(tr("No files were found in that folder."), QStringLiteral("info"));
+                }
                 emit grabFinished(items, packageName, provider);
             });
     connect(m_resolver, &LinkResolver::failed, this, [this](const QString &message) {
         m_grabActive = false;
+        const bool wasBrowser = m_grabFromBrowser;
+        m_grabFromBrowser = false;
         emit grabbingChanged();
+        if (wasBrowser)
+            notify(message.isEmpty() ? tr("Could not resolve that folder.") : message, QStringLiteral("error"));
         emit grabFailed(message);
     });
 
@@ -523,10 +832,48 @@ void Backend::initialize() {
             saveRecord(*it, false);
         }
     }
+    const int retentionDays = m_settings.value(QStringLiteral("historyRetentionDays"), 0).toInt();
+    if (retentionDays > 0 && m_db.isOpen()) {
+        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch()
+                              - static_cast<qint64>(retentionDays) * 86400000LL;
+        QList<QString> expired;
+        for (auto it = m_records.begin(); it != m_records.end(); ++it) {
+            if (it->archived && it->finishedAt > 0 && it->finishedAt < cutoff)
+                expired << it.key();
+        }
+        for (const QString &id : expired) {
+            m_records.remove(id);
+            m_order.removeOne(id);
+            deleteRecord(id);
+        }
+    }
+
     refreshVisible();
     emit countsChanged();
-    pumpQueue();
+    applyEffectiveLimit();
     applySchedule();
+    pumpQueue();
+    updateSleepInhibitor();
+    for (auto it = m_records.begin(); it != m_records.end(); ++it) {
+        if (it->status == QStringLiteral("completed") && it->checksumStatus == QStringLiteral("pending")
+            && !it->checksumExpected.isEmpty() && !it->checksumAlgo.isEmpty()) {
+            const QString id = it->id;
+            const QString path = QDir(it->saveDir).filePath(it->fileName);
+            const QString algo = it->checksumAlgo;
+            const QString expected = it->checksumExpected;
+            QTimer::singleShot(0, this, [this, id, path, algo, expected] {
+                verifyFileAsync(id, path, algo, expected);
+            });
+        }
+    }
+
+    // Retry failed transient jobs on startup when auto-retry is enabled.
+    if (m_settings.value(QStringLiteral("autoRetry"), true).toBool()) {
+        for (auto it = m_records.begin(); it != m_records.end(); ++it) {
+            if (it->status == QStringLiteral("failed") && !it->errorCode.isEmpty())
+                scheduleRetry(it->id, it->errorCode);
+        }
+    }
 
     // `CASCADE_DEMO=1` fills the window with believable rows for screenshots
     // and visual checks. Nothing is written to the database.
@@ -617,6 +964,8 @@ void Backend::saveSettings() {
     if (qEnvironmentVariableIsSet("CASCADE_DEMO"))
         return;
     QDir().mkpath(configDirectory());
+    QFile::setPermissions(configDirectory(), QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                                    | QFileDevice::ExeOwner);
     QSaveFile file(settingsPath());
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly))
@@ -624,10 +973,13 @@ void Backend::saveSettings() {
     file.write(QJsonDocument(QJsonObject::fromVariantMap(m_settings))
                    .toJson(QJsonDocument::Indented));
     file.commit();
+    QFile::setPermissions(settingsPath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 
 void Backend::openDatabase() {
     QDir().mkpath(IpcServer::dataDirectory());
+    QFile::setPermissions(IpcServer::dataDirectory(), QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                                           | QFileDevice::ExeOwner);
     m_dbConnection = QStringLiteral("cascade-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_dbConnection);
     m_db.setDatabaseName(IpcServer::dataDirectory() + QStringLiteral("/cascade.db"));
@@ -635,6 +987,8 @@ void Backend::openDatabase() {
         qWarning("cascade: cannot open the history database: %s", qPrintable(m_db.lastError().text()));
         return;
     }
+    QFile::setPermissions(IpcServer::dataDirectory() + QStringLiteral("/cascade.db"),
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QSqlQuery query(m_db);
     query.exec(QStringLiteral("PRAGMA journal_mode=WAL"));
     query.exec(QStringLiteral("PRAGMA synchronous=NORMAL"));
@@ -643,7 +997,36 @@ void Backend::openDatabase() {
         "id TEXT PRIMARY KEY, url TEXT, final_url TEXT, file_name TEXT, save_dir TEXT, part_path TEXT,"
         "size INTEGER, received INTEGER, status TEXT, kind TEXT, category TEXT, error TEXT,"
         "connections INTEGER, speed_limit INTEGER, resumable INTEGER, etag TEXT, last_modified TEXT,"
-        "segments TEXT, request TEXT, added_at INTEGER, finished_at INTEGER, position INTEGER)"));
+        "segments TEXT, request TEXT, added_at INTEGER, finished_at INTEGER, position INTEGER,"
+        "priority INTEGER DEFAULT 1, package_id TEXT, package_name TEXT,"
+        "checksum_algo TEXT, checksum_expected TEXT, checksum_actual TEXT, checksum_status TEXT,"
+        "mirrors TEXT, archived INTEGER DEFAULT 0, extracted INTEGER DEFAULT 0, error_code TEXT, retry_count INTEGER DEFAULT 0)"));
+    // Additive, idempotent schema migrations for databases created by older builds.
+    QSet<QString> existing;
+    if (query.exec(QStringLiteral("PRAGMA table_info(downloads)"))) {
+        while (query.next())
+            existing.insert(query.value(1).toString());
+    }
+    const auto ensureColumn = [&](const QString &name, const QString &definition) {
+        if (existing.contains(name))
+            return;
+        QSqlQuery alter(m_db);
+        alter.exec(QStringLiteral("ALTER TABLE downloads ADD COLUMN %1 %2").arg(name, definition));
+    };
+    ensureColumn(QStringLiteral("priority"), QStringLiteral("INTEGER DEFAULT 1"));
+    ensureColumn(QStringLiteral("package_id"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("package_name"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("checksum_algo"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("checksum_expected"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("checksum_actual"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("checksum_status"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("mirrors"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("archived"), QStringLiteral("INTEGER DEFAULT 0"));
+    ensureColumn(QStringLiteral("extracted"), QStringLiteral("INTEGER DEFAULT 0"));
+    ensureColumn(QStringLiteral("error_code"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("retry_count"), QStringLiteral("INTEGER DEFAULT 0"));
+    QSqlQuery version(m_db);
+    version.exec(QStringLiteral("PRAGMA user_version = 2"));
 }
 
 void Backend::loadRecords() {
@@ -674,6 +1057,23 @@ void Backend::loadRecords() {
         record.addedAt = query.value(QStringLiteral("added_at")).toLongLong();
         record.finishedAt = query.value(QStringLiteral("finished_at")).toLongLong();
         record.position = query.value(QStringLiteral("position")).toInt();
+        const QVariant priorityValue = query.value(QStringLiteral("priority"));
+        record.priority = priorityValue.isNull() ? 1 : qBound(0, priorityValue.toInt(), 2);
+        record.packageId = query.value(QStringLiteral("package_id")).toString();
+        record.packageName = query.value(QStringLiteral("package_name")).toString();
+        record.checksumAlgo = query.value(QStringLiteral("checksum_algo")).toString();
+        record.checksumExpected = query.value(QStringLiteral("checksum_expected")).toString();
+        record.checksumActual = query.value(QStringLiteral("checksum_actual")).toString();
+        record.checksumStatus = query.value(QStringLiteral("checksum_status")).toString();
+        if (record.checksumStatus.isEmpty())
+            record.checksumStatus = QStringLiteral("none");
+        record.errorCode = query.value(QStringLiteral("error_code")).toString();
+        record.retryCount = query.value(QStringLiteral("retry_count")).toInt();
+        record.archived = query.value(QStringLiteral("archived")).toBool();
+        record.extracted = query.value(QStringLiteral("extracted")).toBool();
+        const QJsonArray mirrorArray = QJsonDocument::fromJson(query.value(QStringLiteral("mirrors")).toByteArray()).array();
+        for (const QJsonValue &value : mirrorArray)
+            record.mirrors << value.toString();
         const QJsonArray segments = QJsonDocument::fromJson(query.value(QStringLiteral("segments")).toByteArray()).array();
         record.segments = segments;
         const QJsonObject request = QJsonDocument::fromJson(query.value(QStringLiteral("request")).toByteArray()).object();
@@ -686,6 +1086,15 @@ void Backend::loadRecords() {
         record.videoFormat = spec.videoFormat;
         record.videoTitle = spec.videoTitle;
         record.audioOnly = spec.audioOnly;
+        record.subtitles = spec.subtitles;
+        record.audioTrack = spec.audioTrack;
+        record.playlist = spec.playlist;
+        record.playlistNewOnly = spec.playlistNewOnly;
+        record.playlistItems = spec.playlistItems;
+        record.pageUrl = request.value(QStringLiteral("pageUrl")).toString();
+        record.incognito = request.value(QStringLiteral("incognito")).toBool();
+        record.extractAfter = request.value(QStringLiteral("extractAfter")).toBool();
+        record.archiveId = request.value(QStringLiteral("archiveId")).toString();
         if (record.connections <= 0)
             record.connections = qBound(1, m_settings.value(QStringLiteral("connections")).toInt(), 16);
         if (record.category.isEmpty())
@@ -703,23 +1112,31 @@ void Backend::saveRecord(const Record &record, bool insert) {
     QSqlQuery query(m_db);
     const QByteArray segments = QJsonDocument(record.segments).toJson(QJsonDocument::Compact);
     const QByteArray request = QJsonDocument(specJson(record)).toJson(QJsonDocument::Compact);
+    const QByteArray mirrors = QJsonDocument(QJsonArray::fromStringList(record.mirrors)).toJson(QJsonDocument::Compact);
     if (insert) {
         query.prepare(QStringLiteral(
             "INSERT OR REPLACE INTO downloads (id, url, final_url, file_name, save_dir, part_path, size, received,"
             "status, kind, category, error, connections, speed_limit, resumable, etag, last_modified, segments,"
-            "request, added_at, finished_at, position) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+            "request, added_at, finished_at, position, priority, package_id, package_name, checksum_algo,"
+            "checksum_expected, checksum_actual, checksum_status, mirrors, archived, extracted, error_code, retry_count)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     } else {
         query.prepare(QStringLiteral(
             "UPDATE downloads SET url=?, final_url=?, file_name=?, save_dir=?, part_path=?, size=?, received=?,"
             "status=?, kind=?, category=?, error=?, connections=?, speed_limit=?, resumable=?, etag=?,"
-            "last_modified=?, segments=?, request=?, added_at=?, finished_at=?, position=? WHERE id=?"));
+            "last_modified=?, segments=?, request=?, added_at=?, finished_at=?, position=?, priority=?,"
+            "package_id=?, package_name=?, checksum_algo=?, checksum_expected=?, checksum_actual=?,"
+            "checksum_status=?, mirrors=?, archived=?, extracted=?, error_code=?, retry_count=? WHERE id=?"));
     }
     const QVariantList values{
         record.url, record.finalUrl, record.fileName, record.saveDir, record.partPath,
         record.size, record.received, record.status, record.kind, record.category,
         record.error, record.connections, record.speedLimit, record.resumable,
         record.etag, record.lastModified, QString::fromUtf8(segments), QString::fromUtf8(request),
-        record.addedAt, record.finishedAt, record.position};
+        record.addedAt, record.finishedAt, record.position, record.priority, record.packageId,
+        record.packageName, record.checksumAlgo, record.checksumExpected, record.checksumActual,
+        record.checksumStatus, QString::fromUtf8(mirrors), record.archived ? 1 : 0,
+        record.extracted ? 1 : 0, record.errorCode, record.retryCount};
     if (insert) {
         query.addBindValue(record.id);
         for (const QVariant &value : values)
@@ -849,6 +1266,16 @@ QVariant Backend::data(const QModelIndex &index, int role) const {
         return record->resumable;
     case PausedRole:
         return record->status == QStringLiteral("paused");
+    case PriorityRole:
+        return record->priority;
+    case PackageRole:
+        return record->packageName;
+    case ChecksumStatusRole:
+        return record->checksumStatus;
+    case ArchivedRole:
+        return record->archived;
+    case ExtractedRole:
+        return record->extracted;
     default:
         return {};
     }
@@ -875,34 +1302,103 @@ QHash<int, QByteArray> Backend::roleNames() const {
             {AddedRole, "added"},
             {FinishedRole, "finished"},
             {ResumableRole, "resumable"},
-            {PausedRole, "paused"}};
+            {PausedRole, "paused"},
+            {PriorityRole, "priority"},
+            {PackageRole, "packageName"},
+            {ChecksumStatusRole, "checksumStatus"},
+            {ArchivedRole, "archived"},
+            {ExtractedRole, "extracted"}};
 }
 
 void Backend::refreshVisible() {
     QList<QString> next;
     next.reserve(m_order.size());
     const QString search = m_search.trimmed().toLower();
+    const bool showHistory = m_filter == QStringLiteral("history");
     for (const QString &id : m_order) {
         const Record *record = this->record(id);
         if (!record)
             continue;
-        if (m_filter == QStringLiteral("active")
-            && !(record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing")
-                 || record->status == QStringLiteral("paused")))
-            continue;
-        if (m_filter == QStringLiteral("queued") && record->status != QStringLiteral("queued"))
-            continue;
-        if (m_filter == QStringLiteral("completed") && record->status != QStringLiteral("completed"))
-            continue;
-        if (m_filter == QStringLiteral("failed") && record->status != QStringLiteral("failed"))
-            continue;
+        if (showHistory) {
+            if (!record->archived)
+                continue;
+        } else {
+            if (record->archived)
+                continue;
+            if (m_filter == QStringLiteral("active")
+                && !(record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing")
+                     || record->status == QStringLiteral("paused")))
+                continue;
+            if (m_filter == QStringLiteral("queued") && record->status != QStringLiteral("queued"))
+                continue;
+            if (m_filter == QStringLiteral("completed") && record->status != QStringLiteral("completed"))
+                continue;
+            if (m_filter == QStringLiteral("failed") && record->status != QStringLiteral("failed"))
+                continue;
+        }
         if (m_category != QStringLiteral("all") && record->category != m_category)
             continue;
-        if (!search.isEmpty() && !record->fileName.toLower().contains(search)
-            && !record->url.toLower().contains(search))
-            continue;
+        if (!search.isEmpty()) {
+            const QString host = hostOf(record->finalUrl.isEmpty() ? record->url : record->finalUrl).toLower();
+            const QString haystack = QStringList{record->fileName, record->url, record->finalUrl, host,
+                                                 record->category, record->status, record->error,
+                                                 record->packageName, record->saveDir}
+                                         .join(QChar(' ')).toLower();
+            if (!haystack.contains(search))
+                continue;
+        }
         next.append(id);
     }
+
+    const auto valueOf = [this](const QString &id) -> QVariant {
+        const Record *r = this->record(id);
+        if (!r)
+            return {};
+        if (m_sortKey == QStringLiteral("name"))
+            return r->fileName.toLower();
+        if (m_sortKey == QStringLiteral("size"))
+            return r->size;
+        if (m_sortKey == QStringLiteral("status"))
+            return r->status;
+        if (m_sortKey == QStringLiteral("host"))
+            return hostOf(r->finalUrl.isEmpty() ? r->url : r->finalUrl).toLower();
+        if (m_sortKey == QStringLiteral("category"))
+            return r->category.toLower();
+        if (m_sortKey == QStringLiteral("progress"))
+            return r->size > 0 ? static_cast<double>(r->received) / r->size : 0.0;
+        if (m_sortKey == QStringLiteral("speed"))
+            return r->speed;
+        if (m_sortKey == QStringLiteral("position"))
+            return r->position;
+        return r->addedAt;
+    };
+    const QString sortKey = m_sortKey;
+    const bool desc = m_sortDescending;
+    const QHash<QString, int> orderIndex = [this] {
+        QHash<QString, int> map;
+        for (int i = 0; i < m_order.size(); ++i)
+            map.insert(m_order.at(i), i);
+        return map;
+    }();
+    std::stable_sort(next.begin(), next.end(), [&](const QString &a, const QString &b) {
+        const QVariant va = valueOf(a);
+        const QVariant vb = valueOf(b);
+        bool less = false;
+        if (va.metaType().id() == QMetaType::QString || vb.metaType().id() == QMetaType::QString) {
+            const int cmp = va.toString().compare(vb.toString(), Qt::CaseInsensitive);
+            less = desc ? cmp > 0 : cmp < 0;
+            if (cmp != 0)
+                return less;
+        } else {
+            const double cmp = va.toDouble() - vb.toDouble();
+            less = desc ? cmp > 0 : cmp < 0;
+            if (cmp != 0.0)
+                return less;
+        }
+        Q_UNUSED(sortKey);
+        return orderIndex.value(a) < orderIndex.value(b);
+    });
+
     if (next == m_visible) {
         emit countsChanged();
         return;
@@ -920,10 +1416,19 @@ void Backend::emitRow(const QString &id, const QVector<int> &roles) {
     emit dataChanged(index(row), index(row), roles);
 }
 
+int Backend::totalCount() const {
+    int count = 0;
+    for (const Record &record : m_records)
+        if (!record.archived)
+            ++count;
+    return count;
+}
+
 int Backend::activeCount() const {
     int count = 0;
     for (const Record &record : m_records)
-        if (record.status == QStringLiteral("downloading") || record.status == QStringLiteral("probing"))
+        if (!record.archived && (record.status == QStringLiteral("downloading")
+                                 || record.status == QStringLiteral("probing")))
             ++count;
     return count;
 }
@@ -931,7 +1436,7 @@ int Backend::activeCount() const {
 int Backend::queuedCount() const {
     int count = 0;
     for (const Record &record : m_records)
-        if (record.status == QStringLiteral("queued"))
+        if (!record.archived && record.status == QStringLiteral("queued"))
             ++count;
     return count;
 }
@@ -939,7 +1444,7 @@ int Backend::queuedCount() const {
 int Backend::completedCount() const {
     int count = 0;
     for (const Record &record : m_records)
-        if (record.status == QStringLiteral("completed"))
+        if (!record.archived && record.status == QStringLiteral("completed"))
             ++count;
     return count;
 }
@@ -947,7 +1452,7 @@ int Backend::completedCount() const {
 int Backend::failedCount() const {
     int count = 0;
     for (const Record &record : m_records)
-        if (record.status == QStringLiteral("failed"))
+        if (!record.archived && record.status == QStringLiteral("failed"))
             ++count;
     return count;
 }
@@ -955,14 +1460,72 @@ int Backend::failedCount() const {
 int Backend::pausedCount() const {
     int count = 0;
     for (const Record &record : m_records)
-        if (record.status == QStringLiteral("paused"))
+        if (!record.archived && record.status == QStringLiteral("paused"))
             ++count;
     return count;
+}
+
+QVariantMap Backend::stats() const {
+    QVariantMap out;
+    qint64 totalCompletedBytes = 0;
+    int completed = 0;
+    int archived = 0;
+    int active = 0;
+    QHash<QString, QVariantMap> hosts;
+    for (const Record &record : m_records) {
+        if (record.archived) {
+            ++archived;
+            continue;
+        }
+        if (record.status == QStringLiteral("completed")) {
+            ++completed;
+            totalCompletedBytes += qMax<qint64>(0, record.size > 0 ? record.size : record.received);
+            const QString host = hostOf(record.finalUrl.isEmpty() ? record.url : record.finalUrl);
+            if (!host.isEmpty()) {
+                QVariantMap entry = hosts.value(host);
+                entry.insert(QStringLiteral("host"), host);
+                entry.insert(QStringLiteral("count"), entry.value(QStringLiteral("count"), 0).toInt() + 1);
+                entry.insert(QStringLiteral("bytes"), entry.value(QStringLiteral("bytes"), 0).toLongLong()
+                                                           + qMax<qint64>(0, record.size > 0 ? record.size : record.received));
+                hosts.insert(host, entry);
+            }
+        } else if (isActive(record)) {
+            ++active;
+        }
+    }
+    QVariantList topHosts;
+    for (const QVariantMap &entry : hosts)
+        topHosts << entry;
+    std::sort(topHosts.begin(), topHosts.end(), [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("bytes")).toLongLong()
+               > b.toMap().value(QStringLiteral("bytes")).toLongLong();
+    });
+    if (topHosts.size() > 5)
+        topHosts = topHosts.mid(0, 5);
+    out.insert(QStringLiteral("total"), m_records.size());
+    out.insert(QStringLiteral("completed"), completed);
+    out.insert(QStringLiteral("archived"), archived);
+    out.insert(QStringLiteral("active"), active);
+    out.insert(QStringLiteral("failed"), failedCount());
+    out.insert(QStringLiteral("queued"), queuedCount());
+    out.insert(QStringLiteral("totalBytes"), totalCompletedBytes);
+    out.insert(QStringLiteral("topHosts"), topHosts);
+    return out;
+}
+
+bool Backend::caronaMode() const {
+    return m_settings.value(QStringLiteral("caronaMode"), false).toBool();
+}
+
+bool Backend::reducedMotion() const {
+    return m_settings.value(QStringLiteral("reducedMotion"), false).toBool();
 }
 
 QVariantMap Backend::categoryCounts() const {
     QVariantMap counts;
     for (const Record &record : m_records) {
+        if (record.archived)
+            continue;
         const QString cat = record.category.isEmpty() ? QStringLiteral("Other") : record.category;
         counts.insert(cat, counts.value(cat, 0).toInt() + 1);
     }
@@ -1048,6 +1611,20 @@ void Backend::updateDetail() {
     detail.insert(QStringLiteral("added"), record->addedAt);
     detail.insert(QStringLiteral("finished"), record->finishedAt);
     detail.insert(QStringLiteral("resumable"), record->resumable);
+    detail.insert(QStringLiteral("priority"), record->priority);
+    detail.insert(QStringLiteral("packageId"), record->packageId);
+    detail.insert(QStringLiteral("packageName"), record->packageName);
+    detail.insert(QStringLiteral("checksumAlgo"), record->checksumAlgo);
+    detail.insert(QStringLiteral("checksumExpected"), record->checksumExpected);
+    detail.insert(QStringLiteral("checksumActual"), record->checksumActual);
+    detail.insert(QStringLiteral("checksumStatus"), record->checksumStatus);
+    detail.insert(QStringLiteral("archived"), record->archived);
+    detail.insert(QStringLiteral("extracted"), record->extracted);
+    detail.insert(QStringLiteral("extractAfter"), record->extractAfter);
+    detail.insert(QStringLiteral("errorCode"), record->errorCode);
+    detail.insert(QStringLiteral("mirrors"), record->mirrors);
+    detail.insert(QStringLiteral("playlist"), record->playlist);
+    detail.insert(QStringLiteral("subtitles"), record->subtitles);
     QVariantList speeds;
     for (double speed : record->speedHistory)
         speeds << speed;
@@ -1114,7 +1691,8 @@ QString Backend::addDownload(const QVariantMap &fields) {
     const QString resolution = fields.value(QStringLiteral("duplicateResolution")).toString();
     const QString source = fields.value(QStringLiteral("source")).toString();
     const QString duplicateMode = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString();
-    if (resolution.isEmpty() && source != QStringLiteral("batch") && duplicateMode == QStringLiteral("ask")) {
+    if (resolution.isEmpty() && source != QStringLiteral("batch") && source != QStringLiteral("metalink")
+        && source != QStringLiteral("import") && duplicateMode == QStringLiteral("ask")) {
         const QString cleanSaveDir = QDir::cleanPath(saveDir);
         const Record *matched = nullptr;
         for (const QString &existingId : m_order) {
@@ -1200,14 +1778,25 @@ QString Backend::addDownload(const QVariantMap &fields) {
     record.kind = fields.value(QStringLiteral("kind")).toString();
     if (record.kind.isEmpty())
         record.kind = QStringLiteral("http");
+    const QString lowerPath = parsed.path().toLower();
+    if (record.kind == QStringLiteral("http")
+        && (lowerPath.endsWith(QStringLiteral(".meta4")) || lowerPath.endsWith(QStringLiteral(".metalink"))))
+        record.kind = QStringLiteral("metalink");
     record.status = QStringLiteral("queued");
     const QVariant rawSize = fields.contains(QStringLiteral("size"))
                                  ? fields.value(QStringLiteral("size"))
                                  : fields.value(QStringLiteral("fileSize"), -1);
     record.size = rawSize.toLongLong();
-    record.connections = qBound(1, fields.value(QStringLiteral("connections"),
-                                                m_settings.value(QStringLiteral("connections")).toInt()).toInt(), 16);
-    record.speedLimit = fields.value(QStringLiteral("speedLimit"), 0).toLongLong();
+    const QVariantMap rule = siteRuleFor(url);
+    const int defaultConnections = rule.contains(QStringLiteral("connections"))
+                                       ? rule.value(QStringLiteral("connections")).toInt()
+                                       : m_settings.value(QStringLiteral("connections")).toInt();
+    record.connections = qBound(1, fields.value(QStringLiteral("connections"), defaultConnections).toInt(), 16);
+    const qint64 defaultLimit = rule.contains(QStringLiteral("speedLimit"))
+                                    ? rule.value(QStringLiteral("speedLimit")).toLongLong()
+                                    : 0;
+    record.speedLimit = qMax<qint64>(0, fields.value(QStringLiteral("speedLimit"), defaultLimit).toLongLong());
+    record.priority = qBound(0, fields.value(QStringLiteral("priority"), 1).toInt(), 2);
     record.addedAt = QDateTime::currentMSecsSinceEpoch();
     record.position = m_order.size();
     record.referrer = fields.value(QStringLiteral("referrer")).toString();
@@ -1215,13 +1804,63 @@ QString Backend::addDownload(const QVariantMap &fields) {
     record.cookies = fields.value(QStringLiteral("cookies")).toString();
     record.finalUrlCookies = fields.value(QStringLiteral("finalUrlCookies")).toString();
     const QVariantMap headers = fields.value(QStringLiteral("headers")).toMap();
-    for (auto it = headers.begin(); it != headers.end(); ++it)
-        record.headers << QStringLiteral("%1: %2").arg(it.key(), it.value().toString());
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        const QString value = it.value().toString();
+        if (value.contains('\n') || value.contains('\r'))
+            continue;
+        record.headers << QStringLiteral("%1: %2").arg(it.key(), value);
+    }
+    const QString authUser = fields.value(QStringLiteral("username")).toString();
+    const QString authPassword = fields.value(QStringLiteral("password")).toString();
+    if (!authUser.isEmpty() && !headerPresent(record.headers, QStringLiteral("Authorization")))
+        record.headers << QStringLiteral("Authorization: Basic %1").arg(base64Auth(authUser, authPassword));
     record.videoFormat = fields.value(QStringLiteral("formatId")).toString();
     record.videoTitle = fields.value(QStringLiteral("title")).toString();
     record.audioOnly = fields.value(QStringLiteral("audioOnly")).toBool();
+    record.subtitles = fields.value(QStringLiteral("subtitles")).toString();
+    record.audioTrack = fields.value(QStringLiteral("audioTrack")).toString();
+    record.playlist = fields.value(QStringLiteral("playlist")).toBool();
+    record.playlistNewOnly = fields.value(QStringLiteral("playlistNewOnly")).toBool();
+    record.playlistItems = fields.value(QStringLiteral("playlistItems")).toString();
+    record.pageUrl = fields.value(QStringLiteral("pageUrl")).toString();
+    record.incognito = fields.value(QStringLiteral("incognito")).toBool();
+    record.extractAfter = fields.value(QStringLiteral("extractAfter")).toBool();
+    record.archiveId = fields.value(QStringLiteral("archiveId")).toString();
+    record.packageName = fields.value(QStringLiteral("packageName")).toString().trimmed();
+    record.packageId = fields.value(QStringLiteral("packageId")).toString().trimmed();
+    if (!record.packageName.isEmpty() && record.packageId.isEmpty())
+        record.packageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QVariant rawMirrors = fields.value(QStringLiteral("mirrors"));
+    QStringList mirrors;
+    if (rawMirrors.metaType().id() == QMetaType::QStringList)
+        mirrors = rawMirrors.toStringList();
+    else if (rawMirrors.metaType().id() == QMetaType::QVariantList) {
+        for (const QVariant &v : rawMirrors.toList())
+            mirrors << v.toString();
+    } else if (rawMirrors.metaType().id() == QMetaType::QString) {
+        mirrors = rawMirrors.toString().split(QRegularExpression(QStringLiteral("[\\s,]+")), Qt::SkipEmptyParts);
+    }
+    for (const QString &mirror : mirrors) {
+        const QUrl parsedMirror(mirror.trimmed());
+        if (!parsedMirror.isValid() || parsedMirror.scheme().isEmpty())
+            continue;
+        if (parsedMirror.scheme() != QStringLiteral("http") && parsedMirror.scheme() != QStringLiteral("https")
+            && parsedMirror.scheme() != QStringLiteral("ftp"))
+            continue;
+        const QString normalized = parsedMirror.toString();
+        if (normalized != url && !record.mirrors.contains(normalized))
+            record.mirrors << normalized;
+    }
+    const ChecksumSpec checksum = parseChecksumSpec(fields.value(QStringLiteral("checksum")).toString());
+    if (checksum.valid()) {
+        record.checksumAlgo = checksum.algorithm;
+        record.checksumExpected = checksum.expected;
+        record.checksumStatus = QStringLiteral("pending");
+    }
     if (!resolution.isEmpty())
         record.duplicateAction = resolution;
+    if (!fields.value(QStringLiteral("start"), true).toBool())
+        record.status = QStringLiteral("paused");
 
     m_records.insert(record.id, record);
     m_order.prepend(record.id);
@@ -1361,9 +2000,11 @@ void Backend::setThemeTokens(const QVariantMap &tokens) {
     m_themeTokens = tokens;
 }
 
-int Backend::addBatchText(const QString &text, const QString &saveDir) {
+int Backend::addBatchText(const QString &text, const QString &saveDir, bool start, int connections) {
     const QStringList tokens = text.split(QRegularExpression(QStringLiteral("[\\s]+")), Qt::SkipEmptyParts);
     int count = 0;
+    const QString packageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString packageName = tr("Batch %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("dd/MM HH:mm")));
     for (const QString &token : tokens) {
         for (const QString &expanded : expandPattern(token)) {
             if (count >= 500)
@@ -1372,6 +2013,11 @@ int Backend::addBatchText(const QString &text, const QString &saveDir) {
             fields.insert(QStringLiteral("url"), expanded);
             fields.insert(QStringLiteral("saveDir"), saveDir);
             fields.insert(QStringLiteral("source"), QStringLiteral("batch"));
+            fields.insert(QStringLiteral("packageId"), packageId);
+            fields.insert(QStringLiteral("packageName"), packageName);
+            fields.insert(QStringLiteral("start"), start);
+            if (connections > 0)
+                fields.insert(QStringLiteral("connections"), connections);
             if (!addDownload(fields).isEmpty())
                 ++count;
         }
@@ -1383,6 +2029,7 @@ int Backend::addBatchText(const QString &text, const QString &saveDir) {
 
 int Backend::addBatchItems(const QVariantList &items) {
     int count = 0;
+    QString sharedPackageId;
     for (const QVariant &value : items) {
         const QVariantMap item = value.toMap();
         QVariantMap fields = item;
@@ -1391,6 +2038,12 @@ int Backend::addBatchItems(const QVariantList &items) {
         fields.remove(QStringLiteral("text"));
         fields.remove(QStringLiteral("kind"));
         fields.insert(QStringLiteral("source"), QStringLiteral("batch"));
+        if (!fields.value(QStringLiteral("packageName")).toString().trimmed().isEmpty()) {
+            if (sharedPackageId.isEmpty())
+                sharedPackageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            if (fields.value(QStringLiteral("packageId")).toString().trimmed().isEmpty())
+                fields.insert(QStringLiteral("packageId"), sharedPackageId);
+        }
         if (!addDownload(fields).isEmpty())
             ++count;
     }
@@ -1434,6 +2087,18 @@ QString Backend::addVideoDownload(const QVariantMap &fields) {
     download.insert(QStringLiteral("category"), audioOnly ? QStringLiteral("Audio") : QStringLiteral("Video"));
     download.insert(QStringLiteral("start"), true);
     download.insert(QStringLiteral("connections"), 1);
+    for (const QString &key : {QStringLiteral("subtitles"), QStringLiteral("audioTrack"),
+                               QStringLiteral("playlist"), QStringLiteral("playlistNewOnly"),
+                               QStringLiteral("playlistItems"), QStringLiteral("packageName"),
+                               QStringLiteral("priority"), QStringLiteral("extractAfter"),
+                               QStringLiteral("checksum"), QStringLiteral("pageUrl"),
+                               QStringLiteral("incognito"), QStringLiteral("mirrors")}) {
+        if (fields.contains(key))
+            download.insert(key, fields.value(key));
+    }
+    if (fields.value(QStringLiteral("playlist")).toBool() && title.isEmpty() == false
+        && download.value(QStringLiteral("packageName")).toString().isEmpty())
+        download.insert(QStringLiteral("packageName"), cleanFileName(title));
 
     const QString ext = fields.value(QStringLiteral("ext")).toString().toLower();
     if (!streamUrl.isEmpty() && formatId.isEmpty()
@@ -1478,6 +2143,7 @@ void Backend::pauseDownload(const QString &id) {
         emit countsChanged();
         if (id == m_selected)
             updateDetail();
+        updateSleepInhibitor();
         pumpQueue();
     }
 }
@@ -1499,6 +2165,8 @@ void Backend::resumeDownload(const QString &id) {
     }
     record->status = QStringLiteral("queued");
     record->error.clear();
+    record->errorCode.clear();
+    record->retryCount = 0;
     saveRecord(*record, false);
     refreshVisible();
     emitRow(id, {StatusRole, ErrorRole, PausedRole});
@@ -1535,6 +2203,7 @@ void Backend::removeDownload(const QString &id, bool removeFile) {
     m_records.remove(removed);
     m_order.removeOne(removed);
     m_schedulePaused.remove(removed);
+    m_queuePausedIds.remove(removed);
     deleteRecord(removed);
     if (m_selected == removed) {
         m_selected.clear();
@@ -1543,6 +2212,7 @@ void Backend::removeDownload(const QString &id, bool removeFile) {
     }
     refreshVisible();
     emit countsChanged();
+    updateSleepInhibitor();
     pumpQueue();
 }
 
@@ -1558,12 +2228,19 @@ void Backend::restartDownload(const QString &id) {
     record->received = 0;
     record->size = -1;
     record->error.clear();
+    record->errorCode.clear();
+    record->retryCount = 0;
+    record->checksumActual.clear();
+    if (!record->checksumExpected.isEmpty())
+        record->checksumStatus = QStringLiteral("pending");
     record->speed = 0;
     record->status = QStringLiteral("queued");
     record->finishedAt = 0;
+    record->extracted = false;
     saveRecord(*record, false);
     refreshVisible();
-    emitRow(id, {StatusRole, ErrorRole, ReceivedRole, ProgressRole, SpeedRole, FinishedRole});
+    emitRow(id, {StatusRole, ErrorRole, ReceivedRole, ProgressRole, SpeedRole, FinishedRole,
+                 ChecksumStatusRole, ExtractedRole});
     emit countsChanged();
     pumpQueue();
 }
@@ -1601,6 +2278,747 @@ void Backend::setDownloadSpeedLimit(const QString &id, qint64 bytesPerSecond) {
         QMetaObject::invokeMethod(m_engine, [engine = m_engine, id, clamped] {
             engine->setSpeedLimit(id, clamped);
         }, Qt::QueuedConnection);
+}
+
+QString Backend::hostForRule(const QString &url) const {
+    return QUrl(url.trimmed()).host().toLower();
+}
+
+QVariantMap Backend::siteRuleFor(const QString &url) const {
+    const QString host = hostForRule(url);
+    if (host.isEmpty())
+        return {};
+    const QString rules = m_settings.value(QStringLiteral("siteRules")).toString();
+    if (rules.trimmed().isEmpty())
+        return {};
+    const QRegularExpression splitter(QStringLiteral("[\\s,;|]+"));
+    for (const QString &rawLine : rules.split('\n')) {
+        QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith('#'))
+            continue;
+        const int comment = line.indexOf('#');
+        if (comment >= 0)
+            line = line.left(comment).trimmed();
+        if (line.isEmpty())
+            continue;
+        const QStringList tokens = line.split(splitter, Qt::SkipEmptyParts);
+        if (tokens.isEmpty())
+            continue;
+        QString ruleHost = tokens.first().toLower();
+        if (ruleHost.startsWith(QStringLiteral("*.")))
+            ruleHost.remove(0, 2);
+        const bool matches = host == ruleHost || host.endsWith(QStringLiteral(".") + ruleHost);
+        if (!matches)
+            continue;
+        QVariantMap rule;
+        int positional = 0;
+        for (int i = 1; i < tokens.size(); ++i) {
+            const QString token = tokens.at(i);
+            if (token.contains('=')) {
+                const QString key = token.section('=', 0, 0).trimmed().toLower();
+                const QString value = token.section('=', 1).trimmed();
+                if (key == QStringLiteral("connections") || key == QStringLiteral("conns"))
+                    rule.insert(QStringLiteral("connections"), qBound(1, value.toInt(), 16));
+                else if (key == QStringLiteral("speed") || key == QStringLiteral("limit")
+                         || key == QStringLiteral("speedlimit"))
+                    rule.insert(QStringLiteral("speedLimit"), qMax<qint64>(0, value.toLongLong()) * 1024);
+                else if (key == QStringLiteral("max") || key == QStringLiteral("maxconcurrent"))
+                    rule.insert(QStringLiteral("maxConcurrent"), qMax(1, value.toInt()));
+            } else {
+                const int value = token.toInt();
+                if (value <= 0)
+                    continue;
+                if (positional == 0)
+                    rule.insert(QStringLiteral("connections"), qBound(1, value, 16));
+                else if (positional == 1)
+                    rule.insert(QStringLiteral("speedLimit"), qMax<qint64>(0, value) * 1024);
+                else if (positional == 2)
+                    rule.insert(QStringLiteral("maxConcurrent"), qMax(1, value));
+                ++positional;
+            }
+        }
+        return rule;
+    }
+    return {};
+}
+
+void Backend::applyNetworkProxy() {
+    if (!m_net)
+        return;
+    const QString mode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
+    QNetworkProxy proxy;
+    if (mode == QStringLiteral("none")) {
+        proxy.setType(QNetworkProxy::NoProxy);
+    } else if (mode == QStringLiteral("custom")) {
+        const QUrl parsed(m_settings.value(QStringLiteral("proxyUrl")).toString().trimmed());
+        if (parsed.isValid() && !parsed.host().isEmpty()) {
+            const QString scheme = parsed.scheme().toLower();
+            proxy.setType(scheme.startsWith(QStringLiteral("socks"))
+                              ? QNetworkProxy::Socks5Proxy
+                              : QNetworkProxy::HttpProxy);
+            proxy.setHostName(parsed.host());
+            proxy.setPort(parsed.port(scheme.startsWith(QStringLiteral("socks")) ? 1080 : 8080));
+            if (!parsed.userName().isEmpty())
+                proxy.setUser(parsed.userName());
+            if (!parsed.password().isEmpty())
+                proxy.setPassword(parsed.password());
+        } else {
+            proxy.setType(QNetworkProxy::DefaultProxy);
+        }
+    } else {
+        proxy.setType(QNetworkProxy::DefaultProxy);
+    }
+    m_net->setProxy(proxy);
+}
+
+void Backend::applyEffectiveLimit() {
+    if (!m_engine)
+        return;
+    qint64 limit = m_settings.value(QStringLiteral("globalSpeedLimit"), 0).toLongLong();
+    if (m_settings.value(QStringLiteral("caronaMode"), false).toBool())
+        limit = m_settings.value(QStringLiteral("caronaLimit"), 200 * 1024).toLongLong();
+    QMetaObject::invokeMethod(m_engine, [engine = m_engine, limit] { engine->setGlobalSpeedLimit(limit); },
+                              Qt::QueuedConnection);
+}
+
+void Backend::updateSleepInhibitor() {
+    const bool want = m_settings.value(QStringLiteral("inhibitSleep"), true).toBool() && activeCount() > 0;
+    if (!want) {
+        if (m_inhibitRequested && !m_inhibitPending) {
+            m_inhibitFd = QDBusUnixFileDescriptor();
+            m_inhibitRequested = false;
+        }
+        return;
+    }
+    if (m_inhibitRequested || m_inhibitPending)
+        return;
+    if (!QDBusConnection::systemBus().isConnected())
+        return;
+    m_inhibitRequested = true;
+    m_inhibitPending = true;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.login1"), QStringLiteral("/org/freedesktop/login1"),
+        QStringLiteral("org.freedesktop.login1.Manager"), QStringLiteral("Inhibit"));
+    msg << QStringLiteral("sleep:idle") << QStringLiteral("Cascade")
+        << tr("Active downloads") << QStringLiteral("block");
+    QDBusPendingCall call = QDBusConnection::systemBus().asyncCall(msg, 1500);
+    auto *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
+        const QDBusMessage reply = watcher->reply();
+        watcher->deleteLater();
+        m_inhibitPending = false;
+        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
+            m_inhibitFd = qvariant_cast<QDBusUnixFileDescriptor>(reply.arguments().constFirst());
+            m_inhibitRequested = m_inhibitFd.isValid();
+        } else {
+            m_inhibitRequested = false;
+        }
+        const bool stillWanted = m_settings.value(QStringLiteral("inhibitSleep"), true).toBool()
+                                 && activeCount() > 0;
+        if (!stillWanted && m_inhibitRequested) {
+            m_inhibitFd = QDBusUnixFileDescriptor();
+            m_inhibitRequested = false;
+        }
+    });
+}
+
+void Backend::runPostActions() {
+    const QString action = m_settings.value(QStringLiteral("postAction"), QStringLiteral("none")).toString();
+    if (action.isEmpty() || action == QStringLiteral("none") || !m_postActionArmed)
+        return;
+    if (m_postActionRunning || activeCount() > 0 || queuedCount() > 0
+        || pausedCount() > 0 || failedCount() > 0)
+        return;
+    m_postActionRunning = true;
+    m_postActionArmed = false;
+    if (action == QStringLiteral("suspend") || action == QStringLiteral("poweroff")) {
+        if (QDBusConnection::systemBus().isConnected()) {
+            QDBusMessage msg = QDBusMessage::createMethodCall(
+                QStringLiteral("org.freedesktop.login1"), QStringLiteral("/org/freedesktop/login1"),
+                QStringLiteral("org.freedesktop.login1.Manager"),
+                action == QStringLiteral("suspend") ? QStringLiteral("Suspend") : QStringLiteral("PowerOff"));
+            msg << false;
+            QDBusConnection::systemBus().asyncCall(msg);
+            notify(action == QStringLiteral("suspend") ? tr("Suspending the system…")
+                                                       : tr("Powering off the system…"),
+                   QStringLiteral("info"));
+        } else {
+            notify(tr("Power management is not available."), QStringLiteral("error"));
+        }
+        m_postActionRunning = false;
+        return;
+    }
+    if (action == QStringLiteral("command")) {
+        const QString command = m_settings.value(QStringLiteral("postCommand")).toString().trimmed();
+        if (command.isEmpty()) {
+            m_postActionRunning = false;
+            return;
+        }
+        const QStringList parts = QProcess::splitCommand(command);
+        if (parts.isEmpty()) {
+            m_postActionRunning = false;
+            return;
+        }
+        auto *process = new QProcess(this);
+        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, process](int code, QProcess::ExitStatus status) {
+                    if (code != 0 || status != QProcess::NormalExit)
+                        notify(tr("Post-download command failed (exit %1).").arg(code), QStringLiteral("error"));
+                    process->deleteLater();
+                    m_postActionRunning = false;
+                });
+        connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
+            notify(tr("Post-download command could not start."), QStringLiteral("error"));
+            process->deleteLater();
+            m_postActionRunning = false;
+        });
+        process->setProgram(parts.first());
+        process->setArguments(parts.mid(1));
+        process->start();
+        return;
+    }
+    m_postActionRunning = false;
+}
+
+void Backend::verifyFileAsync(const QString &id, const QString &path, const QString &algo, const QString &expected) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    if (algo.isEmpty() || expected.isEmpty()) {
+        notify(tr("No checksum was provided for this download."), QStringLiteral("info"));
+        return;
+    }
+    record->checksumStatus = QStringLiteral("pending");
+    record->checksumActual.clear();
+    saveRecord(*record, false);
+    emitRow(id, {ChecksumStatusRole});
+    if (id == m_selected)
+        updateDetail();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, id, expected, path, algo] {
+        const QString actual = watcher->result();
+        watcher->deleteLater();
+        Record *rec = this->record(id);
+        if (!rec)
+            return;
+        const QString currentPath = QDir(rec->saveDir).filePath(rec->fileName);
+        if (rec->status != QStringLiteral("completed")
+            || rec->checksumExpected.compare(expected, Qt::CaseInsensitive) != 0
+            || currentPath != path) {
+            return;
+        }
+        rec->checksumActual = actual;
+        if (actual.isEmpty())
+            rec->checksumStatus = QStringLiteral("error");
+        else
+            rec->checksumStatus = actual.compare(expected, Qt::CaseInsensitive) == 0
+                                      ? QStringLiteral("ok")
+                                      : QStringLiteral("mismatch");
+        saveRecord(*rec, false);
+        emitRow(id, {ChecksumStatusRole});
+        if (id == m_selected)
+            updateDetail();
+        if (rec->checksumStatus == QStringLiteral("ok")) {
+            notify(tr("Checksum verified for %1").arg(rec->fileName), QStringLiteral("success"));
+            const bool shouldExtract = rec->extractAfter
+                || (m_settings.value(QStringLiteral("extractAfterDownload"), false).toBool()
+                    && Extractor::isSupportedArchive(path));
+            if (shouldExtract && Extractor::isSupportedArchive(path))
+                extractDownload(id);
+        } else if (rec->checksumStatus == QStringLiteral("mismatch")) {
+            notify(tr("Checksum mismatch for %1").arg(rec->fileName), QStringLiteral("error"));
+        } else {
+            notify(tr("Could not verify the checksum of %1").arg(rec->fileName), QStringLiteral("error"));
+        }
+        Q_UNUSED(algo);
+    });
+    watcher->setFuture(QtConcurrent::run(computeFileChecksum, algo, path));
+}
+
+void Backend::scheduleRetry(const QString &id, const QString &errorCode) {
+    if (!m_settings.value(QStringLiteral("autoRetry"), true).toBool())
+        return;
+    static const QSet<QString> transient{QStringLiteral("network"), QStringLiteral("server_busy"),
+                                         QStringLiteral("rate_limited"), QStringLiteral("timeout")};
+    if (!transient.contains(errorCode))
+        return;
+    Record *record = this->record(id);
+    if (!record || record->status != QStringLiteral("failed"))
+        return;
+    if (record->retryCount >= 3)
+        return;
+    ++record->retryCount;
+    saveRecord(*record, false);
+    const int baseMs = errorCode == QStringLiteral("rate_limited") ? 10000 : 4000;
+    const int delay = qMin(60000, baseMs * record->retryCount);
+    QTimer::singleShot(delay, this, [this, id, errorCode] {
+        if (!m_settings.value(QStringLiteral("autoRetry"), true).toBool())
+            return;
+        Record *rec = this->record(id);
+        if (!rec || rec->status != QStringLiteral("failed"))
+            return;
+        if (!rec->errorCode.isEmpty() && rec->errorCode != errorCode)
+            return;
+        rec->status = QStringLiteral("queued");
+        rec->error.clear();
+        rec->errorCode.clear();
+        saveRecord(*rec, false);
+        refreshVisible();
+        emitRow(id, {StatusRole, ErrorRole, PausedRole});
+        emit countsChanged();
+        if (id == m_selected)
+            updateDetail();
+        pumpQueue();
+    });
+}
+
+bool Backend::extractArchive(const QString &archivePath, const QString &destination, QString *error) {
+    return Extractor::extractToDirectory(archivePath, destination, {}, error);
+}
+
+void Backend::extractDownload(const QString &id) {
+    Record *record = this->record(id);
+    if (!record) {
+        notify(tr("Download not found."), QStringLiteral("error"));
+        return;
+    }
+    const QString archivePath = QDir(record->saveDir).filePath(record->fileName);
+    if (record->status != QStringLiteral("completed") || !QFileInfo::exists(archivePath)) {
+        notify(tr("The downloaded file is not available."), QStringLiteral("error"));
+        return;
+    }
+    if (!Extractor::isSupportedArchive(archivePath)) {
+        notify(tr("This file type cannot be extracted."), QStringLiteral("info"));
+        return;
+    }
+    if (m_extractingIds.contains(id)) {
+        notify(tr("Already extracting %1…").arg(record->fileName), QStringLiteral("info"));
+        return;
+    }
+    QString base = QFileInfo(archivePath).fileName();
+    static const QStringList suffixes{QStringLiteral("tar.gz"), QStringLiteral("tar.xz"), QStringLiteral("tar.bz2"),
+                                      QStringLiteral("tar.zst"), QStringLiteral("tgz"), QStringLiteral("tbz2"),
+                                      QStringLiteral("txz"), QStringLiteral("zip"), QStringLiteral("7z"),
+                                      QStringLiteral("rar"), QStringLiteral("tar"), QStringLiteral("gz"),
+                                      QStringLiteral("xz"), QStringLiteral("bz2"), QStringLiteral("zst")};
+    for (const QString &suffix : suffixes) {
+        if (base.endsWith(QStringLiteral(".") + suffix, Qt::CaseInsensitive)) {
+            base.chop(suffix.size() + 1);
+            break;
+        }
+    }
+    if (base.isEmpty())
+        base = QStringLiteral("extracted");
+    QString destination = QDir(record->saveDir).filePath(base);
+    int n = 2;
+    while (QFileInfo::exists(destination)) {
+        destination = QDir(record->saveDir).filePath(QStringLiteral("%1 (%2)").arg(base).arg(n++));
+    }
+    notify(tr("Extracting %1…").arg(record->fileName), QStringLiteral("info"));
+    m_extractingIds.insert(id);
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, id, archivePath, destination] {
+        const QString error = watcher->result();
+        watcher->deleteLater();
+        m_extractingIds.remove(id);
+        Record *rec = this->record(id);
+        if (!rec)
+            return;
+        if (rec->status != QStringLiteral("completed")
+            || QDir(rec->saveDir).filePath(rec->fileName) != archivePath)
+            return;
+        if (error.isEmpty()) {
+            rec->extracted = true;
+            saveRecord(*rec, false);
+            emitRow(id, {ExtractedRole});
+            if (id == m_selected)
+                updateDetail();
+            notify(tr("Extracted to %1").arg(destination), QStringLiteral("success"));
+        } else {
+            notify(tr("Could not extract: %1").arg(error), QStringLiteral("error"));
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([archivePath, destination]() -> QString {
+        QString error;
+        if (!Extractor::extractToDirectory(archivePath, destination, {}, &error))
+            return error.isEmpty() ? QStringLiteral("Extraction failed.") : error;
+        return {};
+    }));
+}
+
+void Backend::verifyDownload(const QString &id) {
+    const Record *record = this->record(id);
+    if (!record)
+        return;
+    if (record->status != QStringLiteral("completed")) {
+        notify(tr("Wait until the download finishes to verify its checksum."), QStringLiteral("info"));
+        return;
+    }
+    const QString path = QDir(record->saveDir).filePath(record->fileName);
+    if (!QFileInfo::exists(path)) {
+        notify(tr("The file is no longer there."), QStringLiteral("error"));
+        return;
+    }
+    if (record->checksumExpected.isEmpty() || record->checksumAlgo.isEmpty()) {
+        notify(tr("No checksum was provided for this download."), QStringLiteral("info"));
+        return;
+    }
+    const QString idCopy = id;
+    const QString algo = record->checksumAlgo;
+    const QString expected = record->checksumExpected;
+    verifyFileAsync(idCopy, path, algo, expected);
+}
+
+void Backend::refreshDownloadUrl(const QString &id, const QString &url, const QString &cookies) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    const QUrl parsed(url.trimmed());
+    if (!parsed.isValid() || parsed.scheme().isEmpty()
+        || !(parsed.scheme() == QStringLiteral("http") || parsed.scheme() == QStringLiteral("https")
+             || parsed.scheme() == QStringLiteral("ftp") || parsed.scheme() == QStringLiteral("ftps"))) {
+        notify(tr("That is not a downloadable link."), QStringLiteral("error"));
+        return;
+    }
+    if (!cookies.trimmed().isEmpty())
+        record->cookies = cookies.trimmed();
+    record->url = parsed.toString();
+    record->finalUrl.clear();
+    record->error.clear();
+    record->errorCode.clear();
+    record->retryCount = 0;
+    record->status = QStringLiteral("queued");
+    saveRecord(*record, false);
+    refreshVisible();
+    emitRow(id, {StatusRole, ErrorRole, UrlRole, PausedRole});
+    emit countsChanged();
+    if (id == m_selected)
+        updateDetail();
+    notify(tr("Link updated; resuming %1").arg(record->fileName), QStringLiteral("info"));
+    pumpQueue();
+}
+
+void Backend::refreshCookies(const QString &id, const QString &cookies, const QString &finalUrlCookies) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    if (!cookies.trimmed().isEmpty())
+        record->cookies = cookies.trimmed();
+    if (!finalUrlCookies.trimmed().isEmpty())
+        record->finalUrlCookies = finalUrlCookies.trimmed();
+    if (record->status == QStringLiteral("failed")
+        && (record->errorCode == QStringLiteral("auth_expired") || record->errorCode.isEmpty())) {
+        record->status = QStringLiteral("queued");
+        record->error.clear();
+        record->errorCode.clear();
+        record->retryCount = 0;
+        saveRecord(*record, false);
+        refreshVisible();
+        emitRow(id, {StatusRole, ErrorRole, PausedRole});
+        emit countsChanged();
+        if (id == m_selected)
+            updateDetail();
+        pumpQueue();
+    } else {
+        saveRecord(*record, false);
+    }
+}
+
+void Backend::redownloadDownload(const QString &id) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    if (isActive(*record))
+        return;
+    record->status = QStringLiteral("queued");
+    record->received = 0;
+    record->size = -1;
+    record->segments = QJsonArray();
+    record->partPath.clear();
+    record->finishedAt = 0;
+    record->error.clear();
+    record->errorCode.clear();
+    record->speed = 0;
+    record->activeConnections = 0;
+    record->extracted = false;
+    record->archived = false;
+    record->retryCount = 0;
+    if (!record->checksumExpected.isEmpty())
+        record->checksumStatus = QStringLiteral("pending");
+    record->checksumActual.clear();
+    saveRecord(*record, false);
+    refreshVisible();
+    emitRow(id, {StatusRole, ErrorRole, ReceivedRole, ProgressRole, SpeedRole, FinishedRole,
+                 ChecksumStatusRole, ArchivedRole, ExtractedRole, PausedRole});
+    emit countsChanged();
+    if (id == m_selected)
+        updateDetail();
+    pumpQueue();
+}
+
+void Backend::setDownloadExtractAfter(const QString &id, bool enabled) {
+    Record *record = this->record(id);
+    if (!record || record->extractAfter == enabled)
+        return;
+    record->extractAfter = enabled;
+    saveRecord(*record, false);
+    if (id == m_selected)
+        updateDetail();
+}
+
+void Backend::setDownloadPriority(const QString &id, int priority) {
+    Record *record = this->record(id);
+    if (!record)
+        return;
+    const int clamped = qBound(0, priority, 2);
+    if (record->priority == clamped)
+        return;
+    record->priority = clamped;
+    saveRecord(*record, false);
+    emitRow(id, {PriorityRole});
+    if (id == m_selected)
+        updateDetail();
+    pumpQueue();
+}
+
+void Backend::moveDownload(const QString &id, int delta) {
+    Record *record = this->record(id);
+    if (!record || delta == 0)
+        return;
+    QList<QString> ids;
+    ids.reserve(m_order.size());
+    for (const QString &entry : m_order)
+        if (this->record(entry))
+            ids << entry;
+    // Reorder in the same top-to-bottom order the list uses (newest/largest
+    // position first) so Move up/down is never inverted relative to the view.
+    std::stable_sort(ids.begin(), ids.end(), [this](const QString &a, const QString &b) {
+        const Record *ra = this->record(a);
+        const Record *rb = this->record(b);
+        if (!ra || !rb)
+            return false;
+        if (ra->position != rb->position)
+            return ra->position > rb->position;
+        return ra->addedAt > rb->addedAt;
+    });
+    const int from = ids.indexOf(id);
+    if (from < 0)
+        return;
+    const int to = qBound(0, from + delta, ids.size() - 1);
+    if (to == from)
+        return;
+    ids.move(from, to);
+    for (int i = 0; i < ids.size(); ++i) {
+        Record *rec = this->record(ids.at(i));
+        const int position = ids.size() - 1 - i;
+        if (!rec || rec->position == position)
+            continue;
+        rec->position = position;
+        saveRecord(*rec, false);
+    }
+    // Show the updated list order immediately (top item has largest position).
+    m_sortKey = QStringLiteral("position");
+    m_sortDescending = true;
+    refreshVisible();
+    emit filterChanged();
+    pumpQueue();
+    if (id == m_selected)
+        updateDetail();
+}
+
+void Backend::pauseQueue() {
+    if (m_queuePaused)
+        return;
+    m_queuePaused = true;
+    const QList<QString> ids = m_order;
+    for (const QString &id : ids) {
+        Record *rec = this->record(id);
+        if (!rec || rec->archived)
+            continue;
+        if (isActive(*rec) || rec->status == QStringLiteral("queued")) {
+            if (isActive(*rec) && m_engine) {
+                QMetaObject::invokeMethod(m_engine, [engine = m_engine, id] { engine->pause(id); },
+                                          Qt::QueuedConnection);
+            }
+            rec->status = QStringLiteral("paused");
+            rec->speed = 0;
+            rec->activeConnections = 0;
+            m_queuePausedIds.insert(id);
+            saveRecord(*rec, false);
+            emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole});
+        }
+    }
+    refreshVisible();
+    emit countsChanged();
+    emit queueChanged();
+    updateSleepInhibitor();
+    if (m_selected.isEmpty() == false)
+        updateDetail();
+}
+
+void Backend::resumeQueue() {
+    if (!m_queuePaused)
+        return;
+    m_queuePaused = false;
+    const QList<QString> ids = m_queuePausedIds.values();
+    m_queuePausedIds.clear();
+    for (const QString &id : ids) {
+        Record *rec = this->record(id);
+        if (rec && rec->status == QStringLiteral("paused")) {
+            rec->status = QStringLiteral("queued");
+            rec->error.clear();
+            saveRecord(*rec, false);
+            emitRow(id, {StatusRole, ErrorRole, PausedRole});
+        }
+    }
+    refreshVisible();
+    emit countsChanged();
+    emit queueChanged();
+    pumpQueue();
+}
+
+void Backend::setSort(const QString &key, bool descending) {
+    static const QStringList valid{QStringLiteral("added"), QStringLiteral("name"), QStringLiteral("size"),
+                                   QStringLiteral("status"), QStringLiteral("host"), QStringLiteral("category"),
+                                   QStringLiteral("progress"), QStringLiteral("speed"), QStringLiteral("position")};
+    const QString nextKey = valid.contains(key) ? key : QStringLiteral("added");
+    if (m_sortKey == nextKey && m_sortDescending == descending)
+        return;
+    m_sortKey = nextKey;
+    m_sortDescending = descending;
+    refreshVisible();
+    emit filterChanged();
+}
+
+QString Backend::exportQueue(const QString &pathArg) {
+    QString path = pathArg;
+    if (path == QStringLiteral("-"))
+        return {};
+    if (path.isEmpty()) {
+        path = QFileDialog::getSaveFileName(nullptr, tr("Export download queue"),
+                                            QDir(downloadDir()).filePath(QStringLiteral("cascade-queue.json")),
+                                            tr("Cascade queue (*.json)"));
+        if (path.isEmpty())
+            return {};
+    }
+    QVariantList items;
+    for (const QString &id : m_order) {
+        const Record *r = this->record(id);
+        if (!r || r->archived)
+            continue;
+        QVariantMap item;
+        item.insert(QStringLiteral("url"), r->url);
+        if (!r->finalUrl.isEmpty())
+            item.insert(QStringLiteral("finalUrl"), r->finalUrl);
+        item.insert(QStringLiteral("fileName"), r->fileName);
+        item.insert(QStringLiteral("saveDir"), r->saveDir);
+        item.insert(QStringLiteral("category"), r->category);
+        item.insert(QStringLiteral("kind"), r->kind);
+        item.insert(QStringLiteral("connections"), r->connections);
+        item.insert(QStringLiteral("speedLimit"), static_cast<double>(r->speedLimit));
+        item.insert(QStringLiteral("priority"), r->priority);
+        item.insert(QStringLiteral("packageName"), r->packageName);
+        item.insert(QStringLiteral("mirrors"), QJsonArray::fromStringList(r->mirrors));
+        if (!r->checksumAlgo.isEmpty())
+            item.insert(QStringLiteral("checksum"), r->checksumAlgo + QStringLiteral(":") + r->checksumExpected);
+        item.insert(QStringLiteral("audioOnly"), r->audioOnly);
+        item.insert(QStringLiteral("formatId"), r->videoFormat);
+        item.insert(QStringLiteral("subtitles"), r->subtitles);
+        item.insert(QStringLiteral("playlist"), r->playlist);
+        item.insert(QStringLiteral("playlistNewOnly"), r->playlistNewOnly);
+        item.insert(QStringLiteral("playlistItems"), r->playlistItems);
+        item.insert(QStringLiteral("extractAfter"), r->extractAfter);
+        if (!r->archiveId.isEmpty())
+            item.insert(QStringLiteral("archiveId"), r->archiveId);
+        items << item;
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("format"), QStringLiteral("cascade-queue"));
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("exportedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    root.insert(QStringLiteral("items"), QJsonArray::fromVariantList(items));
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        notify(tr("Could not export the queue."), QStringLiteral("error"));
+        return {};
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        notify(tr("Could not write the queue file."), QStringLiteral("error"));
+        return {};
+    }
+    notify(tr("Queue exported to %1").arg(path), QStringLiteral("success"));
+    return path;
+}
+
+int Backend::importQueue(const QString &pathArg) {
+    QString path = pathArg;
+    if (path.isEmpty()) {
+        path = QFileDialog::getOpenFileName(nullptr, tr("Import download queue"),
+                                            downloadDir(), tr("Cascade queue (*.json)"));
+        if (path.isEmpty())
+            return 0;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        notify(tr("Could not open the queue file."), QStringLiteral("error"));
+        return 0;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        notify(tr("That is not a valid Cascade queue file."), QStringLiteral("error"));
+        return 0;
+    }
+    const QJsonObject root = doc.object();
+    if (root.value(QStringLiteral("format")).toString() != QStringLiteral("cascade-queue")) {
+        notify(tr("That is not a valid Cascade queue file."), QStringLiteral("error"));
+        return 0;
+    }
+    int count = 0;
+    for (const QJsonValue &value : root.value(QStringLiteral("items")).toArray()) {
+        const QVariantMap item = value.toObject().toVariantMap();
+        if (item.value(QStringLiteral("url")).toString().trimmed().isEmpty())
+            continue;
+        QVariantMap fields = item;
+        fields.insert(QStringLiteral("source"), QStringLiteral("import"));
+        if (fields.contains(QStringLiteral("videoFormat")) && !fields.contains(QStringLiteral("formatId")))
+            fields.insert(QStringLiteral("formatId"), fields.value(QStringLiteral("videoFormat")));
+        fields.remove(QStringLiteral("videoFormat"));
+        fields.remove(QStringLiteral("cookies"));
+        fields.remove(QStringLiteral("headers"));
+        fields.remove(QStringLiteral("finalUrlCookies"));
+        if (!addDownload(fields).isEmpty())
+            ++count;
+    }
+    if (count > 0)
+        notify(tr("Imported %n download(s)", "", count), QStringLiteral("success"));
+    return count;
+}
+
+void Backend::purgeHistory() {
+    const QList<QString> ids = m_order;
+    for (const QString &id : ids) {
+        Record *rec = this->record(id);
+        if (rec && rec->archived) {
+            const QString removed = rec->id;
+            m_records.remove(removed);
+            m_order.removeOne(removed);
+            deleteRecord(removed);
+            if (m_selected == removed) {
+                m_selected.clear();
+                emit selectionChanged();
+                updateDetail();
+            }
+        }
+    }
+    refreshVisible();
+    emit countsChanged();
+}
+
+void Backend::setCaronaMode(bool enabled) {
+    setSetting(QStringLiteral("caronaMode"), enabled);
+    notify(enabled ? tr("Lane mode enabled") : tr("Lane mode disabled"), QStringLiteral("info"));
 }
 
 bool Backend::isVideoSiteUrl(const QString &url) const {
@@ -1737,15 +3155,19 @@ void Backend::setSetting(const QString &key, const QVariant &value) {
     m_settings.insert(key, value);
     saveSettings();
     emit settingsChanged();
-    if (key == QStringLiteral("globalSpeedLimit") && m_engine) {
-        const qint64 limit = value.toLongLong();
-        QMetaObject::invokeMethod(m_engine, [engine = m_engine, limit] { engine->setGlobalSpeedLimit(limit); },
-                                  Qt::QueuedConnection);
+    if (key == QStringLiteral("globalSpeedLimit") || key == QStringLiteral("caronaMode")
+        || key == QStringLiteral("caronaLimit")) {
+        applyEffectiveLimit();
     } else if (key == QStringLiteral("maxConcurrent")) {
         pumpQueue();
     } else if (key == QStringLiteral("scheduleEnabled") || key == QStringLiteral("scheduleStart")
-               || key == QStringLiteral("scheduleStop")) {
+               || key == QStringLiteral("scheduleStop") || key == QStringLiteral("scheduleDays")
+               || key == QStringLiteral("scheduleWindows")) {
         applySchedule();
+    } else if (key == QStringLiteral("proxyMode") || key == QStringLiteral("proxyUrl")) {
+        applyNetworkProxy();
+    } else if (key == QStringLiteral("inhibitSleep")) {
+        updateSleepInhibitor();
     }
 }
 
@@ -1754,36 +3176,84 @@ void Backend::chooseFolder(const QString &current) {
 }
 
 void Backend::applySchedule() {
+    const auto finish = [this](bool blocked, const QString &status) {
+        const bool changed = m_scheduleBlocked != blocked || m_scheduleStatus != status;
+        m_scheduleBlocked = blocked;
+        m_scheduleStatus = status;
+        if (changed)
+            emit scheduleChanged();
+    };
     const bool enabled = m_settings.value(QStringLiteral("scheduleEnabled")).toBool();
     if (!enabled) {
-        m_scheduleBlocked = false;
+        finish(false, {});
         if (!m_schedulePaused.isEmpty()) {
             const QList<QString> ids = m_schedulePaused.values();
             m_schedulePaused.clear();
-            for (const QString &id : ids)
-                resumeDownload(id);
+            for (const QString &id : ids) {
+                Record *record = this->record(id);
+                if (record && record->status == QStringLiteral("paused"))
+                    resumeDownload(id);
+            }
         }
         pumpQueue();
         return;
     }
-    const QTime start = QTime::fromString(m_settings.value(QStringLiteral("scheduleStart")).toString(),
-                                          QStringLiteral("HH:mm"));
-    const QTime stop = QTime::fromString(m_settings.value(QStringLiteral("scheduleStop")).toString(),
-                                         QStringLiteral("HH:mm"));
-    if (!start.isValid() || !stop.isValid() || start == stop) {
-        m_scheduleBlocked = false;
+    const QString daysText = m_settings.value(QStringLiteral("scheduleDays"), QStringLiteral("1,2,3,4,5,6,7")).toString();
+    QSet<int> days;
+    for (const QString &part : daysText.split(QRegularExpression(QStringLiteral("[\\s,;]+")), Qt::SkipEmptyParts)) {
+        const int day = part.toInt();
+        if (day >= 1 && day <= 7)
+            days.insert(day);
+    }
+    if (days.isEmpty()) {
+        for (int d = 1; d <= 7; ++d)
+            days.insert(d);
+    }
+    struct Window { QTime start; QTime stop; };
+    QList<Window> windows;
+    const QString windowsText = m_settings.value(QStringLiteral("scheduleWindows")).toString();
+    const auto addWindow = [&](const QString &left, const QString &right) {
+        const QTime start = QTime::fromString(left.trimmed(), QStringLiteral("HH:mm"));
+        const QTime stop = QTime::fromString(right.trimmed(), QStringLiteral("HH:mm"));
+        if (start.isValid() && stop.isValid() && start != stop)
+            windows.append({start, stop});
+    };
+    for (const QString &entry : windowsText.split(QRegularExpression(QStringLiteral("[\\n;,]+")), Qt::SkipEmptyParts)) {
+        const QStringList pair = entry.split('-');
+        if (pair.size() == 2)
+            addWindow(pair.at(0), pair.at(1));
+    }
+    if (windows.isEmpty()) {
+        addWindow(m_settings.value(QStringLiteral("scheduleStart")).toString(),
+                  m_settings.value(QStringLiteral("scheduleStop")).toString());
+    }
+    if (windows.isEmpty()) {
+        finish(false, {});
         pumpQueue();
         return;
     }
+    const QDate today = QDate::currentDate();
     const QTime now = QTime::currentTime();
-    const bool inside = start < stop ? (now >= start && now < stop)
-                                     : (now >= start || now < stop);
+    const int todayDay = today.dayOfWeek();
+    bool inside = false;
+    for (const Window &window : windows) {
+        if (window.start < window.stop) {
+            if (days.contains(todayDay) && now >= window.start && now < window.stop)
+                inside = true;
+        } else {
+            // Overnight window: the after-midnight part belongs to the previous day.
+            if (days.contains(todayDay) && now >= window.start)
+                inside = true;
+            if (days.contains(today.addDays(-1).dayOfWeek()) && now < window.stop)
+                inside = true;
+        }
+    }
     if (!inside) {
-        m_scheduleBlocked = true;
+        finish(true, tr("Paused by schedule · resumes %1").arg(windows.first().start.toString(QStringLiteral("HH:mm"))));
         const QList<QString> ids = m_order;
         for (const QString &id : ids) {
             Record *record = this->record(id);
-            if (!record)
+            if (!record || record->archived)
                 continue;
             if (isActive(*record) || record->status == QStringLiteral("queued")) {
                 m_schedulePaused.insert(id);
@@ -1792,12 +3262,12 @@ void Backend::applySchedule() {
         }
         return;
     }
-    m_scheduleBlocked = false;
+    finish(false, {});
     if (!m_schedulePaused.isEmpty()) {
         const QList<QString> ids = m_schedulePaused.values();
         m_schedulePaused.clear();
         for (const QString &id : ids) {
-            const Record *record = this->record(id);
+            Record *record = this->record(id);
             if (record && record->status == QStringLiteral("paused"))
                 resumeDownload(id);
         }
@@ -1806,17 +3276,45 @@ void Backend::applySchedule() {
 }
 
 void Backend::pumpQueue() {
-    if (!m_engine || m_scheduleBlocked)
+    if (!m_engine || m_scheduleBlocked || m_queuePaused)
         return;
     int active = activeCount();
     const int maximum = qMax(1, m_settings.value(QStringLiteral("maxConcurrent"), 3).toInt());
+    QHash<QString, int> activeHosts;
+    for (const Record &rec : m_records) {
+        if (isActive(rec))
+            activeHosts[hostForRule(rec.url)] = activeHosts.value(hostForRule(rec.url)) + 1;
+    }
+    QList<QString> queued;
     for (const QString &id : m_order) {
+        const Record *record = this->record(id);
+        if (record && !record->archived && record->status == QStringLiteral("queued"))
+            queued << id;
+    }
+    std::stable_sort(queued.begin(), queued.end(), [this](const QString &a, const QString &b) {
+        const Record *ra = this->record(a);
+        const Record *rb = this->record(b);
+        if (!ra || !rb)
+            return false;
+        if (ra->priority != rb->priority)
+            return ra->priority > rb->priority;
+        if (ra->position != rb->position)
+            return ra->position < rb->position;
+        return ra->addedAt < rb->addedAt;
+    });
+    for (const QString &id : queued) {
         if (active >= maximum)
             break;
         Record *record = this->record(id);
         if (!record || record->status != QStringLiteral("queued"))
             continue;
+        const QVariantMap rule = siteRuleFor(record->url);
+        const QString host = hostForRule(record->url);
+        const int hostCap = rule.value(QStringLiteral("maxConcurrent"), 0).toInt();
+        if (hostCap > 0 && activeHosts.value(host) >= hostCap)
+            continue;
         startRecord(*record);
+        activeHosts[host] = activeHosts.value(host) + 1;
         ++active;
     }
 }
@@ -1824,12 +3322,251 @@ void Backend::pumpQueue() {
 void Backend::startRecord(Record &record) {
     record.status = QStringLiteral("probing");
     record.error.clear();
+    record.errorCode.clear();
     record.speed = 0;
     record.activeConnections = 0;
     saveRecord(record, false);
     refreshVisible();
     emitRow(record.id, {StatusRole, ErrorRole, SpeedRole});
     emit countsChanged();
+    updateSleepInhibitor();
+
+    if (record.kind == QStringLiteral("metalink")) {
+        const QString placeholderId = record.id;
+        const QString saveDir = record.saveDir;
+        const QString manifestUrl = record.url;
+        const QString packageName = record.packageName.isEmpty()
+                                        ? QFileInfo(QUrl(manifestUrl).path()).completeBaseName()
+                                        : record.packageName;
+        const QString userAgent = record.userAgent.isEmpty()
+                                      ? m_settings.value(QStringLiteral("customUserAgent")).toString().trimmed()
+                                      : record.userAgent;
+        QNetworkRequest request{QUrl(manifestUrl)};
+        if (!userAgent.isEmpty())
+            request.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
+        request.setTransferTimeout(30000);
+        QNetworkReply *reply = m_net->get(request);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, placeholderId, saveDir, packageName] {
+            reply->deleteLater();
+            Record *rec = this->record(placeholderId);
+            if (!rec || rec->status != QStringLiteral("probing"))
+                return;
+            if (reply->error() != QNetworkReply::NoError) {
+                rec->status = QStringLiteral("failed");
+                rec->error = reply->errorString();
+                rec->errorCode = QStringLiteral("metadata_failed");
+                saveRecord(*rec, false);
+                refreshVisible();
+                emitRow(placeholderId, {StatusRole, ErrorRole, PausedRole});
+                emit countsChanged();
+                if (placeholderId == m_selected)
+                    updateDetail();
+                updateSleepInhibitor();
+                pumpQueue();
+                return;
+            }
+            const QByteArray body = reply->readAll().left(8 * 1024 * 1024);
+            QList<MetalinkEntry> entries;
+            QString parseError;
+            if (!Metalink::parse(body, &entries, &parseError)) {
+                rec->status = QStringLiteral("failed");
+                rec->error = parseError;
+                rec->errorCode = QStringLiteral("metadata_failed");
+                saveRecord(*rec, false);
+                refreshVisible();
+                emitRow(placeholderId, {StatusRole, ErrorRole, PausedRole});
+                emit countsChanged();
+                if (placeholderId == m_selected)
+                    updateDetail();
+                updateSleepInhibitor();
+                pumpQueue();
+                return;
+            }
+            removeDownload(placeholderId, false);
+            const QString packageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            QStringList newIds;
+            for (const MetalinkEntry &entry : entries) {
+                if (entry.mirrors.isEmpty())
+                    continue;
+                QVariantMap fields;
+                fields.insert(QStringLiteral("url"), entry.mirrors.first());
+                fields.insert(QStringLiteral("fileName"), entry.fileName);
+                fields.insert(QStringLiteral("saveDir"), saveDir);
+                if (entry.size >= 0)
+                    fields.insert(QStringLiteral("size"), entry.size);
+                if (entry.mirrors.size() > 1)
+                    fields.insert(QStringLiteral("mirrors"), entry.mirrors.mid(1));
+                if (!entry.checksumExpected.isEmpty())
+                    fields.insert(QStringLiteral("checksum"), entry.checksumAlgorithm + QStringLiteral(":")
+                                                                + entry.checksumExpected);
+                fields.insert(QStringLiteral("packageName"), packageName);
+                fields.insert(QStringLiteral("packageId"), packageId);
+                fields.insert(QStringLiteral("source"), QStringLiteral("metalink"));
+                const QString newId = addDownload(fields);
+                if (!newId.isEmpty())
+                    newIds << newId;
+            }
+            if (!newIds.isEmpty()) {
+                m_selected = newIds.first();
+                emit selectionChanged();
+                updateDetail();
+                notify(tr("Queued %n file(s) from Metalink", "", newIds.size()), QStringLiteral("success"));
+            } else {
+                notify(tr("No usable files were found in the Metalink document."), QStringLiteral("error"));
+            }
+        });
+        return;
+    }
+
+    if ((record.kind == QStringLiteral("video") || record.kind == QStringLiteral("audio")) && record.playlist) {
+        const QString parentId = record.id;
+        const QString sourceUrl = record.url;
+        const QString pageUrl = record.pageUrl;
+        const QString title = record.videoTitle.isEmpty() ? record.fileName : record.videoTitle;
+        const QString cookies = record.cookies;
+        const QString userAgent = record.userAgent;
+        const QString saveDir = record.saveDir;
+        const QString category = record.category;
+        const QString kind = record.kind;
+        const QString formatId = record.videoFormat;
+        const QString subtitles = record.subtitles;
+        const QString itemsSpec = record.playlistItems;
+        const bool onlyNew = record.playlistNewOnly;
+        const bool audioOnly = record.audioOnly;
+        const bool extractAfter = record.extractAfter;
+        const int priority = record.priority;
+        const QString packageName = record.packageName.isEmpty() ? title : record.packageName;
+        const QString audioFormat = m_settings.value(QStringLiteral("audioFormat"), QStringLiteral("mp3")).toString();
+        const QString videoContainer = m_settings.value(QStringLiteral("videoContainer"), QStringLiteral("mp4")).toString();
+        runVideoProbe(sourceUrl, cookies, userAgent, [this, parentId, sourceUrl, pageUrl, title, cookies,
+                                                     userAgent, saveDir, category, kind, formatId, subtitles,
+                                                     itemsSpec, onlyNew, audioOnly, extractAfter, priority,
+                                                     packageName, audioFormat, videoContainer](const QJsonObject &result) {
+            Record *rec = this->record(parentId);
+            if (!rec || rec->status != QStringLiteral("probing"))
+                return;
+            if (!result.value(QStringLiteral("ok")).toBool(true)) {
+                rec->status = QStringLiteral("failed");
+                rec->error = result.value(QStringLiteral("error")).toObject()
+                                 .value(QStringLiteral("message")).toString(tr("Could not read the playlist."));
+                rec->errorCode = QStringLiteral("video_failed");
+                saveRecord(*rec, false);
+                refreshVisible();
+                emitRow(parentId, {StatusRole, ErrorRole, PausedRole});
+                emit countsChanged();
+                if (parentId == m_selected)
+                    updateDetail();
+                updateSleepInhibitor();
+                pumpQueue();
+                return;
+            }
+            QSet<int> allowed;
+            const QStringList rangeTokens = itemsSpec.split(QRegularExpression(QStringLiteral("[\\s,]+")), Qt::SkipEmptyParts);
+            for (const QString &token : rangeTokens) {
+                const int dash = token.indexOf('-');
+                if (dash > 0) {
+                    const int from = token.left(dash).toInt();
+                    const int to = token.mid(dash + 1).toInt();
+                    if (from > 0 && to >= from && to - from <= 5000) {
+                        for (int i = from; i <= to; ++i)
+                            allowed.insert(i);
+                    }
+                } else {
+                    const int item = token.toInt();
+                    if (item > 0)
+                        allowed.insert(item);
+                }
+            }
+            QSet<QString> archived;
+            if (onlyNew) {
+                QFile archive(QDir(saveDir).filePath(QStringLiteral(".cascade-archive.txt")));
+                if (archive.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    while (!archive.atEnd()) {
+                        QString line = QString::fromUtf8(archive.readLine()).trimmed();
+                        if (line.isEmpty())
+                            continue;
+                        line = line.section(QRegularExpression(QStringLiteral("\\s+")), -1);
+                        if (!line.isEmpty())
+                            archived.insert(line);
+                    }
+                }
+            }
+            const QJsonArray entries = result.value(QStringLiteral("playlist")).toArray();
+            QVariantList children;
+            const auto addChild = [&](int itemIndex, const QString &url, const QString &childTitle,
+                                      const QString &childId) {
+                if (url.trimmed().isEmpty())
+                    return;
+                if (!allowed.isEmpty() && !allowed.contains(itemIndex))
+                    return;
+                if (onlyNew && !childId.isEmpty() && archived.contains(childId))
+                    return;
+                QVariantMap fields;
+                fields.insert(QStringLiteral("url"), url);
+                fields.insert(QStringLiteral("pageUrl"), pageUrl.isEmpty() ? sourceUrl : pageUrl);
+                fields.insert(QStringLiteral("title"), childTitle);
+                fields.insert(QStringLiteral("cookies"), cookies);
+                fields.insert(QStringLiteral("userAgent"), userAgent);
+                fields.insert(QStringLiteral("saveDir"), saveDir);
+                fields.insert(QStringLiteral("category"), category);
+                fields.insert(QStringLiteral("kind"), kind);
+                fields.insert(QStringLiteral("formatId"), formatId);
+                fields.insert(QStringLiteral("audioOnly"), audioOnly);
+                fields.insert(QStringLiteral("subtitles"), subtitles);
+                fields.insert(QStringLiteral("extractAfter"), extractAfter);
+                fields.insert(QStringLiteral("priority"), priority);
+                fields.insert(QStringLiteral("connections"), 1);
+                fields.insert(QStringLiteral("packageName"), packageName);
+                fields.insert(QStringLiteral("packageId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+                fields.insert(QStringLiteral("source"), QStringLiteral("batch"));
+                if (onlyNew && !childId.isEmpty())
+                    fields.insert(QStringLiteral("archiveId"), childId);
+                const QString fileExt = audioOnly ? audioFormat : videoContainer;
+                if (!childTitle.isEmpty())
+                    fields.insert(QStringLiteral("fileName"), cleanFileName(childTitle) + QStringLiteral(".") + fileExt);
+                children << fields;
+            };
+            if (!entries.isEmpty()) {
+                int itemIndex = 0;
+                for (const QJsonValue &value : entries) {
+                    ++itemIndex;
+                    const QJsonObject entry = value.toObject();
+                    addChild(itemIndex, entry.value(QStringLiteral("url")).toString(),
+                             entry.value(QStringLiteral("title")).toString(),
+                             entry.value(QStringLiteral("id")).toString());
+                }
+            } else {
+                QString singleUrl = result.value(QStringLiteral("url")).toString();
+                if (singleUrl.isEmpty())
+                    singleUrl = sourceUrl;
+                addChild(1, singleUrl, result.value(QStringLiteral("title")).toString(title),
+                         result.value(QStringLiteral("id")).toString());
+            }
+            // Avoid duplicate package ids: children share the album package.
+            const QString sharedPackageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            for (QVariant &value : children) {
+                QVariantMap child = value.toMap();
+                child.insert(QStringLiteral("packageId"), sharedPackageId);
+                value = child;
+            }
+            removeDownload(parentId, false);
+            QStringList newIds;
+            for (const QVariant &value : children) {
+                const QString childId = addDownload(value.toMap());
+                if (!childId.isEmpty())
+                    newIds << childId;
+            }
+            if (!newIds.isEmpty()) {
+                m_selected = newIds.first();
+                emit selectionChanged();
+                updateDetail();
+                notify(tr("Queued %n item(s) from playlist", "", newIds.size()), QStringLiteral("success"));
+            } else {
+                notify(tr("No new items were found in that playlist."), QStringLiteral("info"));
+            }
+        }, true);
+        return;
+    }
 
     // Just-in-time file host resolution (e.g. MediaFire file page / Pixeldrain /u/<id>).
     if (record.kind == QStringLiteral("http") && record.finalUrl.isEmpty()
@@ -1851,6 +3588,7 @@ void Backend::startRecord(Record &record) {
                 emit countsChanged();
                 if (id == m_selected)
                     updateDetail();
+                updateSleepInhibitor();
                 pumpQueue();
                 return;
             }
@@ -1890,6 +3628,12 @@ DownloadSpec Backend::specFor(const Record &record) const {
     spec.cookies = record.cookies;
     spec.finalUrlCookies = record.finalUrlCookies;
     spec.headers = record.headers;
+    spec.mirrors = record.mirrors;
+    spec.subtitles = record.subtitles;
+    spec.audioTrack = record.audioTrack;
+    spec.playlist = record.playlist;
+    spec.playlistNewOnly = record.playlistNewOnly;
+    spec.playlistItems = record.playlistItems;
     spec.etag = record.etag;
     spec.lastModified = record.lastModified;
     spec.size = record.size;
@@ -1927,6 +3671,17 @@ QJsonObject Backend::specJson(const Record &record) const {
     object.insert(QStringLiteral("cookies"), record.cookies);
     object.insert(QStringLiteral("finalUrlCookies"), record.finalUrlCookies);
     object.insert(QStringLiteral("headers"), QJsonArray::fromStringList(record.headers));
+    object.insert(QStringLiteral("mirrors"), QJsonArray::fromStringList(record.mirrors));
+    object.insert(QStringLiteral("subtitles"), record.subtitles);
+    object.insert(QStringLiteral("audioTrack"), record.audioTrack);
+    object.insert(QStringLiteral("playlist"), record.playlist);
+    object.insert(QStringLiteral("playlistNewOnly"), record.playlistNewOnly);
+    object.insert(QStringLiteral("playlistItems"), record.playlistItems);
+    object.insert(QStringLiteral("extractAfter"), record.extractAfter);
+    object.insert(QStringLiteral("pageUrl"), record.pageUrl);
+    object.insert(QStringLiteral("incognito"), record.incognito);
+    if (!record.archiveId.isEmpty())
+        object.insert(QStringLiteral("archiveId"), record.archiveId);
     object.insert(QStringLiteral("videoFormat"), record.videoFormat);
     object.insert(QStringLiteral("videoTitle"), record.videoTitle);
     object.insert(QStringLiteral("audioOnly"), record.audioOnly);
@@ -1952,6 +3707,13 @@ DownloadSpec Backend::specFromJson(const QJsonObject &object) const {
     spec.finalUrlCookies = object.value(QStringLiteral("finalUrlCookies")).toString();
     for (const QJsonValue &value : object.value(QStringLiteral("headers")).toArray())
         spec.headers << value.toString();
+    for (const QJsonValue &value : object.value(QStringLiteral("mirrors")).toArray())
+        spec.mirrors << value.toString();
+    spec.subtitles = object.value(QStringLiteral("subtitles")).toString();
+    spec.audioTrack = object.value(QStringLiteral("audioTrack")).toString();
+    spec.playlist = object.value(QStringLiteral("playlist")).toBool();
+    spec.playlistNewOnly = object.value(QStringLiteral("playlistNewOnly")).toBool();
+    spec.playlistItems = object.value(QStringLiteral("playlistItems")).toString();
     spec.videoFormat = object.value(QStringLiteral("videoFormat")).toString();
     spec.videoTitle = object.value(QStringLiteral("videoTitle")).toString();
     spec.audioOnly = object.value(QStringLiteral("audioOnly")).toBool();
@@ -1970,10 +3732,16 @@ DownloadSpec Backend::specFromJson(const QJsonObject &object) const {
 void Backend::clearFinished() {
     const QList<QString> ids = m_order;
     for (const QString &id : ids) {
-        const Record *record = this->record(id);
-        if (record && record->status == QStringLiteral("completed"))
-            removeDownload(id, false);
+        Record *record = this->record(id);
+        if (record && !record->archived && record->status == QStringLiteral("completed")) {
+            record->archived = true;
+            saveRecord(*record, false);
+        }
     }
+    refreshVisible();
+    emit countsChanged();
+    if (m_selected.isEmpty() == false)
+        updateDetail();
 }
 
 void Backend::saveAll() {
@@ -2008,19 +3776,22 @@ QString Backend::idAtRow(int row) const {
 }
 
 void Backend::pauseAll() {
+    pauseQueue();
     const QList<QString> ids = m_order;
     for (const QString &id : ids) {
         const Record *record = this->record(id);
-        if (record && (isActive(*record) || record->status == QStringLiteral("queued")))
+        if (record && !record->archived && isActive(*record))
             pauseDownload(id);
     }
 }
 
 void Backend::resumeAll() {
+    resumeQueue();
     const QList<QString> ids = m_order;
     for (const QString &id : ids) {
-        const Record *record = this->record(id);
-        if (record && (record->status == QStringLiteral("paused") || record->status == QStringLiteral("failed")))
+        Record *record = this->record(id);
+        if (record && !record->archived
+            && (record->status == QStringLiteral("paused") || record->status == QStringLiteral("failed")))
             resumeDownload(id);
     }
 }
@@ -2044,8 +3815,14 @@ bool Backend::browserHostInstalled() const {
 }
 
 QString Backend::extensionPath() const {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-           + QStringLiteral("/cascade/extension");
+    const QString userPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                             + QStringLiteral("/cascade/extension");
+    if (QFileInfo::exists(userPath + QStringLiteral("/chromium")))
+        return userPath;
+    const QString systemPath = QStringLiteral("/usr/share/cascade/extension");
+    if (QFileInfo::exists(systemPath + QStringLiteral("/chromium")))
+        return systemPath;
+    return userPath;
 }
 
 bool Backend::installBrowserHost() {
@@ -2133,6 +3910,165 @@ QVariantMap Backend::captureSettings() const {
     return m_settings.value(QStringLiteral("capture")).toMap();
 }
 
+QString Backend::handleCommand(const QString &command, const QVariantMap &args) {
+    QJsonObject out;
+    out.insert(QStringLiteral("ok"), true);
+    const QString cmd = command.trimmed().toLower();
+    if (cmd == QStringLiteral("show") || cmd.isEmpty()) {
+        emit showRequested();
+    } else if (cmd == QStringLiteral("new-download") || cmd == QStringLiteral("--new-download")) {
+        emit showRequested();
+        emit newDownloadRequested();
+    } else if (cmd == QStringLiteral("add")) {
+        QStringList urls;
+        const QVariant rawUrls = args.value(QStringLiteral("urls"));
+        if (rawUrls.metaType().id() == QMetaType::QStringList)
+            urls = rawUrls.toStringList();
+        else if (rawUrls.metaType().id() == QMetaType::QVariantList) {
+            for (const QVariant &v : rawUrls.toList())
+                urls << v.toString();
+        }
+        if (args.contains(QStringLiteral("url")))
+            urls << args.value(QStringLiteral("url")).toString();
+        urls.removeAll(QString());
+        if (urls.isEmpty()) {
+            out.insert(QStringLiteral("ok"), false);
+            out.insert(QStringLiteral("error"), tr("No links were provided."));
+        } else {
+            const bool paused = !args.value(QStringLiteral("start"), true).toBool()
+                                || args.value(QStringLiteral("paused"), false).toBool();
+            const QString dir = args.value(QStringLiteral("dir")).toString();
+            int count = 0;
+            QStringList ids;
+            for (const QString &url : urls) {
+                QVariantMap fields;
+                fields.insert(QStringLiteral("url"), url.trimmed());
+                fields.insert(QStringLiteral("source"), QStringLiteral("cli"));
+                fields.insert(QStringLiteral("start"), !paused);
+                if (!dir.isEmpty())
+                    fields.insert(QStringLiteral("saveDir"), dir);
+                if (args.contains(QStringLiteral("connections")))
+                    fields.insert(QStringLiteral("connections"), args.value(QStringLiteral("connections")));
+                const QString id = addDownload(fields);
+                if (!id.isEmpty()) {
+                    ++count;
+                    ids << id;
+                }
+            }
+            out.insert(QStringLiteral("count"), count);
+            out.insert(QStringLiteral("ids"), QJsonArray::fromStringList(ids));
+            out.insert(QStringLiteral("ok"), count > 0);
+            if (count == 0 && !out.contains(QStringLiteral("error")))
+                out.insert(QStringLiteral("error"), tr("No downloads were added."));
+            if (args.value(QStringLiteral("show"), false).toBool())
+                emit showRequested();
+        }
+    } else if (cmd == QStringLiteral("batch")) {
+        const bool paused = !args.value(QStringLiteral("start"), true).toBool()
+                            || args.value(QStringLiteral("paused"), false).toBool();
+        const int count = addBatchText(args.value(QStringLiteral("text")).toString(),
+                                       args.value(QStringLiteral("dir")).toString(),
+                                       !paused, args.value(QStringLiteral("connections"), 0).toInt());
+        out.insert(QStringLiteral("count"), count);
+        out.insert(QStringLiteral("ok"), count > 0);
+        if (count == 0)
+            out.insert(QStringLiteral("error"), tr("No links were provided."));
+        if (args.value(QStringLiteral("show"), false).toBool())
+            emit showRequested();
+    } else if (cmd == QStringLiteral("pause-all") || cmd == QStringLiteral("--pause-all")) {
+        pauseAll();
+    } else if (cmd == QStringLiteral("resume-all") || cmd == QStringLiteral("--resume-all")) {
+        resumeAll();
+    } else if (cmd == QStringLiteral("open-folder") || cmd == QStringLiteral("--open-folder")) {
+        openDownloadFolder();
+    } else if (cmd == QStringLiteral("pause") || cmd == QStringLiteral("resume")
+               || cmd == QStringLiteral("remove") || cmd == QStringLiteral("open")) {
+        const QString id = args.value(QStringLiteral("id")).toString();
+        const Record *rec = this->record(id);
+        if (!rec) {
+            out.insert(QStringLiteral("ok"), false);
+            out.insert(QStringLiteral("error"), tr("Download not found."));
+        } else if (cmd == QStringLiteral("pause")) {
+            pauseDownload(id);
+        } else if (cmd == QStringLiteral("resume")) {
+            resumeDownload(id);
+        } else if (cmd == QStringLiteral("remove")) {
+            removeDownload(id, args.value(QStringLiteral("deleteFile"), false).toBool());
+        } else {
+            openFile(id);
+        }
+    } else if (cmd == QStringLiteral("status") || cmd == QStringLiteral("list")) {
+        out.insert(QStringLiteral("app"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
+                                                      {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
+        out.insert(QStringLiteral("stats"), QJsonObject::fromVariantMap(stats()));
+        out.insert(QStringLiteral("speed"), totalSpeed());
+        out.insert(QStringLiteral("queuePaused"), m_queuePaused);
+        out.insert(QStringLiteral("caronaMode"), caronaMode());
+        QJsonArray items;
+        for (const QString &id : m_order) {
+            const Record *rec = this->record(id);
+            if (!rec)
+                continue;
+            QJsonObject item;
+            item.insert(QStringLiteral("id"), rec->id);
+            item.insert(QStringLiteral("name"), rec->fileName);
+            item.insert(QStringLiteral("url"), rec->url);
+            item.insert(QStringLiteral("status"), rec->status);
+            item.insert(QStringLiteral("size"), static_cast<double>(rec->size));
+            item.insert(QStringLiteral("received"), static_cast<double>(rec->received));
+            item.insert(QStringLiteral("speed"), rec->speed);
+            item.insert(QStringLiteral("kind"), rec->kind);
+            item.insert(QStringLiteral("savePath"), QDir(rec->saveDir).filePath(rec->fileName));
+            if (!rec->checksumStatus.isEmpty() && rec->checksumStatus != QStringLiteral("none"))
+                item.insert(QStringLiteral("checksum"), rec->checksumStatus);
+            if (!rec->error.isEmpty())
+                item.insert(QStringLiteral("error"), rec->error);
+            items.append(item);
+        }
+        out.insert(QStringLiteral("items"), items);
+    } else if (cmd == QStringLiteral("extract")) {
+        const Record *rec = this->record(args.value(QStringLiteral("id")).toString());
+        const QString path = rec ? QDir(rec->saveDir).filePath(rec->fileName) : QString();
+        if (!rec || rec->status != QStringLiteral("completed") || !QFileInfo::exists(path)
+            || !Extractor::isSupportedArchive(path)) {
+            out.insert(QStringLiteral("ok"), false);
+            out.insert(QStringLiteral("error"), tr("The downloaded file is not available."));
+        } else {
+            extractDownload(rec->id);
+        }
+    } else if (cmd == QStringLiteral("refresh-url")) {
+        const Record *rec = this->record(args.value(QStringLiteral("id")).toString());
+        const QUrl parsed(args.value(QStringLiteral("url")).toString().trimmed());
+        if (!rec || !parsed.isValid() || parsed.scheme().isEmpty()
+            || !(parsed.scheme() == QStringLiteral("http") || parsed.scheme() == QStringLiteral("https")
+                 || parsed.scheme() == QStringLiteral("ftp") || parsed.scheme() == QStringLiteral("ftps"))) {
+            out.insert(QStringLiteral("ok"), false);
+            out.insert(QStringLiteral("error"), tr("That is not a downloadable link."));
+        } else {
+            refreshDownloadUrl(rec->id, args.value(QStringLiteral("url")).toString(),
+                               args.value(QStringLiteral("cookies")).toString());
+        }
+    } else if (cmd == QStringLiteral("verify")) {
+        const Record *rec = this->record(args.value(QStringLiteral("id")).toString());
+        const QString path = rec ? QDir(rec->saveDir).filePath(rec->fileName) : QString();
+        if (!rec || rec->status != QStringLiteral("completed") || !QFileInfo::exists(path)
+            || rec->checksumExpected.isEmpty() || rec->checksumAlgo.isEmpty()) {
+            out.insert(QStringLiteral("ok"), false);
+            out.insert(QStringLiteral("error"), tr("No checksum was provided for this download."));
+        } else {
+            verifyDownload(rec->id);
+        }
+    } else if (cmd == QStringLiteral("noop") || cmd == QStringLiteral("ping")) {
+        // Used by background launches to probe an existing instance without showing it.
+    } else {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), tr("Unknown command."));
+    }
+    if (!out.value(QStringLiteral("ok")).toBool() && !out.contains(QStringLiteral("error")))
+        out.insert(QStringLiteral("error"), tr("Unknown command."));
+    return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+}
+
 void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
     const QString type = message.value(QStringLiteral("type")).toString();
     QJsonObject answer;
@@ -2141,12 +4077,17 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
     if (type == QStringLiteral("hello")) {
         m_browserConnected = true;
         m_browserName = message.value(QStringLiteral("browser")).toString();
+        m_extensionVersion = message.value(QStringLiteral("version")).toString();
+        m_extensionInstallType = message.value(QStringLiteral("installType")).toString();
         m_lastHello = QDateTime::currentMSecsSinceEpoch();
         emit browserChanged();
         answer.insert(QStringLiteral("app"),
                       QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
         answer.insert(QStringLiteral("protocol"), 1);
+        answer.insert(QStringLiteral("capabilities"), QJsonArray::fromStringList({
+            QStringLiteral("queue"), QStringLiteral("control"), QStringLiteral("resolveFolder"),
+            QStringLiteral("diagnostics"), QStringLiteral("refreshCookies")}));
         answer.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(captureSettings()));
         if (!m_themeTokens.isEmpty())
             answer.insert(QStringLiteral("theme"), QJsonObject::fromVariantMap(m_themeTokens));
@@ -2162,8 +4103,173 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
         answer.insert(QStringLiteral("captureEnabled"),
                       captureSettings().value(QStringLiteral("captureEnabled")).toBool());
+        answer.insert(QStringLiteral("capabilities"), QJsonArray::fromStringList({
+            QStringLiteral("queue"), QStringLiteral("control"), QStringLiteral("resolveFolder"),
+            QStringLiteral("diagnostics"), QStringLiteral("refreshCookies")}));
         if (!m_themeTokens.isEmpty())
             answer.insert(QStringLiteral("theme"), QJsonObject::fromVariantMap(m_themeTokens));
+        reply(answer);
+        return;
+    }
+    if (type == QStringLiteral("queue")) {
+        m_browserConnected = true;
+        m_lastHello = QDateTime::currentMSecsSinceEpoch();
+        emit browserChanged();
+        QJsonObject queue;
+        queue.insert(QStringLiteral("active"), activeCount());
+        queue.insert(QStringLiteral("queued"), queuedCount());
+        queue.insert(QStringLiteral("completed"), completedCount());
+        queue.insert(QStringLiteral("failed"), failedCount());
+        queue.insert(QStringLiteral("totalSpeed"), static_cast<double>(totalSpeed()));
+        QList<QString> ordered;
+        for (const QString &id : m_order) {
+            const Record *rec = this->record(id);
+            if (!rec || rec->archived)
+                continue;
+            if (rec->status == QStringLiteral("downloading") || rec->status == QStringLiteral("probing")
+                || rec->status == QStringLiteral("queued") || rec->status == QStringLiteral("paused")
+                || rec->status == QStringLiteral("failed"))
+                ordered << id;
+            if (ordered.size() >= 40)
+                break;
+        }
+        std::stable_sort(ordered.begin(), ordered.end(), [this](const QString &a, const QString &b) {
+            const Record *ra = this->record(a);
+            const Record *rb = this->record(b);
+            auto rank = [](const Record *r) {
+                if (r->status == QStringLiteral("downloading") || r->status == QStringLiteral("probing"))
+                    return 0;
+                if (r->status == QStringLiteral("queued"))
+                    return 1;
+                if (r->status == QStringLiteral("paused"))
+                    return 2;
+                return 3;
+            };
+            if (!ra || !rb)
+                return false;
+            if (rank(ra) != rank(rb))
+                return rank(ra) < rank(rb);
+            if (ra->priority != rb->priority)
+                return ra->priority > rb->priority;
+            return ra->position < rb->position;
+        });
+        QJsonArray items;
+        for (const QString &id : ordered) {
+            const Record *rec = this->record(id);
+            if (!rec)
+                continue;
+            QJsonObject item;
+            item.insert(QStringLiteral("id"), rec->id);
+            item.insert(QStringLiteral("name"), rec->fileName.isEmpty() ? hostOf(rec->url) : rec->fileName);
+            item.insert(QStringLiteral("status"), rec->status);
+            item.insert(QStringLiteral("received"), static_cast<double>(rec->received));
+            item.insert(QStringLiteral("size"), static_cast<double>(rec->size));
+            item.insert(QStringLiteral("speed"), rec->speed);
+            item.insert(QStringLiteral("kind"), rec->kind);
+            if (!rec->error.isEmpty())
+                item.insert(QStringLiteral("error"), rec->error);
+            if (!rec->errorCode.isEmpty())
+                item.insert(QStringLiteral("errorCode"), rec->errorCode);
+            if (rec->errorCode == QStringLiteral("auth_expired")) {
+                item.insert(QStringLiteral("url"), rec->url);
+                if (!rec->finalUrl.isEmpty())
+                    item.insert(QStringLiteral("finalUrl"), rec->finalUrl);
+                if (!rec->pageUrl.isEmpty())
+                    item.insert(QStringLiteral("pageUrl"), rec->pageUrl);
+                item.insert(QStringLiteral("incognito"), rec->incognito);
+            }
+            items.append(item);
+        }
+        queue.insert(QStringLiteral("items"), items);
+        answer.insert(QStringLiteral("queue"), queue);
+        reply(answer);
+        return;
+    }
+    if (type == QStringLiteral("control")) {
+        m_browserConnected = true;
+        m_lastHello = QDateTime::currentMSecsSinceEpoch();
+        emit browserChanged();
+        const QString action = message.value(QStringLiteral("action")).toString();
+        const QString id = message.value(QStringLiteral("id")).toString();
+        const Record *rec = this->record(id);
+        if (!rec) {
+            answer.insert(QStringLiteral("ok"), false);
+            answer.insert(QStringLiteral("error"),
+                          QJsonObject{{QStringLiteral("code"), QStringLiteral("not_found")},
+                                      {QStringLiteral("message"), QStringLiteral("Download not found")}});
+            reply(answer);
+            return;
+        }
+        if (action == QStringLiteral("pause"))
+            pauseDownload(id);
+        else if (action == QStringLiteral("resume"))
+            resumeDownload(id);
+        else if (action == QStringLiteral("remove"))
+            removeDownload(id, false);
+        else if (action == QStringLiteral("open"))
+            openFile(id);
+        else if (action == QStringLiteral("reveal"))
+            revealFile(id);
+        else {
+            answer.insert(QStringLiteral("ok"), false);
+            answer.insert(QStringLiteral("error"),
+                          QJsonObject{{QStringLiteral("code"), QStringLiteral("bad_request")},
+                                      {QStringLiteral("message"), QStringLiteral("Unknown control action")}});
+        }
+        reply(answer);
+        return;
+    }
+    if (type == QStringLiteral("diagnostics")) {
+        answer.insert(QStringLiteral("app"),
+                      QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
+                                  {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
+        answer.insert(QStringLiteral("protocol"), 1);
+        answer.insert(QStringLiteral("extensionVersion"), m_extensionVersion);
+        answer.insert(QStringLiteral("browserHostInstalled"), browserHostInstalled());
+        answer.insert(QStringLiteral("browser"), m_browserName);
+        answer.insert(QStringLiteral("browserConnected"), m_browserConnected);
+        answer.insert(QStringLiteral("host"),
+                      QJsonObject{{QStringLiteral("name"), QStringLiteral("cascade-native-host")},
+                                  {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
+        reply(answer);
+        return;
+    }
+    if (type == QStringLiteral("resolveFolder")) {
+        m_browserConnected = true;
+        m_lastHello = QDateTime::currentMSecsSinceEpoch();
+        emit browserChanged();
+        const QString url = message.value(QStringLiteral("url")).toString().trimmed();
+        const QString cookies = message.value(QStringLiteral("cookies")).toString();
+        const QUrl parsed(url);
+        const bool supported = parsed.isValid()
+            && (LinkResolver::isSupportedFolderUrl(url) || LinkResolver::extractTwitterStatus(url));
+        if (!supported) {
+            answer.insert(QStringLiteral("ok"), true);
+            answer.insert(QStringLiteral("accepted"), false);
+            answer.insert(QStringLiteral("message"), tr("This page is not a supported folder provider."));
+            reply(answer);
+            return;
+        }
+        if (m_grabActive) {
+            answer.insert(QStringLiteral("ok"), true);
+            answer.insert(QStringLiteral("accepted"), false);
+            answer.insert(QStringLiteral("message"), tr("Another folder scan is already running."));
+            reply(answer);
+            return;
+        }
+        m_grabActive = true;
+        m_grabFromBrowser = true;
+        emit grabbingChanged();
+        m_resolver->resolveFolder(url, cookies);
+        answer.insert(QStringLiteral("accepted"), true);
+        reply(answer);
+        return;
+    }
+    if (type == QStringLiteral("refreshCookies")) {
+        refreshCookies(message.value(QStringLiteral("id")).toString(),
+                       message.value(QStringLiteral("cookies")).toString(),
+                       message.value(QStringLiteral("finalUrlCookies")).toString());
+        answer.insert(QStringLiteral("accepted"), true);
         reply(answer);
         return;
     }
@@ -2293,7 +4399,7 @@ void Backend::probeVideo(const QString &url, const QString &cookies, const QStri
 }
 
 void Backend::runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
-                            std::function<void(const QJsonObject &)> done) {
+                            std::function<void(const QJsonObject &)> done, bool flatPlaylist) {
     const QString tool = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
     if (tool.isEmpty()) {
         done(QJsonObject{{QStringLiteral("ok"), false},
@@ -2307,8 +4413,11 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
     process->setProcessEnvironment(env);
-    QStringList args{QStringLiteral("-J"), QStringLiteral("--no-warnings"), QStringLiteral("--no-playlist"),
-                     QStringLiteral("--skip-download")};
+    QStringList args{QStringLiteral("-J"), QStringLiteral("--no-warnings"), QStringLiteral("--skip-download")};
+    if (flatPlaylist)
+        args << QStringLiteral("--flat-playlist");
+    else
+        args << QStringLiteral("--no-playlist");
     const QString proxyMode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
     const QString proxyUrl = m_settings.value(QStringLiteral("proxyUrl")).toString().trimmed();
     if (proxyMode == QStringLiteral("none"))
@@ -2538,7 +4647,43 @@ QJsonObject Backend::parseVideoJson(const QByteArray &json) {
     if (!thumbnail.isEmpty())
         answer.insert(QStringLiteral("thumbnail"), thumbnail);
     answer.insert(QStringLiteral("duration"), root.value(QStringLiteral("duration")).toDouble());
+    QString webpageUrl = root.value(QStringLiteral("webpage_url")).toString();
+    if (webpageUrl.isEmpty())
+        webpageUrl = root.value(QStringLiteral("original_url")).toString();
+    if (!webpageUrl.isEmpty())
+        answer.insert(QStringLiteral("url"), webpageUrl);
+    if (!root.value(QStringLiteral("id")).toString().isEmpty())
+        answer.insert(QStringLiteral("id"), root.value(QStringLiteral("id")).toString());
     answer.insert(QStringLiteral("formats"), QJsonArray::fromVariantList(formatsOut));
+    QSet<QString> subtitleLangs;
+    for (const QString &key : root.value(QStringLiteral("subtitles")).toObject().keys())
+        subtitleLangs.insert(key);
+    for (const QString &key : root.value(QStringLiteral("automatic_captions")).toObject().keys())
+        subtitleLangs.insert(key);
+    QStringList subtitleList = subtitleLangs.values();
+    std::sort(subtitleList.begin(), subtitleList.end());
+    if (subtitleList.size() > 40)
+        subtitleList = subtitleList.mid(0, 40);
+    answer.insert(QStringLiteral("subtitles"), QJsonArray::fromStringList(subtitleList));
+    const int chapterCount = root.value(QStringLiteral("chapters")).toArray().size();
+    if (chapterCount > 0)
+        answer.insert(QStringLiteral("chapters"), chapterCount);
+    const QJsonArray entries = root.value(QStringLiteral("entries")).toArray();
+    if (!entries.isEmpty()) {
+        QVariantList playlist;
+        for (const QJsonValue &value : entries) {
+            if (playlist.size() >= 200)
+                break;
+            const QJsonObject entry = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("id"), entry.value(QStringLiteral("id")).toString());
+            item.insert(QStringLiteral("title"), entry.value(QStringLiteral("title")).toString());
+            item.insert(QStringLiteral("url"), entry.value(QStringLiteral("url")).toString());
+            item.insert(QStringLiteral("duration"), entry.value(QStringLiteral("duration")).toDouble());
+            playlist << item;
+        }
+        answer.insert(QStringLiteral("playlist"), QJsonArray::fromVariantList(playlist));
+    }
     return answer;
 }
 
@@ -2574,18 +4719,52 @@ void Backend::runStreamProbe(const QString &url, const QJsonObject &message, Ipc
         }
         const QString text = QString::fromUtf8(data);
         QVariantList variants;
+        const auto parseAttrs = [](const QString &attrs) {
+            QHash<QString, QString> values;
+            static const QRegularExpression attr(QStringLiteral("([A-Za-z0-9-]+)=\"([^\"]*)\"|([A-Za-z0-9-]+)=([^,]*)"));
+            auto it = attr.globalMatch(attrs);
+            while (it.hasNext()) {
+                const auto match = it.next();
+                const QString key = match.captured(1).isEmpty() ? match.captured(3) : match.captured(1);
+                const QString value = match.captured(1).isEmpty() ? match.captured(4) : match.captured(2);
+                values.insert(key.toUpper(), value.trimmed());
+            }
+            return values;
+        };
         if (text.contains(QStringLiteral("#EXTM3U"))) {
             const QStringList lines = text.split('\n');
             int index = 0;
             for (int i = 0; i < lines.size(); ++i) {
                 const QString line = lines.at(i).trimmed();
+                if (line.startsWith(QStringLiteral("#EXT-X-MEDIA:"))) {
+                    const QHash<QString, QString> values = parseAttrs(line.mid(13));
+                    const QString type = values.value(QStringLiteral("TYPE")).toUpper();
+                    const QString uri = values.value(QStringLiteral("URI"));
+                    if (uri.isEmpty() || variants.size() >= 100)
+                        continue;
+                    if (type != QStringLiteral("AUDIO") && type != QStringLiteral("SUBTITLES")
+                        && type != QStringLiteral("CLOSED-CAPTIONS"))
+                        continue;
+                    QVariantMap variant;
+                    variant.insert(QStringLiteral("index"), index++);
+                    variant.insert(QStringLiteral("url"), QUrl(url).resolved(QUrl(uri)).toString());
+                    variant.insert(QStringLiteral("kind"),
+                                   type == QStringLiteral("AUDIO") ? QStringLiteral("audio")
+                                                                   : QStringLiteral("subtitles"));
+                    if (!values.value(QStringLiteral("LANGUAGE")).isEmpty())
+                        variant.insert(QStringLiteral("language"), values.value(QStringLiteral("LANGUAGE")));
+                    if (!values.value(QStringLiteral("NAME")).isEmpty())
+                        variant.insert(QStringLiteral("label"), values.value(QStringLiteral("NAME")));
+                    if (!values.value(QStringLiteral("GROUP-ID")).isEmpty())
+                        variant.insert(QStringLiteral("group"), values.value(QStringLiteral("GROUP-ID")));
+                    variant.insert(QStringLiteral("default"), values.value(QStringLiteral("DEFAULT")).compare(
+                        QStringLiteral("YES"), Qt::CaseInsensitive) == 0);
+                    variants << variant;
+                    continue;
+                }
                 if (!line.startsWith(QStringLiteral("#EXT-X-STREAM-INF:")))
                     continue;
-                const QString attrs = line.mid(18);
-                const QRegularExpression bandwidth(QStringLiteral("BANDWIDTH=(\\d+)"));
-                const QRegularExpression resolution(QStringLiteral("RESOLUTION=(\\d+)x(\\d+)"));
-                const auto bw = bandwidth.match(attrs);
-                const auto res = resolution.match(attrs);
+                const QHash<QString, QString> values = parseAttrs(line.mid(18));
                 QString uri;
                 for (int j = i + 1; j < lines.size(); ++j) {
                     const QString candidate = lines.at(j).trimmed();
@@ -2594,35 +4773,39 @@ void Backend::runStreamProbe(const QString &url, const QJsonObject &message, Ipc
                         break;
                     }
                 }
-                if (uri.isEmpty())
+                if (uri.isEmpty() || variants.size() >= 100)
                     continue;
                 QVariantMap variant;
                 variant.insert(QStringLiteral("index"), index++);
+                variant.insert(QStringLiteral("kind"), QStringLiteral("video"));
                 variant.insert(QStringLiteral("url"), QUrl(url).resolved(QUrl(uri)).toString());
-                if (bw.hasMatch())
-                    variant.insert(QStringLiteral("bandwidth"), bw.captured(1).toLongLong());
+                if (!values.value(QStringLiteral("BANDWIDTH")).isEmpty())
+                    variant.insert(QStringLiteral("bandwidth"), values.value(QStringLiteral("BANDWIDTH")).toLongLong());
+                const auto res = QRegularExpression(QStringLiteral("(\\d+)x(\\d+)"))
+                                     .match(values.value(QStringLiteral("RESOLUTION")));
                 if (res.hasMatch()) {
                     variant.insert(QStringLiteral("width"), res.captured(1).toInt());
                     variant.insert(QStringLiteral("height"), res.captured(2).toInt());
                 }
+                if (!values.value(QStringLiteral("NAME")).isEmpty())
+                    variant.insert(QStringLiteral("label"), values.value(QStringLiteral("NAME")));
+                if (!values.value(QStringLiteral("AUDIO")).isEmpty())
+                    variant.insert(QStringLiteral("audioGroup"), values.value(QStringLiteral("AUDIO")));
+                if (!values.value(QStringLiteral("SUBTITLES")).isEmpty())
+                    variant.insert(QStringLiteral("subtitlesGroup"), values.value(QStringLiteral("SUBTITLES")));
                 variants << variant;
             }
         } else if (text.contains(QStringLiteral("<MPD"))) {
+            static const QRegularExpression adaptation(
+                QStringLiteral("<AdaptationSet\\b([^>]*)>([\\s\\S]*?)</AdaptationSet>"));
             static const QRegularExpression representation(
                 QStringLiteral("<Representation\\b([^>]*)>([\\s\\S]*?)</Representation>"));
-            auto it = representation.globalMatch(text);
+            auto adaptIt = adaptation.globalMatch(text);
             int index = 0;
-            while (it.hasNext()) {
-                const auto match = it.next();
-                const QString attrs = match.captured(1);
-                const QString body = match.captured(2);
-                const QRegularExpression attr(QStringLiteral("(\\w+)=\"([^\"]*)\""));
-                QHash<QString, QString> values;
-                auto attrIt = attr.globalMatch(attrs);
-                while (attrIt.hasNext()) {
-                    const auto a = attrIt.next();
-                    values.insert(a.captured(1), a.captured(2));
-                }
+            auto addRepresentation = [&](const QHash<QString, QString> &values, const QString &body,
+                                         const QHash<QString, QString> &setValues) {
+                if (variants.size() >= 100)
+                    return;
                 const auto base = QRegularExpression(QStringLiteral("<BaseURL>([^<]+)</BaseURL>")).match(body);
                 QVariantMap variant;
                 variant.insert(QStringLiteral("index"), index++);
@@ -2630,15 +4813,45 @@ void Backend::runStreamProbe(const QString &url, const QJsonObject &message, Ipc
                     variant.insert(QStringLiteral("url"), QUrl(url).resolved(QUrl(base.captured(1).trimmed())).toString());
                 else
                     variant.insert(QStringLiteral("url"), url);
-                if (!values.value(QStringLiteral("bandwidth")).isEmpty())
-                    variant.insert(QStringLiteral("bandwidth"), values.value(QStringLiteral("bandwidth")).toLongLong());
-                if (!values.value(QStringLiteral("width")).isEmpty())
-                    variant.insert(QStringLiteral("width"), values.value(QStringLiteral("width")).toInt());
-                if (!values.value(QStringLiteral("height")).isEmpty())
-                    variant.insert(QStringLiteral("height"), values.value(QStringLiteral("height")).toInt());
+                const QString mime = values.value(QStringLiteral("MIMETYPE"), setValues.value(QStringLiteral("MIMETYPE"))).toLower();
+                const QString contentType = setValues.value(QStringLiteral("CONTENTTYPE")).toLower();
+                const QString kind = contentType.contains(QStringLiteral("audio")) || mime.startsWith(QStringLiteral("audio/"))
+                    ? QStringLiteral("audio")
+                    : contentType.contains(QStringLiteral("text")) || mime.contains(QStringLiteral("ttml"))
+                              || mime.contains(QStringLiteral("vtt"))
+                          ? QStringLiteral("subtitles")
+                          : QStringLiteral("video");
+                variant.insert(QStringLiteral("kind"), kind);
+                const QString lang = setValues.value(QStringLiteral("LANG"));
+                if (!lang.isEmpty())
+                    variant.insert(QStringLiteral("language"), lang);
+                const QString label = setValues.value(QStringLiteral("LABEL"));
+                if (!label.isEmpty())
+                    variant.insert(QStringLiteral("label"), label);
+                if (!values.value(QStringLiteral("BANDWIDTH")).isEmpty())
+                    variant.insert(QStringLiteral("bandwidth"), values.value(QStringLiteral("BANDWIDTH")).toLongLong());
+                if (!values.value(QStringLiteral("WIDTH")).isEmpty())
+                    variant.insert(QStringLiteral("width"), values.value(QStringLiteral("WIDTH")).toInt());
+                if (!values.value(QStringLiteral("HEIGHT")).isEmpty())
+                    variant.insert(QStringLiteral("height"), values.value(QStringLiteral("HEIGHT")).toInt());
                 variants << variant;
-                if (variants.size() >= 100)
-                    break;
+            };
+            if (adaptIt.hasNext()) {
+                while (adaptIt.hasNext()) {
+                    const auto match = adaptIt.next();
+                    const QHash<QString, QString> setValues = parseAttrs(match.captured(1));
+                    auto repIt = representation.globalMatch(match.captured(2));
+                    while (repIt.hasNext()) {
+                        const auto rep = repIt.next();
+                        addRepresentation(parseAttrs(rep.captured(1)), rep.captured(2), setValues);
+                    }
+                }
+            } else {
+                auto it = representation.globalMatch(text);
+                while (it.hasNext()) {
+                    const auto match = it.next();
+                    addRepresentation(parseAttrs(match.captured(1)), match.captured(2), {});
+                }
             }
         }
         QJsonObject answer;
@@ -2793,10 +5006,16 @@ void Backend::addGrabResults(const QVariantList &urls, const QString &packageFol
 
     const QString baseRoot = cleanPkg.isEmpty() ? downloadDir() : QDir(downloadDir()).filePath(cleanPkg);
     int count = 0;
+    const QString sharedPackageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     for (const QVariant &entry : urls) {
         QVariantMap item = entry.toMap();
         if (item.value(QStringLiteral("url")).toString().trimmed().isEmpty())
             continue;
+        if (item.value(QStringLiteral("packageName")).toString().trimmed().isEmpty() && !cleanPkg.isEmpty())
+            item.insert(QStringLiteral("packageName"), cleanPkg);
+        if (!item.value(QStringLiteral("packageName")).toString().trimmed().isEmpty()
+            && item.value(QStringLiteral("packageId")).toString().trimmed().isEmpty())
+            item.insert(QStringLiteral("packageId"), sharedPackageId);
         QString targetDir = baseRoot;
         const QString sub = item.value(QStringLiteral("subFolder")).toString().trimmed();
         if (!sub.isEmpty()) {

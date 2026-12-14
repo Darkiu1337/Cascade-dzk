@@ -10,11 +10,38 @@ Item {
     property bool checked: false
     property color accentColor: theme.accent
 
-    signal toggled()
+    signal toggled(bool checked)
+
+    function toggle() {
+        if (control.enabled)
+            control.toggled(!control.checked)
+    }
 
     implicitHeight: Math.max(24, row.implicitHeight)
     implicitWidth: row.implicitWidth
     opacity: enabled ? 1.0 : 0.45
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: control.text !== "" ? control.text : control.description
+    Accessible.checkable: true
+    Accessible.checked: control.checked
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            control.toggle()
+            event.accepted = true
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: theme.radiusSm + 2
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: control.activeFocus
+        z: 5
+    }
 
     RowLayout {
         id: row
@@ -81,9 +108,6 @@ Item {
     TapHandler {
         gesturePolicy: TapHandler.ReleaseWithinBounds
         enabled: control.enabled
-        onTapped: {
-            control.checked = !control.checked
-            control.toggled()
-        }
+        onTapped: control.toggle()
     }
 }

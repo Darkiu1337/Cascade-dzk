@@ -18,8 +18,11 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "extractor.h"
+#include "metalink.h"
 #include "theme.h"
 #include "translator.h"
+#include <QCryptographicHash>
 
 namespace {
 
@@ -713,6 +716,106 @@ private slots:
         qunsetenv("CASCADE_CONFIG_DIR");
     }
 
+    void nativeHostHandlesConcurrentRequests() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        QTcpServer fake;
+        QVERIFY(fake.listen(QHostAddress::LocalHost));
+        QList<QTcpSocket *> sockets;
+        connect(&fake, &QTcpServer::newConnection, this, [&] {
+            while (QTcpSocket *socket = fake.nextPendingConnection()) {
+                sockets << socket;
+                auto buffer = std::make_shared<QByteArray>();
+                connect(socket, &QTcpSocket::readyRead, this, [socket, buffer] {
+                    *buffer += socket->readAll();
+                    const int split = buffer->indexOf("\r\n\r\n");
+                    if (split < 0)
+                        return;
+                    QByteArray headers = buffer->left(split);
+                    int length = 0;
+                    for (const QByteArray &line : headers.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            length = line.mid(line.indexOf(':') + 1).trimmed().toInt();
+                    }
+                    if (buffer->size() < split + 4 + length)
+                        return;
+                    const QByteArray body = buffer->mid(split + 4, length);
+                    *buffer = buffer->mid(split + 4 + length);
+                    const bool slow = body.contains("\"slow\"");
+                    auto reply = [socket, slow] {
+                        if (!socket || socket->state() != QAbstractSocket::ConnectedState)
+                            return;
+                        const QByteArray json = slow ? "{\"ok\":true,\"kind\":\"slow\"}"
+                                                     : "{\"ok\":true,\"kind\":\"fast\"}";
+                        const QByteArray response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                                    + QByteArray::number(json.size())
+                                                    + "\r\nConnection: close\r\n\r\n" + json;
+                        socket->write(response);
+                        socket->flush();
+                        socket->disconnectFromHost();
+                    };
+                    if (slow)
+                        QTimer::singleShot(700, socket, reply);
+                    else
+                        reply();
+                });
+            }
+        });
+        const QString ipcFile = IpcServer::ipcFilePath();
+        QDir().mkpath(QFileInfo(ipcFile).absolutePath());
+        const QJsonObject ipc{{QStringLiteral("port"), fake.serverPort()},
+                              {QStringLiteral("token"), QStringLiteral("test-token")},
+                              {QStringLiteral("pid"), QCoreApplication::applicationPid()}};
+        QVERIFY(write(ipcFile, QJsonDocument(ipc).toJson(QJsonDocument::Compact)));
+
+        const QString hostBin = QCoreApplication::applicationDirPath() + QStringLiteral("/cascade-native-host");
+        QVERIFY(QFileInfo::exists(hostBin));
+        QProcess host;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("CASCADE_DATA_DIR"), data.path());
+        host.setProcessEnvironment(env);
+        host.start(hostBin);
+        QVERIFY(host.waitForStarted(3000));
+        auto send = [&](const QByteArray &json) {
+            const quint32 len = static_cast<quint32>(json.size());
+            char hdr[4] = {char(len & 0xff), char((len >> 8) & 0xff),
+                           char((len >> 16) & 0xff), char((len >> 24) & 0xff)};
+            host.write(hdr, 4);
+            host.write(json);
+        };
+        send(R"({"id":"slow1","type":"slow","noLaunch":true})");
+        send(R"({"id":"fast1","type":"fast","noLaunch":true})");
+        QByteArray out;
+        QList<QJsonObject> replies;
+        QElapsedTimer timer;
+        timer.start();
+        while (replies.size() < 2 && timer.elapsed() < 5000) {
+            QCoreApplication::processEvents();
+            if (host.waitForReadyRead(50))
+                out += host.readAllStandardOutput();
+            while (out.size() >= 4) {
+                const quint32 rlen = static_cast<unsigned char>(out[0])
+                                     | (static_cast<unsigned char>(out[1]) << 8)
+                                     | (static_cast<unsigned char>(out[2]) << 16)
+                                     | (static_cast<unsigned char>(out[3]) << 24);
+                if (out.size() < static_cast<int>(4 + rlen))
+                    break;
+                replies << QJsonDocument::fromJson(out.mid(4, static_cast<int>(rlen))).object();
+                out.remove(0, static_cast<int>(4 + rlen));
+            }
+        }
+        QCOMPARE(replies.size(), 2);
+        QCOMPARE(replies.first().value("id").toString(), QStringLiteral("fast1"));
+        QCOMPARE(replies.first().value("kind").toString(), QStringLiteral("fast"));
+        QCOMPARE(replies.last().value("id").toString(), QStringLiteral("slow1"));
+        host.closeWriteChannel();
+        host.waitForFinished(2000);
+        qDeleteAll(sockets);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
     void browserHelloAnswersCaptureSettings() {
         QTemporaryDir data, config;
         qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
@@ -1069,6 +1172,372 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void themeFontScaleAndReducedMotion() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        const int base = theme.textSize();
+        theme.setFontScale(1.2);
+        QVERIFY(theme.textSize() > base);
+        QVERIFY(theme.fontScale() > 1.19);
+        theme.setReducedMotion(true);
+        QVERIFY(theme.reducedMotion());
+    }
+
+    void checksumVerificationAndMismatch() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        const QString url = QStringLiteral("http://127.0.0.1:%1/file.bin").arg(server.serverPort());
+        const QByteArray expected = QCryptographicHash::hash(server.payload(), QCryptographicHash::Sha256).toHex();
+        const QString goodId = backend.addDownload({
+            {QStringLiteral("url"), url}, {QStringLiteral("saveDir"), data.path()},
+            {QStringLiteral("fileName"), QStringLiteral("good.bin")},
+            {QStringLiteral("connections"), 2},
+            {QStringLiteral("checksum"), QStringLiteral("sha256:") + QString::fromLatin1(expected)}});
+        QVERIFY(!goodId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(goodId)), Backend::StatusRole).toString(),
+            QStringLiteral("completed"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(goodId)), Backend::ChecksumStatusRole).toString(),
+            QStringLiteral("ok"), 5000);
+        backend.selectDownload(goodId);
+        QTRY_COMPARE(backend.detail().value(QStringLiteral("checksumActual")).toString(), QString::fromLatin1(expected));
+
+        const QString badId = backend.addDownload({
+            {QStringLiteral("url"), url}, {QStringLiteral("saveDir"), data.path()},
+            {QStringLiteral("fileName"), QStringLiteral("bad.bin")},
+            {QStringLiteral("connections"), 2}, {QStringLiteral("source"), QStringLiteral("batch")},
+            {QStringLiteral("checksum"), QStringLiteral("sha256:") + QString(64, QLatin1Char('0'))}});
+        QVERIFY(!badId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(badId)), Backend::ChecksumStatusRole).toString(),
+            QStringLiteral("mismatch"), 9000);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void queuePausePriorityAndRefreshUrl() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        backend.setSetting(QStringLiteral("maxConcurrent"), 1);
+        backend.pauseQueue();
+        QVERIFY(backend.queuePaused());
+        const QString url = QStringLiteral("http://127.0.0.1:%1/file.bin").arg(server.serverPort());
+        const QString queuedId = backend.addDownload({
+            {QStringLiteral("url"), url}, {QStringLiteral("saveDir"), data.path()},
+            {QStringLiteral("fileName"), QStringLiteral("queued.bin")},
+            {QStringLiteral("connections"), 1}});
+        QVERIFY(!queuedId.isEmpty());
+        const int row = backend.rowForDownload(queuedId);
+        QCOMPARE(backend.data(backend.index(row), Backend::StatusRole).toString(), QStringLiteral("queued"));
+        backend.setDownloadPriority(queuedId, 2);
+        QCOMPARE(backend.data(backend.index(backend.rowForDownload(queuedId)), Backend::PriorityRole).toInt(), 2);
+        const QString pausedId = backend.addDownload({
+            {QStringLiteral("url"), url}, {QStringLiteral("saveDir"), data.path()},
+            {QStringLiteral("fileName"), QStringLiteral("paused.bin")},
+            {QStringLiteral("connections"), 1}, {QStringLiteral("start"), false},
+            {QStringLiteral("source"), QStringLiteral("batch")}});
+        QVERIFY(!pausedId.isEmpty());
+        QCOMPARE(backend.data(backend.index(backend.rowForDownload(pausedId)), Backend::StatusRole).toString(),
+                 QStringLiteral("paused"));
+        backend.moveDownload(queuedId, -1);
+        QCOMPARE(backend.sortKey(), QStringLiteral("position"));
+        QCOMPARE(backend.sortDescending(), true);
+        backend.resumeQueue();
+        QVERIFY(!backend.queuePaused());
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(queuedId)), Backend::StatusRole).toString(),
+            QStringLiteral("completed"), 8000);
+        QCOMPARE(backend.data(backend.index(backend.rowForDownload(pausedId)), Backend::StatusRole).toString(),
+                 QStringLiteral("paused"));
+
+        // Update an expired/failed link while keeping the same record.
+        RangeServer bad(RangeServer::Always400);
+        QVERIFY(bad.listen(QHostAddress::LocalHost));
+        const QString badUrl = QStringLiteral("http://127.0.0.1:%1/file.bin").arg(bad.serverPort());
+        const QString failedId = backend.addDownload({
+            {QStringLiteral("url"), badUrl}, {QStringLiteral("saveDir"), data.path()},
+            {QStringLiteral("fileName"), QStringLiteral("renew.bin")},
+            {QStringLiteral("source"), QStringLiteral("batch")},
+            {QStringLiteral("connections"), 1}});
+        QVERIFY(!failedId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(failedId)), Backend::StatusRole).toString(),
+            QStringLiteral("failed"), 6000);
+        backend.refreshDownloadUrl(failedId, url);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(failedId)), Backend::StatusRole).toString(),
+            QStringLiteral("completed"), 8000);
+        QFile renewed(data.path() + "/renew.bin");
+        QVERIFY(renewed.open(QIODevice::ReadOnly));
+        QCOMPARE(renewed.readAll(), server.payload());
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void historyArchiveExportImportAndCli() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        RangeServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString url = QStringLiteral("http://127.0.0.1:%1/file.bin").arg(server.serverPort());
+        {
+            Backend backend;
+            const QString completedId = backend.addDownload({
+                {QStringLiteral("url"), url}, {QStringLiteral("saveDir"), data.path()},
+                {QStringLiteral("fileName"), QStringLiteral("history.bin")},
+                {QStringLiteral("connections"), 2}});
+            QTRY_COMPARE_WITH_TIMEOUT(
+                backend.data(backend.index(backend.rowForDownload(completedId)), Backend::StatusRole).toString(),
+                QStringLiteral("completed"), 8000);
+            backend.clearFinished();
+            backend.setFilter(QStringLiteral("history"));
+            QTRY_VERIFY(backend.rowCount() > 0);
+            QVERIFY(backend.data(backend.index(0), Backend::ArchivedRole).toBool());
+            QVERIFY(backend.stats().value(QStringLiteral("archived")).toInt() >= 1);
+            backend.purgeHistory();
+            QCOMPARE(backend.rowCount(), 0);
+
+            const QString exported = data.path() + "/queue.json";
+            const QJsonObject addReply = QJsonDocument::fromJson(backend.handleCommand(QStringLiteral("add"),
+                {{QStringLiteral("urls"), QVariantList{QStringLiteral("https://example.com/one.zip")}},
+                 {QStringLiteral("paused"), true}}).toUtf8()).object();
+            QVERIFY(addReply.value(QStringLiteral("ok")).toBool());
+            QCOMPARE(addReply.value(QStringLiteral("count")).toInt(), 1);
+            const QString statusReply = backend.handleCommand(QStringLiteral("status"));
+            QVERIFY(QJsonDocument::fromJson(statusReply.toUtf8()).object().value(QStringLiteral("ok")).toBool());
+            const QString saved = backend.exportQueue(exported);
+            QCOMPARE(saved, exported);
+
+            // Secret cookies must never be exported.
+            backend.addDownload({{QStringLiteral("url"), QStringLiteral("https://example.com/secret.zip")},
+                                 {QStringLiteral("saveDir"), data.path()},
+                                 {QStringLiteral("cookies"), QStringLiteral("session=supersecret")},
+                                 {QStringLiteral("start"), false},
+                                 {QStringLiteral("source"), QStringLiteral("batch")}});
+            backend.exportQueue(exported);
+            QFile exportedFile(exported);
+            QVERIFY(exportedFile.open(QIODevice::ReadOnly));
+            const QByteArray json = exportedFile.readAll();
+            QVERIFY(!json.contains("supersecret"));
+            const QJsonObject root = QJsonDocument::fromJson(json).object();
+            QCOMPARE(root.value(QStringLiteral("format")).toString(), QStringLiteral("cascade-queue"));
+            QCOMPARE(root.value(QStringLiteral("items")).toArray().size(), 2);
+
+            const QJsonObject badCommand = QJsonDocument::fromJson(
+                backend.handleCommand(QStringLiteral("add"), {}).toUtf8()).object();
+            QCOMPARE(badCommand.value(QStringLiteral("ok")).toBool(), false);
+        }
+        qputenv("CASCADE_DATA_DIR", (data.path() + "/imported").toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", (data.path() + "/config2").toUtf8());
+        {
+            Backend imported;
+            const int count = imported.importQueue(data.path() + "/queue.json");
+            QCOMPARE(count, 2);
+        }
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void backendPersistsPriorityExtractAndLowPriority() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        QString id;
+        {
+            Backend backend;
+            id = backend.addDownload({{QStringLiteral("url"), QStringLiteral("https://example.com/archive.zip")},
+                                      {QStringLiteral("saveDir"), data.path()},
+                                      {QStringLiteral("fileName"), QStringLiteral("archive.zip")},
+                                      {QStringLiteral("priority"), 0},
+                                      {QStringLiteral("extractAfter"), true},
+                                      {QStringLiteral("start"), false},
+                                      {QStringLiteral("source"), QStringLiteral("batch")}});
+            QVERIFY(!id.isEmpty());
+            QCOMPARE(backend.data(backend.index(backend.rowForDownload(id)), Backend::PriorityRole).toInt(), 0);
+        }
+        {
+            Backend reopened;
+            const int row = reopened.rowForDownload(id);
+            QVERIFY(row >= 0);
+            QCOMPARE(reopened.data(reopened.index(row), Backend::PriorityRole).toInt(), 0);
+            QCOMPARE(reopened.data(reopened.index(row), Backend::StatusRole).toString(), QStringLiteral("paused"));
+            reopened.selectDownload(id);
+            QCOMPARE(reopened.detail().value(QStringLiteral("extractAfter")).toBool(), true);
+        }
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void metalinkAndSafeExtraction() {
+        const QString digest = QString(QCryptographicHash::hash("hello cascade", QCryptographicHash::Sha256).toHex());
+        const QByteArray meta = QStringLiteral(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><metalink><files><file name=\"sample.iso\">"
+            "<size>12345</size><hash type=\"sha-256\">%1</hash>"
+            "<url>https://mirror.example/sample.iso</url><url>ftp://ftp.example/sample.iso</url>"
+            "<url>file:///etc/passwd</url></file></files></metalink>").arg(digest).toUtf8();
+        QList<MetalinkEntry> entries;
+        QString error;
+        QVERIFY2(Metalink::parse(meta, &entries, &error), qPrintable(error));
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().fileName, QStringLiteral("sample.iso"));
+        QCOMPARE(entries.first().size, qint64(12345));
+        QCOMPARE(entries.first().mirrors.size(), 2);
+        QCOMPARE(entries.first().checksumAlgorithm, QStringLiteral("sha256"));
+        QCOMPARE(entries.first().checksumExpected, digest);
+
+        QTemporaryDir work;
+        QVERIFY(write(work.filePath("hello.txt"), "safe content"));
+        QProcess zip;
+        zip.setWorkingDirectory(work.path());
+        zip.start(QStringLiteral("zip"), {QStringLiteral("-q"), QStringLiteral("safe.zip"), QStringLiteral("hello.txt")});
+        if (!zip.waitForFinished(5000) || zip.exitCode() != 0)
+            QSKIP("zip tool unavailable");
+        const QString safeOut = work.filePath("safe-out");
+        QVERIFY2(Extractor::extractToDirectory(work.filePath("safe.zip"), safeOut, {}, &error), qPrintable(error));
+        QFile extracted(safeOut + "/hello.txt");
+        QVERIFY(extracted.open(QIODevice::ReadOnly));
+        QCOMPARE(extracted.readAll(), QByteArray("safe content"));
+
+        // A zip entry escaping the destination must be rejected and cleaned up.
+        QProcess python;
+        python.setWorkingDirectory(work.path());
+        const QStringList pythonArgs{QStringLiteral("-c"),
+            QStringLiteral("import zipfile; z=zipfile.ZipFile('evil.zip','w'); z.writestr('../evil.txt','boom'); z.close()")};
+        python.start(QStringLiteral("python3"), pythonArgs);
+        if (!python.waitForFinished(5000) || python.exitCode() != 0)
+            QSKIP("python3 unavailable for malicious archive fixture");
+        QCOMPARE(python.exitCode(), 0);
+        const QString evilOut = work.filePath("evil-out");
+        QVERIFY(!Extractor::extractToDirectory(work.filePath("evil.zip"), evilOut, {}, &error));
+        QVERIFY(!QFileInfo::exists(evilOut));
+        QVERIFY(!QFileInfo::exists(work.filePath("evil.txt")));
+    }
+
+    void browserIpcQueueAndDiagnostics() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        Backend backend;
+        QByteArray ipcBytes;
+        for (int attempt = 0; attempt < 60 && ipcBytes.isEmpty(); ++attempt) {
+            QFile ipc(IpcServer::ipcFilePath());
+            if (ipc.open(QIODevice::ReadOnly))
+                ipcBytes = ipc.readAll();
+            if (ipcBytes.isEmpty())
+                QTest::qWait(50);
+        }
+        const QJsonObject info = QJsonDocument::fromJson(ipcBytes).object();
+        auto ask = [&](const QJsonObject &payload) -> QJsonObject {
+            QTcpSocket socket;
+            socket.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(info.value("port").toInt()));
+            if (!socket.waitForConnected(2000))
+                return {};
+            const QByteArray body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+            QByteArray request = "POST /v1/message HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+            request += "Authorization: Bearer " + info.value("token").toString().toUtf8() + "\r\n";
+            request += "Content-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n";
+            request += body;
+            socket.write(request);
+            socket.flush();
+            QElapsedTimer timer;
+            timer.start();
+            QByteArray response;
+            while (timer.elapsed() < 3000) {
+                QCoreApplication::processEvents();
+                if (socket.waitForReadyRead(50))
+                    response += socket.readAll();
+                if (response.contains("\r\n\r\n")) {
+                    const int split = response.indexOf("\r\n\r\n");
+                    const QByteArray headers = response.left(split);
+                    const int contentLengthIdx = headers.toLower().indexOf("content-length:");
+                    int length = 0;
+                    if (contentLengthIdx >= 0) {
+                        const QByteArray line = headers.mid(contentLengthIdx).split('\r').value(0);
+                        length = line.mid(line.indexOf(':') + 1).trimmed().toInt();
+                    }
+                    if (length == 0 || response.size() >= split + 4 + length)
+                        return QJsonDocument::fromJson(response.mid(split + 4)).object();
+                }
+            }
+            return {};
+        };
+        const QJsonObject helloReply = ask({{QStringLiteral("id"), QStringLiteral("h")},
+                                            {QStringLiteral("type"), QStringLiteral("hello")},
+                                            {QStringLiteral("protocol"), 1},
+                                            {QStringLiteral("browser"), QStringLiteral("firefox")}});
+        QVERIFY(helloReply.value("capabilities").toArray().contains(QStringLiteral("queue")));
+        const QJsonObject queueReply = ask({{QStringLiteral("id"), QStringLiteral("q")},
+                                            {QStringLiteral("type"), QStringLiteral("queue")}});
+        QVERIFY(queueReply.value("ok").toBool(true));
+        QVERIFY(queueReply.value("queue").toObject().contains(QStringLiteral("items")));
+        const QJsonObject diagnostics = ask({{QStringLiteral("id"), QStringLiteral("d")},
+                                             {QStringLiteral("type"), QStringLiteral("diagnostics")}});
+        QCOMPARE(diagnostics.value("app").toObject().value("name").toString(), QStringLiteral("Cascade"));
+        QVERIFY(diagnostics.contains(QStringLiteral("browserHostInstalled")));
+
+        // DASH probe keeps per-adaptation metadata (audio/language/bandwidth).
+        QTcpServer dashServer;
+        QVERIFY(dashServer.listen(QHostAddress::LocalHost));
+        connect(&dashServer, &QTcpServer::newConnection, this, [&dashServer] {
+            while (QTcpSocket *socket = dashServer.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    const QByteArray xml =
+                        "<?xml version=\"1.0\"?><MPD><Period><AdaptationSet contentType=\"audio\" lang=\"pt-BR\" label=\"Portuguese\">"
+                        "<Representation id=\"a1\" bandwidth=\"128000\" width=\"640\" height=\"360\">"
+                        "<BaseURL>audio.m4a</BaseURL></Representation></AdaptationSet>"
+                        "<AdaptationSet mimeType=\"video/mp4\"><Representation id=\"v1\" bandwidth=\"2500000\" width=\"1280\" height=\"720\">"
+                        "<BaseURL>video.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>";
+                    const QByteArray response = "HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: "
+                                                + QByteArray::number(xml.size()) + "\r\nConnection: close\r\n\r\n" + xml;
+                    socket->write(response);
+                    socket->flush();
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        const QJsonObject streamReply = ask({{QStringLiteral("id"), QStringLiteral("s")},
+                                             {QStringLiteral("type"), QStringLiteral("probeStream")},
+                                             {QStringLiteral("url"),
+                                              QStringLiteral("http://127.0.0.1:%1/manifest.mpd").arg(dashServer.serverPort())}});
+        // The IPC handler reply for probeStream does not carry the request id; inspect variants directly.
+        const QJsonArray variants = streamReply.value(QStringLiteral("variants")).toArray();
+        QCOMPARE(variants.size(), 2);
+        bool sawAudio = false;
+        bool sawVideo = false;
+        for (const QJsonValue &value : variants) {
+            const QJsonObject variant = value.toObject();
+            if (variant.value(QStringLiteral("kind")).toString() == QStringLiteral("audio")) {
+                sawAudio = true;
+                QCOMPARE(variant.value(QStringLiteral("language")).toString(), QStringLiteral("pt-BR"));
+                QCOMPARE(variant.value(QStringLiteral("label")).toString(), QStringLiteral("Portuguese"));
+                QCOMPARE(variant.value(QStringLiteral("bandwidth")).toInt(), 128000);
+                QCOMPARE(variant.value(QStringLiteral("width")).toInt(), 640);
+            } else if (variant.value(QStringLiteral("kind")).toString() == QStringLiteral("video")) {
+                sawVideo = true;
+                QCOMPARE(variant.value(QStringLiteral("height")).toInt(), 720);
+            }
+        }
+        QVERIFY(sawAudio);
+        QVERIFY(sawVideo);
+        const QJsonObject unsupported = ask({{QStringLiteral("id"), QStringLiteral("u")},
+                                             {QStringLiteral("type"), QStringLiteral("nope")}});
+        QCOMPARE(unsupported.value("ok").toBool(), false);
         qunsetenv("CASCADE_DATA_DIR");
         qunsetenv("CASCADE_CONFIG_DIR");
     }

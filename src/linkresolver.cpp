@@ -464,8 +464,14 @@ QNetworkRequest LinkResolver::makeRequest(const QUrl &url, const QString &cookie
     req.setHeader(QNetworkRequest::UserAgentHeader, defaultUserAgent());
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setTransferTimeout(25000);
-    if (!cookies.isEmpty())
-        req.setRawHeader("Cookie", cookies.toUtf8());
+    QString cookieHeader = cookies;
+    if (cookieHeader.isEmpty() && !m_cookies.isEmpty() && !m_cookieHost.isEmpty()) {
+        const QString host = url.host().toLower();
+        if (host == m_cookieHost || host.endsWith(QStringLiteral(".") + m_cookieHost))
+            cookieHeader = m_cookies;
+    }
+    if (!cookieHeader.isEmpty())
+        req.setRawHeader("Cookie", cookieHeader.toUtf8());
     if (!referer.isEmpty())
         req.setRawHeader("Referer", referer.toUtf8());
     return req;
@@ -473,6 +479,8 @@ QNetworkRequest LinkResolver::makeRequest(const QUrl &url, const QString &cookie
 
 void LinkResolver::cancel() {
     m_active = false;
+    m_cookies.clear();
+    m_cookieHost.clear();
     m_mfQueue.clear();
     m_mfSeenFolders.clear();
     m_gofilePending = 0;
@@ -498,6 +506,9 @@ void LinkResolver::resolveFolder(const QString &url, const QString &cookies) {
     m_pages = 0;
     m_packageName.clear();
     m_cookies = cookies;
+    m_cookieHost = QUrl(url).host().toLower();
+    while (m_cookieHost.startsWith(QStringLiteral("www.")))
+        m_cookieHost.remove(0, 4);
     m_items.clear();
     m_seenUrls.clear();
     emit progress(0, 0, m_provider);
@@ -888,6 +899,8 @@ void LinkResolver::finishSuccess() {
     if (!m_active)
         return;
     m_active = false;
+    m_cookies.clear();
+    m_cookieHost.clear();
     QVariantList list;
     list.reserve(m_items.size());
     for (const FileEntry &entry : m_items) {
@@ -910,6 +923,8 @@ void LinkResolver::finishSuccess() {
 
 void LinkResolver::failWith(const QString &message) {
     m_active = false;
+    m_cookies.clear();
+    m_cookieHost.clear();
     emit failed(message);
 }
 

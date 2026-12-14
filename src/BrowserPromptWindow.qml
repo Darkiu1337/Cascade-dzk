@@ -280,6 +280,7 @@ ApplicationWindow {
                         model: promptWin.categories
                         textRole: "label"
                         valueRole: "key"
+                        onActivated: function(idx) { currentIndex = idx }
                     }
                 }
                 ColumnLayout {
@@ -353,6 +354,7 @@ ApplicationWindow {
                                 implicitHeight: 32
                                 property var limits: [0, 512 * 1024, 1024 * 1024, 5 * 1024 * 1024, 10 * 1024 * 1024, 25 * 1024 * 1024]
                                 model: [qsTr("Unlimited"), "512 KiB/s", "1 MiB/s", "5 MiB/s", "10 MiB/s", "25 MiB/s"]
+                                onActivated: function(idx) { currentIndex = idx }
                             }
                         }
                     }
@@ -374,6 +376,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         text: qsTr("Add paused (start later)")
                         checked: false
+                        onToggled: function(checked) { startPausedSwitch.checked = checked }
                     }
                 }
             }

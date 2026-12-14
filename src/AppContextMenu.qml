@@ -42,13 +42,7 @@ Popup {
             anchors.rightMargin: 10
             height: 1
             opacity: 0.65
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 0.25; color: theme.accent }
-                GradientStop { position: 0.75; color: theme.accentSecondary }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
+            color: theme.accent
         }
     }
 

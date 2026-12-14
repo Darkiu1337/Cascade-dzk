@@ -21,6 +21,11 @@ Item {
     required property string savePath
     required property int activeConnections
     required property bool paused
+    required property string packageName
+    required property int priority
+    required property string checksumStatus
+    required property bool archived
+    required property bool extracted
 
     signal removeRequested(string id)
     signal deleteFileRequested(string id, string name)
@@ -30,6 +35,7 @@ Item {
     readonly property color accentColor: Format.categoryColor(category, theme.colors)
     readonly property bool completed: status === "completed"
     readonly property bool failed: status === "failed"
+    readonly property bool isArchive: /\.(zip|7z|rar|tar|gz|tgz|xz|txz|bz2|tbz2|zst)$/i.test(fileName)
 
     width: ListView.view ? ListView.view.width : 800
     height: 62
@@ -122,6 +128,21 @@ Item {
                     font.weight: (root.active || root.failed) ? Font.Medium : Font.Normal
                     elide: Text.ElideRight
                     Layout.fillWidth: true
+                }
+                Label {
+                    visible: root.packageName !== ""
+                    text: "· " + root.packageName
+                    color: theme.muted
+                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 110
+                }
+                Label {
+                    visible: root.checksumStatus === "ok" || root.checksumStatus === "mismatch"
+                    text: root.checksumStatus === "ok" ? "✓" : "!"
+                    color: root.checksumStatus === "ok" ? theme.success : theme.danger
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.weight: Font.DemiBold
                 }
             }
         }
@@ -228,7 +249,7 @@ Item {
                     if (root.completed)
                         backend.revealFile(root.downloadId)
                     else if (root.failed)
-                        backend.restartDownload(root.downloadId)
+                        backend.resumeDownload(root.downloadId)
                     else
                         backend.toggleDownload(root.downloadId)
                 }
@@ -252,16 +273,42 @@ Item {
             { text: qsTr("Open"), icon: "external", enabled: root.completed, action: function() { backend.openFile(root.downloadId) } },
             { text: qsTr("Show in folder"), icon: "folder", action: function() { backend.revealFile(root.downloadId) } },
             {
-                text: (root.status === "paused" || root.status === "queued") ? qsTr("Resume") : qsTr("Pause"),
-                icon: (root.status === "paused" || root.status === "queued") ? "play" : "pause",
-                enabled: !root.completed && !root.failed,
-                action: function() { backend.toggleDownload(root.downloadId) }
+                text: root.failed ? qsTr("Retry") : (root.status === "paused" || root.status === "queued") ? qsTr("Resume") : qsTr("Pause"),
+                icon: root.failed ? "refresh" : (root.status === "paused" || root.status === "queued") ? "play" : "pause",
+                enabled: root.failed || !root.completed,
+                action: function() {
+                    if (root.failed)
+                        backend.resumeDownload(root.downloadId)
+                    else
+                        backend.toggleDownload(root.downloadId)
+                }
             },
-            { text: qsTr("Retry from scratch"), icon: "refresh", action: function() { backend.restartDownload(root.downloadId) } },
+            {
+                text: qsTr("Move up"), icon: "chevron",
+                enabled: !root.completed && !root.failed,
+                action: function() { backend.moveDownload(root.downloadId, -1) }
+            },
+            {
+                text: qsTr("Move down"), icon: "chevron",
+                enabled: !root.completed && !root.failed,
+                action: function() { backend.moveDownload(root.downloadId, 1) }
+            },
+            { text: qsTr("Restart from scratch"), icon: "refresh", action: function() { backend.restartDownload(root.downloadId) } },
+            {
+                text: qsTr("Verify checksum"), icon: "check",
+                enabled: root.completed && root.checksumStatus !== "none",
+                action: function() { backend.verifyDownload(root.downloadId) }
+            },
+            {
+                text: qsTr("Extract archive"), icon: "archive",
+                enabled: root.completed && root.isArchive && !root.extracted,
+                action: function() { backend.extractDownload(root.downloadId) }
+            },
+            { text: qsTr("Download again"), icon: "download", enabled: root.completed, action: function() { backend.redownloadDownload(root.downloadId) } },
             { separator: true },
             { text: qsTr("Copy link"), icon: "link", action: function() { backend.copyText(root.url) } },
             { text: qsTr("Remove from list"), icon: "close", action: function() { backend.removeDownload(root.downloadId, false) } },
-            { text: qsTr("Delete file…"), icon: "trash", danger: true, action: function() { root.deleteFileRequested(root.downloadId, root.fileName) } }
+            { text: qsTr("Delete file…"), icon: "trash", danger: true, enabled: !root.archived, action: function() { root.deleteFileRequested(root.downloadId, root.fileName) } }
         ]
     }
 

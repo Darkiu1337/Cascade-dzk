@@ -106,6 +106,17 @@ Rectangle {
                         backend.setFilter("failed")
                     }
                 }
+                NavItem {
+                    Layout.fillWidth: true
+                    label: qsTr("History")
+                    iconName: "archive"
+                    count: backend.stats.archived || 0
+                    selected: backend.filter === "history" && backend.category === "all"
+                    onClicked: {
+                        backend.setCategory("all")
+                        backend.setFilter("history")
+                    }
+                }
 
                 Rectangle {
                     Layout.fillWidth: true

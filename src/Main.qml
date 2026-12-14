@@ -30,7 +30,11 @@ ApplicationWindow {
         const item = win.activeFocusItem
         return Boolean(item && (item instanceof TextInput || item instanceof TextEdit))
     }
-    readonly property bool typing: anyDialogOpen || textInputFocused
+    readonly property bool controlFocused: {
+        const item = win.activeFocusItem
+        return Boolean(item && item !== win.contentItem && item.activeFocusOnTab === true)
+    }
+    readonly property bool typing: anyDialogOpen || textInputFocused || controlFocused
     property bool quitConfirmed: false
     property string pendingDeleteId: ""
     property string pendingDeleteName: ""
@@ -43,8 +47,16 @@ ApplicationWindow {
         case "queued": return qsTr("Queued")
         case "completed": return qsTr("Completed")
         case "failed": return qsTr("Failed")
+        case "history": return qsTr("History")
         default: return qsTr("All downloads")
         }
+    }
+
+    function sortBy(key) {
+        if (backend.sortKey === key)
+            backend.setSort(key, !backend.sortDescending)
+        else
+            backend.setSort(key, key !== "name")
     }
 
     function selectRelative(delta) {
@@ -104,7 +116,15 @@ ApplicationWindow {
     Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: win.selectRelative(1) }
     Shortcut { sequence: "Return"; enabled: !win.typing && backend.selectedId !== ""; onActivated: win.openSelected() }
     Shortcut { sequence: "Delete"; enabled: !win.typing && backend.selectedId !== ""; onActivated: backend.removeDownload(backend.selectedId, false) }
+    Shortcut { sequence: "Escape"; enabled: win.controlFocused; onActivated: win.contentItem.forceActiveFocus() }
     Shortcut { sequence: "Escape"; enabled: !win.typing && backend.selectedId !== ""; onActivated: backend.selectDownload("") }
+    Shortcut { sequence: "Home"; enabled: !win.typing; onActivated: win.selectRelative(-99999) }
+    Shortcut { sequence: "End"; enabled: !win.typing; onActivated: win.selectRelative(99999) }
+    Shortcut { sequence: "PageUp"; enabled: !win.typing; onActivated: win.selectRelative(-8) }
+    Shortcut { sequence: "PageDown"; enabled: !win.typing; onActivated: win.selectRelative(8) }
+    Shortcut { sequence: "Ctrl+Shift+P"; enabled: !win.typing; onActivated: backend.pauseQueue() }
+    Shortcut { sequence: "Ctrl+Shift+R"; enabled: !win.typing; onActivated: backend.resumeQueue() }
+    Shortcut { sequence: "Ctrl+O"; enabled: !win.typing; onActivated: backend.openDownloadFolder() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: win.requestQuit() }
 
     // Intercept WM close requests (e.g. Hyprland Mod+Q):
@@ -307,26 +327,34 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: qsTr("%n download(s)", "", backend.totalCount)
+                                    text: qsTr("%n download(s)", "", backend.visibleCount)
                                           + (backend.activeCount > 0
                                              ? " · " + qsTr("%n active", "", backend.activeCount) : "")
+                                          + (backend.queuePaused ? " · " + qsTr("Queue paused") : "")
                                     color: theme.muted
                                     font.pixelSize: Math.max(10, theme.textSize - 1)
                                     elide: Text.ElideRight
                                 }
                             }
                             AppButton {
-                                visible: backend.completedCount > 0
+                                visible: backend.completedCount > 0 && backend.filter !== "history"
                                 text: qsTr("Clear completed")
                                 small: true
                                 ghost: true
                                 onClicked: backend.clearFinished()
                             }
+                            AppButton {
+                                visible: backend.filter === "history" && backend.stats.archived > 0
+                                text: qsTr("Delete history")
+                                small: true
+                                ghost: true
+                                onClicked: backend.purgeHistory()
+                            }
                             AppIconButton {
-                                visible: backend.activeCount > 0
-                                iconName: "pause"
-                                tip: qsTr("Pause all")
-                                onClicked: backend.pauseAll()
+                                visible: backend.queuePaused || backend.activeCount > 0 || backend.queuedCount > 0
+                                iconName: backend.queuePaused ? "play" : "pause"
+                                tip: backend.queuePaused ? qsTr("Resume queue") : qsTr("Pause queue")
+                                onClicked: backend.queuePaused ? backend.resumeQueue() : backend.pauseQueue()
                             }
                             AppIconButton {
                                 visible: backend.pausedCount > 0 || backend.failedCount > 0
@@ -370,10 +398,38 @@ ApplicationWindow {
                             anchors.rightMargin: 16
                             spacing: 12
                             Item { Layout.preferredWidth: 36; Layout.preferredHeight: 1 }
-                            Label { Layout.fillWidth: true; Layout.preferredWidth: 0; text: qsTr("NAME"); color: theme.muted; font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold }
-                            Label { Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight; text: qsTr("SIZE"); color: theme.muted; font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold }
-                            Label { Layout.preferredWidth: 148; text: qsTr("PROGRESS"); color: theme.muted; font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold }
-                            Label { Layout.preferredWidth: 76; horizontalAlignment: Text.AlignRight; text: qsTr("SPEED"); color: theme.muted; font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold }
+                            Label {
+                                Layout.fillWidth: true; Layout.preferredWidth: 0
+                                text: qsTr("NAME") + (backend.sortKey === "name" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                color: backend.sortKey === "name" ? theme.accent : theme.muted
+                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                TapHandler { onTapped: win.sortBy("name") }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            }
+                            Label {
+                                Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight
+                                text: qsTr("SIZE") + (backend.sortKey === "size" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                color: backend.sortKey === "size" ? theme.accent : theme.muted
+                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                TapHandler { onTapped: win.sortBy("size") }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            }
+                            Label {
+                                Layout.preferredWidth: 148
+                                text: qsTr("PROGRESS") + (backend.sortKey === "progress" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                color: backend.sortKey === "progress" ? theme.accent : theme.muted
+                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                TapHandler { onTapped: win.sortBy("progress") }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            }
+                            Label {
+                                Layout.preferredWidth: 76; horizontalAlignment: Text.AlignRight
+                                text: qsTr("SPEED") + (backend.sortKey === "speed" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                color: backend.sortKey === "speed" ? theme.accent : theme.muted
+                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                TapHandler { onTapped: win.sortBy("speed") }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            }
                             Item { Layout.preferredWidth: 68; Layout.preferredHeight: 1 }
                         }
                     }
@@ -432,6 +488,7 @@ ApplicationWindow {
                                     text: backend.filter === "failed" ? qsTr("No failures")
                                           : backend.filter === "completed" ? qsTr("Nothing finished yet")
                                           : backend.filter === "queued" ? qsTr("The queue is empty")
+                                          : backend.filter === "history" ? qsTr("History is empty")
                                           : backend.filter === "active" ? qsTr("Nothing downloading")
                                           : backend.category !== "all" ? qsTr("Nothing in %1 yet").arg(sidebar.categoryLabel(backend.category))
                                           : qsTr("Nothing downloading")
@@ -520,8 +577,33 @@ ApplicationWindow {
                             Item { Layout.fillWidth: true }
 
                             Label {
-                                visible: backend.settings.globalSpeedLimit > 0
-                                text: qsTr("Limit") + " " + Format.speed(backend.settings.globalSpeedLimit)
+                                visible: backend.scheduleBlocked
+                                text: backend.scheduleStatus
+                                color: theme.warning
+                                font.pixelSize: Math.max(10, theme.textSize - 1)
+                                font.weight: Font.Medium
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 220
+                            }
+                            Label {
+                                visible: backend.queuePaused
+                                text: qsTr("Queue paused")
+                                color: theme.warning
+                                font.pixelSize: Math.max(10, theme.textSize - 1)
+                                font.weight: Font.Medium
+                            }
+                            Label {
+                                visible: {
+                                    const limit = backend.settings.caronaMode
+                                                  ? backend.settings.caronaLimit
+                                                  : backend.settings.globalSpeedLimit
+                                    return limit > 0
+                                }
+                                text: qsTr("Limit") + " "
+                                      + Format.speed(backend.settings.caronaMode
+                                                     ? (backend.settings.caronaLimit || 0)
+                                                     : (backend.settings.globalSpeedLimit || 0))
+                                      + (backend.settings.caronaMode ? " · " + qsTr("Lane mode") : "")
                                 color: theme.warning
                                 font.pixelSize: Math.max(10, theme.textSize - 1)
                                 font.weight: Font.Medium

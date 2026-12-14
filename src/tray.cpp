@@ -35,6 +35,9 @@ Tray::Tray(Backend *backend, std::function<bool()> isWindowVisible, QObject *par
     m_menu.addSeparator();
     m_pauseAllAction = m_menu.addAction(QString());
     m_resumeAllAction = m_menu.addAction(QString());
+    m_openFolderAction = m_menu.addAction(QString());
+    m_caronaAction = m_menu.addAction(QString());
+    m_caronaAction->setCheckable(true);
     m_menu.addSeparator();
     m_quitAction = m_menu.addAction(QString());
 
@@ -47,6 +50,14 @@ Tray::Tray(Backend *backend, std::function<bool()> isWindowVisible, QObject *par
     connect(m_resumeAllAction, &QAction::triggered, this, [this] {
         if (m_backend)
             m_backend->resumeAll();
+    });
+    connect(m_openFolderAction, &QAction::triggered, this, [this] {
+        if (m_backend)
+            m_backend->openDownloadFolder();
+    });
+    connect(m_caronaAction, &QAction::triggered, this, [this](bool checked) {
+        if (m_backend)
+            m_backend->setCaronaMode(checked);
     });
     connect(m_quitAction, &QAction::triggered, this, &Tray::quitRequested);
 
@@ -79,6 +90,8 @@ void Tray::retranslate() {
     m_newAction->setText(tr("New download"));
     m_pauseAllAction->setText(tr("Pause all"));
     m_resumeAllAction->setText(tr("Resume all"));
+    m_openFolderAction->setText(tr("Open downloads folder"));
+    m_caronaAction->setText(tr("Lane mode"));
     m_quitAction->setText(tr("Quit"));
 }
 
@@ -88,8 +101,10 @@ void Tray::updateMenuState() {
     const bool visible = m_isWindowVisible && m_isWindowVisible();
     m_toggleAction->setText(visible ? tr("Hide Cascade") : tr("Show Cascade"));
     if (m_backend) {
-        m_pauseAllAction->setEnabled(m_backend->activeCount() > 0);
-        m_resumeAllAction->setEnabled(m_backend->pausedCount() > 0 || m_backend->failedCount() > 0);
+        m_pauseAllAction->setEnabled(m_backend->activeCount() > 0 || m_backend->queuedCount() > 0);
+        m_resumeAllAction->setEnabled(m_backend->pausedCount() > 0 || m_backend->failedCount() > 0
+                                      || m_backend->queuePaused());
+        m_caronaAction->setChecked(m_backend->caronaMode());
     }
 }
 

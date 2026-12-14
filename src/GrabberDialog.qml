@@ -18,6 +18,7 @@ AppDialog {
     property string current: ""
     property string errorText: ""
     property string detectedProvider: ""
+    property bool saveInSubfolder: false
     property var rawItems: []
     readonly property bool isProviderUrl: urlField.text.trim() !== "" && backend.isFolderUrl(urlField.text)
 
@@ -33,6 +34,7 @@ AppDialog {
         current = ""
         errorText = ""
         detectedProvider = ""
+        saveInSubfolder = false
         packageField.text = ""
         filterField.text = ""
     }
@@ -107,7 +109,7 @@ AppDialog {
             dialog.detectedProvider = provider || ""
             if (packageName && packageName !== "") {
                 packageField.text = packageName
-                subfolderSwitch.checked = true
+                dialog.saveInSubfolder = true
             }
             for (let i = 0; i < list.length; ++i) {
                 const it = list[i]
@@ -190,6 +192,7 @@ AppDialog {
             }
             AppComboBox {
                 id: depthBox
+                onActivated: function(idx) { currentIndex = idx }
                 Layout.fillWidth: true
                 model: [qsTr("This page only"), qsTr("One level"), qsTr("Two levels"), qsTr("Three levels")]
                 currentIndex: 0
@@ -209,6 +212,7 @@ AppDialog {
                 Layout.fillWidth: true
                 checked: true
                 text: qsTr("Stay on this host")
+                onToggled: function(checked) { sameHost.checked = checked }
             }
         }
     }
@@ -239,13 +243,14 @@ AppDialog {
         AppSwitch {
             id: subfolderSwitch
             text: qsTr("Save in subfolder")
-            checked: packageField.text !== ""
+            checked: dialog.saveInSubfolder
+            onToggled: function(checked) { dialog.saveInSubfolder = checked }
         }
         AppTextField {
             id: packageField
             Layout.fillWidth: true
             compact: true
-            enabled: subfolderSwitch.checked
+            enabled: dialog.saveInSubfolder
             placeholderText: qsTr("Folder name")
         }
     }
@@ -411,7 +416,7 @@ AppDialog {
                 list.push(full)
             }
         }
-        backend.addGrabResults(list, subfolderSwitch.checked ? packageField.text.trim() : "")
+        backend.addGrabResults(list, dialog.saveInSubfolder ? packageField.text.trim() : "")
         backend.cancelGrab()
     }
 }

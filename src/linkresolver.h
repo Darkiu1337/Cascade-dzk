@@ -107,6 +107,7 @@ private:
     QString m_provider;
     QString m_packageName;
     QString m_cookies;
+    QString m_cookieHost;
     QList<FileEntry> m_items;
     QSet<QString> m_seenUrls;
     QList<QPointer<QNetworkReply>> m_inflight;

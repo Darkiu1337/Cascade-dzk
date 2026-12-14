@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QDBusUnixFileDescriptor>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -50,6 +51,15 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(bool grabbing READ grabbing NOTIFY grabbingChanged)
     Q_PROPERTY(bool ytDlpAvailable READ ytDlpAvailable CONSTANT)
     Q_PROPERTY(bool ffmpegAvailable READ ffmpegAvailable CONSTANT)
+    Q_PROPERTY(int visibleCount READ visibleCount NOTIFY filterChanged)
+    Q_PROPERTY(bool queuePaused READ queuePaused NOTIFY queueChanged)
+    Q_PROPERTY(bool scheduleBlocked READ scheduleBlocked NOTIFY scheduleChanged)
+    Q_PROPERTY(QString scheduleStatus READ scheduleStatus NOTIFY scheduleChanged)
+    Q_PROPERTY(QString sortKey READ sortKey NOTIFY filterChanged)
+    Q_PROPERTY(bool sortDescending READ sortDescending NOTIFY filterChanged)
+    Q_PROPERTY(QVariantMap stats READ stats NOTIFY countsChanged)
+    Q_PROPERTY(bool caronaMode READ caronaMode NOTIFY settingsChanged)
+    Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY settingsChanged)
 
 public:
     enum Roles {
@@ -73,13 +83,18 @@ public:
         AddedRole,
         FinishedRole,
         ResumableRole,
-        PausedRole
+        PausedRole,
+        PriorityRole,
+        PackageRole,
+        ChecksumStatusRole,
+        ArchivedRole,
+        ExtractedRole
     };
 
     explicit Backend(QObject *parent = nullptr);
     ~Backend() override;
 
-    int totalCount() const { return m_order.size(); }
+    int totalCount() const;
     int activeCount() const;
     int queuedCount() const;
     int completedCount() const;
@@ -103,6 +118,15 @@ public:
     bool grabbing() const { return m_grabActive; }
     bool ytDlpAvailable() const;
     bool ffmpegAvailable() const;
+    int visibleCount() const { return m_visible.size(); }
+    bool queuePaused() const { return m_queuePaused; }
+    bool scheduleBlocked() const { return m_scheduleBlocked; }
+    QString scheduleStatus() const { return m_scheduleStatus; }
+    QString sortKey() const { return m_sortKey; }
+    bool sortDescending() const { return m_sortDescending; }
+    QVariantMap stats() const;
+    bool caronaMode() const;
+    bool reducedMotion() const;
 
     // QAbstractListModel
     int rowCount(const QModelIndex &parent = {}) const override;
@@ -110,7 +134,8 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     Q_INVOKABLE QString addDownload(const QVariantMap &fields);
-    Q_INVOKABLE int addBatchText(const QString &text, const QString &saveDir = {});
+    Q_INVOKABLE int addBatchText(const QString &text, const QString &saveDir = {},
+                                 bool start = true, int connections = 0);
     Q_INVOKABLE int addBatchItems(const QVariantList &items);
     Q_INVOKABLE QString addVideoDownload(const QVariantMap &fields);
     Q_INVOKABLE QString acceptDownload(const QVariantMap &fields);
@@ -121,6 +146,21 @@ public:
     Q_INVOKABLE void restartDownload(const QString &id);
     Q_INVOKABLE void setDownloadConnections(const QString &id, int connections);
     Q_INVOKABLE void setDownloadSpeedLimit(const QString &id, qint64 bytesPerSecond);
+    Q_INVOKABLE void setDownloadPriority(const QString &id, int priority);
+    Q_INVOKABLE void moveDownload(const QString &id, int delta);
+    Q_INVOKABLE void pauseQueue();
+    Q_INVOKABLE void resumeQueue();
+    Q_INVOKABLE void verifyDownload(const QString &id);
+    Q_INVOKABLE void refreshDownloadUrl(const QString &id, const QString &url, const QString &cookies = {});
+    Q_INVOKABLE void redownloadDownload(const QString &id);
+    Q_INVOKABLE void extractDownload(const QString &id);
+    Q_INVOKABLE void setCaronaMode(bool enabled);
+    Q_INVOKABLE QString exportQueue(const QString &path = {});
+    Q_INVOKABLE int importQueue(const QString &path = {});
+    Q_INVOKABLE void purgeHistory();
+    Q_INVOKABLE void setSort(const QString &key, bool descending);
+    Q_INVOKABLE void refreshCookies(const QString &id, const QString &cookies, const QString &finalUrlCookies = {});
+    Q_INVOKABLE void setDownloadExtractAfter(const QString &id, bool enabled);
     Q_INVOKABLE bool isVideoSiteUrl(const QString &url) const;
     Q_INVOKABLE bool isFolderUrl(const QString &url) const;
     Q_INVOKABLE QString folderProvider(const QString &url) const;
@@ -159,9 +199,11 @@ public:
     Q_INVOKABLE QString resolveDuplicate(const QString &action, const QString &customName = {});
     Q_INVOKABLE void dismissDuplicate();
     Q_INVOKABLE QVariantMap pendingDuplicate() const { return m_pendingDuplicateInfo; }
+    Q_INVOKABLE QString handleCommand(const QString &command, const QVariantMap &args = {});
     void setThemeTokens(const QVariantMap &tokens);
 
     static QJsonObject parseVideoJson(const QByteArray &json);
+    static QString instanceServerName();
 
 signals:
     void countsChanged();
@@ -183,7 +225,10 @@ signals:
     void grabProgress(int pages, int found, const QString &current);
     void grabFinished(const QVariantList &urls, const QString &packageName, const QString &provider);
     void grabFailed(const QString &message);
+    void queueChanged();
+    void scheduleChanged();
     void showRequested();
+    void newDownloadRequested();
     void openPage(const QString &page);
     void folderChosen(const QUrl &folder);
     void folderChoiceFailed(const QString &message);
@@ -220,10 +265,31 @@ private:
         QString cookies;
         QString finalUrlCookies;
         QStringList headers;
+        QStringList mirrors;
+        QString packageId;
+        QString packageName;
+        QString checksumAlgo;
+        QString checksumExpected;
+        QString checksumActual;
+        QString checksumStatus = QStringLiteral("none");
+        QString errorCode;
+        QString subtitles;
+        QString audioTrack;
+        QString playlistItems;
+        QString pageUrl;
+        QString archiveId;
         QJsonArray segments;
         double speed = 0;
         qint64 eta = -1;
         int activeConnections = 0;
+        int priority = 1;
+        int retryCount = 0;
+        bool archived = false;
+        bool extracted = false;
+        bool playlist = false;
+        bool playlistNewOnly = false;
+        bool extractAfter = false;
+        bool incognito = false;
         QList<double> speedHistory;
     };
 
@@ -249,7 +315,7 @@ private:
     void handleIpc(const QJsonObject &message, IpcServer::Reply reply);
     QVariantMap captureSettings() const;
     void runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
-                       std::function<void(const QJsonObject &)> done);
+                       std::function<void(const QJsonObject &)> done, bool flatPlaylist = false);
     void runStreamProbe(const QString &url, const QJsonObject &message, IpcServer::Reply reply);
     void sendDesktopNotification(const QString &title, const QString &body);
     void fetchNextGrab();
@@ -262,6 +328,15 @@ private:
     const Record *record(const QString &id) const;
     void markState(Record &record, const QString &status, const QString &error = {});
     void notify(const QString &message, const QString &kind = QStringLiteral("info"));
+    void verifyFileAsync(const QString &id, const QString &path, const QString &algo, const QString &expected);
+    void scheduleRetry(const QString &id, const QString &errorCode);
+    void applyNetworkProxy();
+    void applyEffectiveLimit();
+    void updateSleepInhibitor();
+    void runPostActions();
+    bool extractArchive(const QString &archivePath, const QString &destination, QString *error = nullptr);
+    QString hostForRule(const QString &url) const;
+    QVariantMap siteRuleFor(const QString &url) const;
 
     QHash<QString, Record> m_records;
     QList<QString> m_order;
@@ -292,7 +367,20 @@ private:
     QTimer m_clipboardTimer;
     QTimer m_scheduleTimer;
     QSet<QString> m_schedulePaused;
+    QSet<QString> m_queuePausedIds;
     bool m_scheduleBlocked = false;
+    QString m_scheduleStatus;
+    bool m_queuePaused = false;
+    QString m_sortKey = QStringLiteral("added");
+    bool m_sortDescending = true;
+    QDBusUnixFileDescriptor m_inhibitFd;
+    bool m_inhibitRequested = false;
+    bool m_inhibitPending = false;
+    QString m_extensionVersion;
+    QString m_extensionInstallType;
+    bool m_postActionRunning = false;
+    bool m_postActionArmed = false;
+    QSet<QString> m_extractingIds;
     QString m_lastClipboard;
     QHash<QString, QVariantList> m_liveSegments;
     qint64 m_lastHello = 0;
@@ -314,5 +402,6 @@ private:
     int m_grabPages = 0;
     int m_grabMaxPages = 200;
     bool m_grabActive = false;
+    bool m_grabFromBrowser = false;
     bool m_grabSameHost = true;
 };

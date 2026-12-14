@@ -39,6 +39,8 @@ class Theme : public QObject {
     Q_PROPERTY(int radiusSm READ radiusSm NOTIFY changed)
     Q_PROPERTY(int radiusLg READ radiusLg NOTIFY changed)
     Q_PROPERTY(int textSize READ textSize NOTIFY changed)
+    Q_PROPERTY(qreal fontScale READ fontScale WRITE setFontScale NOTIFY changed)
+    Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY changed)
     Q_PROPERTY(QString uiFont READ uiFont CONSTANT)
     Q_PROPERTY(QString monoFont READ monoFont CONSTANT)
 
@@ -74,7 +76,11 @@ public:
     int radius() const { return m_effectiveRadius; }
     int radiusSm() const { return m_radiusSm; }
     int radiusLg() const { return m_radiusLg; }
-    int textSize() const { return m_textSize; }
+    int textSize() const { return qMax(8, qRound(m_textSize * m_fontScale)); }
+    qreal fontScale() const { return m_fontScale; }
+    void setFontScale(qreal scale);
+    bool reducedMotion() const { return m_reducedMotion; }
+    void setReducedMotion(bool reduced);
     QString uiFont() const { return m_uiFont; }
     QString monoFont() const { return m_monoFont; }
 
@@ -128,6 +134,8 @@ private:
     int m_radiusSm = 0;
     int m_radiusLg = 0;
     int m_textSize = 12;
+    qreal m_fontScale = 1.0;
+    bool m_reducedMotion = false;
     QString m_uiFont;
     QString m_monoFont;
     bool m_roundingAgain = false;

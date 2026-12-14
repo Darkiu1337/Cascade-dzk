@@ -169,6 +169,37 @@ AppDialog {
                 }
             }
 
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: qsTr("Text scale"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.Medium }
+                        Label { text: Math.round((backend.settings.fontScale || 1.0) * 100) + "%"; color: theme.accent; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
+                    }
+                    Slider {
+                        Layout.fillWidth: true
+                        from: 0.85; to: 1.4; stepSize: 0.05
+                        value: backend.settings.fontScale || 1.0
+                        Material.accent: theme.accent
+                        onMoved: backend.setSetting("fontScale", Math.round(value * 100) / 100)
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 220
+                    spacing: 4
+                    AppSwitch {
+                        Layout.fillWidth: true
+                        text: qsTr("Reduce motion")
+                        checked: backend.settings.reducedMotion || false
+                        onToggled: backend.setSetting("reducedMotion", checked)
+                    }
+                }
+            }
+
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
             AppSwitch {
@@ -188,6 +219,62 @@ AppDialog {
                 text: qsTr("Resume interrupted downloads at startup")
                 checked: backend.settings.autoResume
                 onToggled: backend.setSetting("autoResume", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Retry transient failures automatically")
+                checked: backend.settings.autoRetry !== undefined ? backend.settings.autoRetry : true
+                onToggled: backend.setSetting("autoRetry", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Extract archives automatically after download")
+                checked: backend.settings.extractAfterDownload || false
+                onToggled: backend.setSetting("extractAfterDownload", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Keep the system awake while downloading")
+                checked: backend.settings.inhibitSleep !== undefined ? backend.settings.inhibitSleep : true
+                onToggled: backend.setSetting("inhibitSleep", checked)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Keep archived history (days, 0 = forever)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        Layout.fillWidth: true
+                        compact: true
+                        text: backend.settings.historyRetentionDays !== undefined ? backend.settings.historyRetentionDays : 0
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: backend.setSetting("historyRetentionDays", Math.max(0, parseInt(text || "0") || 0))
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Lane mode limit (KiB/s)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        Layout.fillWidth: true
+                        compact: true
+                        text: Math.round((backend.settings.caronaLimit || 204800) / 1024)
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: backend.setSetting("caronaLimit", Math.max(16, parseInt(text || "200") || 200) * 1024)
+                    }
+                }
+                ColumnLayout {
+                    Layout.preferredWidth: 200
+                    spacing: 4
+                    AppSwitch {
+                        Layout.fillWidth: true
+                        text: qsTr("Lane mode")
+                        checked: backend.settings.caronaMode || false
+                        onToggled: backend.setCaronaMode(checked)
+                    }
+                }
             }
             AppSwitch {
                 Layout.fillWidth: true
@@ -312,6 +399,12 @@ AppDialog {
                     }
                 }
             }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Discard cookies and auth headers when a download finishes")
+                checked: backend.settings.clearCookiesOnComplete !== undefined ? backend.settings.clearCookiesOnComplete : true
+                onToggled: backend.setSetting("clearCookiesOnComplete", checked)
+            }
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
@@ -361,6 +454,71 @@ AppDialog {
                 }
             }
 
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label { text: qsTr("Site rules (host connections speedKiB [max])"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 58
+                    radius: theme.radiusSm
+                    color: siteRulesArea.activeFocus ? theme.background : theme.surfaceRaised
+                    border.width: 1
+                    border.color: siteRulesArea.activeFocus ? theme.accent : theme.border
+                    ScrollView {
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        TextArea {
+                            id: siteRulesArea
+                            color: theme.foreground
+                            placeholderText: "example.com 2 512 1"
+                            placeholderTextColor: theme.muted
+                            selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)
+                            selectedTextColor: theme.foreground
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.family: theme.monoFont
+                            wrapMode: TextArea.Wrap
+                            background: null
+                            text: backend.settings.siteRules || ""
+                            onActiveFocusChanged: if (!activeFocus) backend.setSetting("siteRules", text)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.preferredWidth: 180
+                    spacing: 6
+                    Label { text: qsTr("When the queue finishes"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        property var modes: ["none", "suspend", "poweroff", "command"]
+                        model: [qsTr("Do nothing"), qsTr("Suspend"), qsTr("Power off"), qsTr("Run a command")]
+                        currentIndex: {
+                            const idx = modes.indexOf(backend.settings.postAction || "none")
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(idx) { backend.setSetting("postAction", modes[idx]) }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Command (arguments allowed, no shell)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        Layout.fillWidth: true
+                        compact: true
+                        enabled: (backend.settings.postAction || "none") === "command"
+                        text: backend.settings.postCommand || ""
+                        placeholderText: "/usr/bin/notify-send Done"
+                        onEditingFinished: backend.setSetting("postCommand", text.trim())
+                    }
+                }
+            }
+
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
             AppSwitch {
@@ -403,6 +561,34 @@ AppDialog {
                     }
                 }
                 Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label { text: qsTr("Days"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                AppTextField {
+                    Layout.preferredWidth: 150
+                    compact: true
+                    text: backend.settings.scheduleDays || "1,2,3,4,5,6,7"
+                    enabled: backend.settings.scheduleEnabled
+                    placeholderText: "1,2,3,4,5"
+                    onEditingFinished: backend.setSetting("scheduleDays", text.trim())
+                }
+                Label { text: qsTr("Windows"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                AppTextField {
+                    Layout.fillWidth: true
+                    compact: true
+                    text: backend.settings.scheduleWindows || ""
+                    enabled: backend.settings.scheduleEnabled
+                    placeholderText: "22:00-06:00; 12:00-13:00"
+                    onEditingFinished: backend.setSetting("scheduleWindows", text.trim())
+                }
+            }
+            Label {
+                visible: backend.scheduleBlocked
+                text: backend.scheduleStatus
+                color: theme.warning
+                font.pixelSize: Math.max(10, theme.textSize - 1)
             }
             Item { Layout.fillHeight: true }
         }
@@ -746,6 +932,41 @@ AppDialog {
                 text: "Qt Quick · libcurl · yt-dlp · MIT"
                 color: theme.muted
                 font.pixelSize: Math.max(10, theme.textSize - 1)
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+            Label {
+                text: qsTr("Local statistics")
+                color: theme.foreground
+                font.pixelSize: theme.textSize
+                font.weight: Font.DemiBold
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 18
+                rowSpacing: 6
+                Label { text: qsTr("Completed downloads"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                Label { text: (backend.stats.completed || 0) + ""; color: theme.foreground; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.DemiBold }
+                Label { text: qsTr("Archived history"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                Label { text: (backend.stats.archived || 0) + ""; color: theme.foreground; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.DemiBold }
+                Label { text: qsTr("Total downloaded"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
+                Label { text: backend.humanSize(backend.stats.totalBytes || 0); color: theme.foreground; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.DemiBold }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                AppButton {
+                    text: qsTr("Export queue…")
+                    small: true
+                    iconName: "external"
+                    onClicked: backend.exportQueue()
+                }
+                AppButton {
+                    text: qsTr("Import queue…")
+                    small: true
+                    iconName: "download"
+                    onClicked: backend.importQueue()
+                }
             }
             Item { Layout.fillHeight: true }
         }

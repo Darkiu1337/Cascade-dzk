@@ -240,6 +240,21 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
     return palette;
 }
 
+void Theme::setFontScale(qreal scale) {
+    const qreal normalized = qBound<qreal>(0.85, scale, 1.4);
+    if (qFuzzyCompare(m_fontScale, normalized))
+        return;
+    m_fontScale = normalized;
+    emit changed();
+}
+
+void Theme::setReducedMotion(bool reduced) {
+    if (m_reducedMotion == reduced)
+        return;
+    m_reducedMotion = reduced;
+    emit changed();
+}
+
 int Theme::readShellBaseSize(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))

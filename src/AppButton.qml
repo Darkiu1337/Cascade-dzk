@@ -18,6 +18,27 @@ Item {
     implicitHeight: small ? 28 : 32
     implicitWidth: Math.max(small ? 28 : 34, contentRow.implicitWidth + (small ? 20 : 26))
     opacity: enabled ? 1.0 : 0.42
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.Button
+    Accessible.name: control.text !== "" ? control.text : control.tip
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+            if (control.enabled)
+                control.clicked()
+            event.accepted = true
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: theme.radiusSm + 2
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: control.activeFocus
+        z: 5
+    }
 
     Rectangle {
         anchors.fill: parent

@@ -33,9 +33,11 @@ Popup {
     Overlay.modal: Rectangle { color: theme.scrim }
 
     enter: Transition {
+        enabled: !theme.reducedMotion
         NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 85; easing.type: Easing.OutCubic }
     }
     exit: Transition {
+        enabled: !theme.reducedMotion
         NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 }
     }
 
@@ -54,13 +56,7 @@ Popup {
             anchors.rightMargin: theme.radiusLg
             height: 2
             radius: 1
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 0.12; color: theme.accent }
-                GradientStop { position: 0.88; color: theme.accentSecondary }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
+            color: theme.accent
         }
     }
 

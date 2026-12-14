@@ -36,5 +36,7 @@ private:
     QAction *m_newAction = nullptr;
     QAction *m_pauseAllAction = nullptr;
     QAction *m_resumeAllAction = nullptr;
+    QAction *m_openFolderAction = nullptr;
+    QAction *m_caronaAction = nullptr;
     QAction *m_quitAction = nullptr;
 };

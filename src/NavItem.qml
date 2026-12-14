@@ -13,6 +13,30 @@ Item {
 
     implicitHeight: 34
     implicitWidth: parent ? parent.width : 200
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.Button
+    Accessible.name: root.label
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+            if (root.enabled)
+                root.clicked()
+            event.accepted = true
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        anchors.topMargin: -1
+        anchors.bottomMargin: -1
+        radius: theme.radiusSm + 1
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: root.activeFocus
+        z: 5
+    }
 
     Rectangle {
         anchors.fill: parent

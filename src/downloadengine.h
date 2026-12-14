@@ -38,6 +38,12 @@ struct DownloadSpec {
     QString etag;
     QString lastModified;
     QStringList headers;
+    QStringList mirrors;
+    QString subtitles;
+    QString audioTrack;
+    QString playlistItems;
+    bool playlist = false;
+    bool playlistNewOnly = false;
     QString videoFormat;
     QString videoTitle;
     QString videoContainer = QStringLiteral("mp4");
@@ -86,6 +92,7 @@ signals:
     void segments(const QString &id, const QVariantList &segments, int active);
     void completed(const QString &id, const QString &path, qint64 size);
     void failed(const QString &id, const QString &error);
+    void failedWithCode(const QString &id, const QString &error, const QString &code);
 
 private:
     struct Segment {
@@ -154,6 +161,8 @@ private:
         bool finishing = false;
         bool fsyncPending = false;
         bool disableRanges = false;
+        bool sawThrottle = false;
+        int mirrorCursor = 0;
         qint64 lastFsync = 0;
         double limitTokens = 0;
     };
@@ -164,6 +173,8 @@ private:
     void startJob(Job *job);
     void startProbe(Job *job, bool withRange = true);
     void startVideo(Job *job);
+    QString targetFor(const Job *job) const;
+    bool rotateMirror(Job *job);
     QString cookiesForUrl(const Job *job, const QString &targetUrl) const;
     void prepareFile(Job *job, bool resume);
     void beginSegments(Job *job);
@@ -172,7 +183,7 @@ private:
     void finishLimb(Job *job, Limb *limb, CURLcode result);
     void dropLimb(Job *job, Limb *limb);
     void finishJob(Job *job);
-    void failJob(Job *job, const QString &message);
+    void failJob(Job *job, const QString &message, const QString &code = {});
     void removeJob(Job *job);
     void emitProgress(Job *job);
     void refillLimitBuckets();

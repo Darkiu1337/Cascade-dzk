@@ -21,6 +21,8 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <memory>
+#include <thread>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -138,55 +140,6 @@ int timeoutForType(const QString &type) {
     return 20000;
 }
 
-struct PostResult {
-    QJsonObject object;
-    QString error;
-    bool unreachable = false;
-    bool timedOut = false;
-};
-
-PostResult post(QNetworkAccessManager &manager, const Ipc &ipc, const QByteArray &body, int timeoutMs) {
-    PostResult res;
-    QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/v1/message").arg(ipc.port)));
-    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    request.setRawHeader("Authorization", "Bearer " + ipc.token.toLatin1());
-    request.setTransferTimeout(timeoutMs);
-    QNetworkReply *reply = manager.post(request, body);
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    timer.start(timeoutMs + 500);
-    loop.exec();
-    if (!reply->isFinished()) {
-        reply->abort();
-        reply->deleteLater();
-        res.error = QStringLiteral("timeout");
-        res.timedOut = true;
-        return res;
-    }
-    const QByteArray payload = reply->readAll();
-    const QNetworkReply::NetworkError netErr = reply->error();
-    const QString errStr = reply->errorString();
-    reply->deleteLater();
-
-    if (netErr != QNetworkReply::NoError && payload.isEmpty()) {
-        res.error = errStr;
-        res.timedOut = (netErr == QNetworkReply::TimeoutError || netErr == QNetworkReply::OperationCanceledError);
-        res.unreachable = !res.timedOut;
-        return res;
-    }
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        res.error = QStringLiteral("the app sent an invalid reply");
-        return res;
-    }
-    res.object = document.object();
-    return res;
-}
-
 bool launchApp() {
     QString executable = QCoreApplication::applicationDirPath() + QStringLiteral("/cascade");
     if (!QFileInfo::exists(executable))
@@ -207,23 +160,184 @@ bool launchApp() {
     return process.startDetached();
 }
 
-bool waitForApp(Ipc *ipc, const QString &staleToken, int milliseconds) {
-    QElapsedTimer timer;
-    timer.start();
-    while (timer.elapsed() < milliseconds) {
-        const Ipc candidate = readIpc();
-        if (candidate.valid && (staleToken.isEmpty() || candidate.token != staleToken)) {
-            *ipc = candidate;
-            return true;
-        }
-#ifdef Q_OS_UNIX
-        usleep(100 * 1000);
-#else
-        Sleep(100);
-#endif
+class Host : public QObject {
+public:
+    Host() {
+        m_manager.setProxy(QNetworkProxy::NoProxy);
+        m_launchTimer.setInterval(100);
+        connect(&m_launchTimer, &QTimer::timeout, this, [this] { pollLaunch(); });
     }
-    return false;
-}
+
+    void handleMessage(const QJsonObject &message) {
+        const QJsonValue id = message.value(QStringLiteral("id"));
+        const QString type = message.value(QStringLiteral("type")).toString();
+        ++m_pending;
+        if (type == QStringLiteral("hostPing")) {
+            QJsonObject reply;
+            reply.insert(QStringLiteral("ok"), true);
+            QJsonObject host;
+            host.insert(QStringLiteral("version"), QCoreApplication::applicationVersion());
+            host.insert(QStringLiteral("dataDir"), dataDirectory());
+            reply.insert(QStringLiteral("host"), host);
+            finish(id, reply);
+            return;
+        }
+        auto req = QSharedPointer<Request>::create();
+        req->id = id;
+        req->type = type;
+        req->body = QJsonDocument(message).toJson(QJsonDocument::Compact);
+        req->timeoutMs = timeoutForType(type);
+        req->noLaunch = message.value(QStringLiteral("noLaunch")).toBool(false);
+        send(req, false);
+    }
+
+    void readerClosed() {
+        m_readerClosed = true;
+        if (m_pending == 0)
+            QCoreApplication::quit();
+    }
+
+private:
+    struct Request {
+        QJsonValue id;
+        QString type;
+        QByteArray body;
+        int timeoutMs = 20000;
+        bool noLaunch = false;
+        bool launched = false;
+        QString staleToken;
+    };
+
+    void send(const QSharedPointer<Request> &req, bool afterLaunch) {
+        Ipc ipc = readIpc();
+        if (!ipc.valid) {
+            if (!afterLaunch && !req->noLaunch) {
+                req->launched = true;
+                beginLaunch(req);
+                return;
+            }
+            finishError(req, QStringLiteral("app_unreachable"),
+                        QStringLiteral("Cascade is not running"));
+            return;
+        }
+        if (!afterLaunch && ipc.valid)
+            req->staleToken = ipc.token;
+        const int timeoutMs = afterLaunch ? qMax(req->timeoutMs, 20000) : req->timeoutMs;
+        QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/v1/message").arg(ipc.port)));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        request.setRawHeader("Authorization", "Bearer " + ipc.token.toLatin1());
+        request.setTransferTimeout(timeoutMs);
+        QNetworkReply *reply = m_manager.post(request, req->body);
+        auto *timer = new QTimer(reply);
+        timer->setSingleShot(true);
+        timer->setInterval(timeoutMs + 500);
+        connect(timer, &QTimer::timeout, reply, [reply] {
+            if (reply->isRunning())
+                reply->abort();
+        });
+        timer->start();
+        connect(reply, &QNetworkReply::finished, this, [this, reply, req, afterLaunch] {
+            const QByteArray payload = reply->readAll();
+            const QNetworkReply::NetworkError netErr = reply->error();
+            const QString errStr = reply->errorString();
+            const bool wasRunning = reply->isRunning();
+            Q_UNUSED(wasRunning);
+            reply->deleteLater();
+            if (netErr != QNetworkReply::NoError && payload.isEmpty()) {
+                const bool timedOut = netErr == QNetworkReply::TimeoutError
+                                      || netErr == QNetworkReply::OperationCanceledError;
+                if (!timedOut && !afterLaunch && !req->noLaunch && !req->launched) {
+                    req->launched = true;
+                    beginLaunch(req);
+                    return;
+                }
+                finishError(req, timedOut ? QStringLiteral("timeout") : QStringLiteral("app_unreachable"),
+                            errStr.isEmpty() ? QStringLiteral("Cascade is not running") : errStr);
+                return;
+            }
+            QJsonParseError parseError;
+            const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
+            if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+                finish(idOr(req), errorReply(QStringLiteral("bad_reply"),
+                                             QStringLiteral("the app sent an invalid reply")));
+                return;
+            }
+            finish(idOr(req), document.object());
+        });
+    }
+
+    static QJsonValue idOr(const QSharedPointer<Request> &req) { return req->id; }
+
+    void beginLaunch(const QSharedPointer<Request> &req) {
+        m_waiting.append(req);
+        if (m_launching)
+            return;
+        if (!launchApp()) {
+            const QList<QSharedPointer<Request>> waiting = m_waiting;
+            m_waiting.clear();
+            for (const auto &pending : waiting)
+                finishError(pending, QStringLiteral("app_unreachable"),
+                            QStringLiteral("Cascade could not be started"));
+            return;
+        }
+        m_launching = true;
+        m_launchTimer.start();
+        m_launchElapsed.start();
+    }
+
+    void pollLaunch() {
+        if (m_waiting.isEmpty()) {
+            m_launchTimer.stop();
+            m_launching = false;
+            return;
+        }
+        const Ipc ipc = readIpc();
+        if (ipc.valid) {
+            const QList<QSharedPointer<Request>> waiting = m_waiting;
+            m_waiting.clear();
+            m_launchTimer.stop();
+            m_launching = false;
+            for (const auto &req : waiting) {
+                if (req->staleToken.isEmpty() || ipc.token != req->staleToken)
+                    send(req, true);
+                else
+                    beginLaunch(req);
+            }
+            return;
+        }
+        if (m_launchElapsed.elapsed() >= kLaunchWaitMs) {
+            const QList<QSharedPointer<Request>> waiting = m_waiting;
+            m_waiting.clear();
+            m_launchTimer.stop();
+            m_launching = false;
+            for (const auto &req : waiting)
+                finishError(req, QStringLiteral("app_unreachable"),
+                            QStringLiteral("Cascade did not start in time"));
+        }
+    }
+
+    void finish(const QJsonValue &id, QJsonObject reply) {
+        if (!id.isUndefined() && !reply.contains(QStringLiteral("id")))
+            reply.insert(QStringLiteral("id"), id);
+        writeMessage(reply);
+        if (m_pending > 0)
+            --m_pending;
+        if (m_pending == 0 && m_readerClosed)
+            QCoreApplication::quit();
+    }
+
+    void finishError(const QSharedPointer<Request> &req, const QString &code, const QString &message) {
+        finish(req->id, errorReply(code, message));
+    }
+
+    QNetworkAccessManager m_manager;
+    QTimer m_launchTimer;
+    QElapsedTimer m_launchElapsed;
+    QList<QSharedPointer<Request>> m_waiting;
+    bool m_launching = false;
+    int m_pending = 0;
+    bool m_readerClosed = false;
+};
 
 } // namespace
 
@@ -232,53 +346,19 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("cascade-native-host"));
     app.setApplicationVersion(QStringLiteral("1.0.0"));
 
-    // Always talk directly to 127.0.0.1, ignoring HTTP_PROXY / system proxy env vars.
-    QNetworkAccessManager manager;
-    manager.setProxy(QNetworkProxy::NoProxy);
-
-    while (true) {
-        const QJsonObject message = readMessage();
-        if (message.isEmpty())
-            break;
-        const QJsonValue id = message.value(QStringLiteral("id"));
-        const QString type = message.value(QStringLiteral("type")).toString();
-
-        QJsonObject reply;
-        if (type == QStringLiteral("hostPing")) {
-            reply.insert(QStringLiteral("ok"), true);
-            QJsonObject host;
-            host.insert(QStringLiteral("version"), app.applicationVersion());
-            host.insert(QStringLiteral("dataDir"), dataDirectory());
-            reply.insert(QStringLiteral("host"), host);
-        } else {
-            const bool noLaunch = message.value(QStringLiteral("noLaunch")).toBool(false);
-            const QByteArray body = QJsonDocument(message).toJson(QJsonDocument::Compact);
-            const int timeoutMs = timeoutForType(type);
-            Ipc ipc = readIpc();
-            PostResult res;
-            QString staleToken;
-            if (ipc.valid) {
-                res = post(manager, ipc, body, timeoutMs);
-                if (res.unreachable)
-                    staleToken = ipc.token;
-            } else {
-                res.unreachable = true;
-            }
-            if (res.object.isEmpty() && res.unreachable && !noLaunch) {
-                if (launchApp() && waitForApp(&ipc, staleToken, kLaunchWaitMs)) {
-                    res = post(manager, ipc, body, qMax(timeoutMs, 20000));
-                }
-            }
-            if (res.object.isEmpty()) {
-                const QString code = res.timedOut ? QStringLiteral("timeout") : QStringLiteral("app_unreachable");
-                reply = errorReply(code, res.error.isEmpty() ? QStringLiteral("Cascade is not running") : res.error);
-            } else {
-                reply = res.object;
-            }
+    Host host;
+    std::thread reader([&host] {
+        while (true) {
+            const QJsonObject message = readMessage();
+            if (message.isEmpty())
+                break;
+            QMetaObject::invokeMethod(&host, [&host, message] { host.handleMessage(message); },
+                                      Qt::QueuedConnection);
         }
-        if (!id.isUndefined() && !reply.contains(QStringLiteral("id")))
-            reply.insert(QStringLiteral("id"), id);
-        writeMessage(reply);
-    }
-    return 0;
+        QMetaObject::invokeMethod(&host, [&host] { host.readerClosed(); }, Qt::QueuedConnection);
+    });
+    const int result = app.exec();
+    if (reader.joinable())
+        reader.join();
+    return result;
 }

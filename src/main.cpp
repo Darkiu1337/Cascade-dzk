@@ -2,13 +2,20 @@
 #include <QApplication>
 #include <QFont>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QElapsedTimer>
 #include <QKeySequence>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QTextStream>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 
@@ -26,9 +33,162 @@ int main(int argc, char *argv[]) {
             list << QString::fromLocal8Bit(argv[i]);
         return list;
     }();
-    const bool background = arguments.contains(QStringLiteral("--background"));
+    bool background = arguments.contains(QStringLiteral("--background"));
     const bool version = arguments.contains(QStringLiteral("--version")) || arguments.contains(QStringLiteral("-v"));
     const bool help = arguments.contains(QStringLiteral("--help")) || arguments.contains(QStringLiteral("-h"));
+
+    // Local CLI. Commands are forwarded to the running instance over the
+    // per-user Unix socket; with no running instance, the app handles the
+    // command itself after initialising.
+    QString cliCommand;
+    QVariantMap cliArgs;
+    bool cliPresent = false;
+    bool explicitAddCommand = false;
+    bool showRequested = false;
+    QStringList positionalUrls;
+    for (int i = 1; i < arguments.size(); ++i) {
+        const QString arg = arguments.at(i);
+        if (arg == QStringLiteral("--background") || arg == QStringLiteral("--version") || arg == QStringLiteral("-v")
+            || arg == QStringLiteral("--help") || arg == QStringLiteral("-h"))
+            continue;
+        if (arg == QStringLiteral("--show")) {
+            showRequested = true;
+            continue;
+        }
+        if (arg == QStringLiteral("--new-download")
+            || arg == QStringLiteral("pause-all") || arg == QStringLiteral("--pause-all")
+            || arg == QStringLiteral("resume-all") || arg == QStringLiteral("--resume-all")
+            || arg == QStringLiteral("open-folder") || arg == QStringLiteral("--open-folder")) {
+            cliCommand = arg;
+            cliCommand.remove(QStringLiteral("--"));
+            cliPresent = true;
+            continue;
+        }
+        if (arg == QStringLiteral("add") || arg == QStringLiteral("batch")) {
+            cliCommand = arg;
+            cliPresent = true;
+            explicitAddCommand = true;
+            QStringList urls;
+            for (++i; i < arguments.size(); ++i) {
+                const QString token = arguments.at(i);
+                if (token == QStringLiteral("--paused") || token == QStringLiteral("--no-start")) {
+                    cliArgs.insert(QStringLiteral("paused"), true);
+                } else if (token == QStringLiteral("--show")) {
+                    cliArgs.insert(QStringLiteral("show"), true);
+                } else if (token == QStringLiteral("--dir") && i + 1 < arguments.size()) {
+                    cliArgs.insert(QStringLiteral("dir"), arguments.at(++i));
+                } else if (token == QStringLiteral("--connections") && i + 1 < arguments.size()) {
+                    bool ok = false;
+                    const int connections = arguments.at(++i).toInt(&ok);
+                    if (ok && connections > 0)
+                        cliArgs.insert(QStringLiteral("connections"), connections);
+                } else if (token == QStringLiteral("--json")) {
+                    continue;
+                } else if (!token.startsWith('-')) {
+                    urls << token;
+                }
+            }
+            if (cliCommand == QStringLiteral("batch"))
+                cliArgs.insert(QStringLiteral("text"), urls.join(' '));
+            else
+                cliArgs.insert(QStringLiteral("urls"), urls);
+            positionalUrls.clear();
+            continue;
+        }
+        if (arg == QStringLiteral("status") || arg == QStringLiteral("list") || arg == QStringLiteral("pause")
+            || arg == QStringLiteral("resume") || arg == QStringLiteral("remove") || arg == QStringLiteral("open")
+            || arg == QStringLiteral("extract") || arg == QStringLiteral("verify")) {
+            cliCommand = arg;
+            cliPresent = true;
+            if (arg != QStringLiteral("status") && arg != QStringLiteral("list") && i + 1 < arguments.size()) {
+                cliArgs.insert(QStringLiteral("id"), arguments.at(++i));
+                if (i + 1 < arguments.size() && arguments.at(i + 1) == QStringLiteral("--delete-file")) {
+                    ++i;
+                    cliArgs.insert(QStringLiteral("deleteFile"), true);
+                }
+            }
+            continue;
+        }
+        if (arg.startsWith('-'))
+            continue;
+        positionalUrls << arg;
+    }
+    if (!positionalUrls.isEmpty()) {
+        if (!cliPresent) {
+            cliCommand = QStringLiteral("add");
+            cliPresent = true;
+        }
+        if (cliCommand == QStringLiteral("add"))
+            cliArgs.insert(QStringLiteral("urls"), positionalUrls);
+        else if (cliCommand == QStringLiteral("batch"))
+            cliArgs.insert(QStringLiteral("text"), positionalUrls.join(' '));
+    }
+    if (cliPresent && (cliCommand == QStringLiteral("add") || cliCommand == QStringLiteral("batch"))) {
+        if (!cliArgs.contains(QStringLiteral("show")) && !explicitAddCommand
+            && !arguments.contains(QStringLiteral("--background")))
+            cliArgs.insert(QStringLiteral("show"), true);
+        if (showRequested)
+            cliArgs.insert(QStringLiteral("show"), true);
+    } else if (!cliPresent && showRequested) {
+        cliCommand = QStringLiteral("show");
+        cliPresent = true;
+    }
+    if (showRequested && cliCommand == QStringLiteral("show"))
+        cliArgs.insert(QStringLiteral("show"), true);
+    if (cliPresent && (cliCommand == QStringLiteral("add") || cliCommand == QStringLiteral("batch"))
+        && !cliArgs.value(QStringLiteral("show"), false).toBool())
+        background = true;
+    if (cliPresent) {
+        QString validationError;
+        if (cliCommand == QStringLiteral("add")) {
+            const QVariant raw = cliArgs.value(QStringLiteral("urls"));
+            const QStringList urls = raw.metaType().id() == QMetaType::QStringList
+                                         ? raw.toStringList()
+                                         : [&] {
+                                               QStringList out;
+                                               for (const QVariant &v : raw.toList())
+                                                   out << v.toString();
+                                               return out;
+                                           }();
+            if (urls.join(QString()).trimmed().isEmpty()) {
+                validationError = QStringLiteral("No links were provided.");
+            } else {
+                for (const QString &url : urls) {
+                    const QUrl parsed(url.trimmed());
+                    const QString scheme = parsed.scheme().toLower();
+                    if (!parsed.isValid() || parsed.host().isEmpty()
+                        || !(scheme == QStringLiteral("http") || scheme == QStringLiteral("https")
+                             || scheme == QStringLiteral("ftp") || scheme == QStringLiteral("ftps"))) {
+                        validationError = QStringLiteral("That is not a downloadable link.");
+                        break;
+                    }
+                }
+            }
+        } else if (cliCommand == QStringLiteral("batch")) {
+            const QString text = cliArgs.value(QStringLiteral("text")).toString().trimmed();
+            if (text.isEmpty()) {
+                validationError = QStringLiteral("No links were provided.");
+            } else {
+                for (const QString &token : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+                    const QString lower = token.toLower();
+                    if (!lower.startsWith(QStringLiteral("http://")) && !lower.startsWith(QStringLiteral("https://"))
+                        && !lower.startsWith(QStringLiteral("ftp://")) && !lower.startsWith(QStringLiteral("ftps://"))) {
+                        validationError = QStringLiteral("That is not a downloadable link.");
+                        break;
+                    }
+                }
+            }
+        } else if ((cliCommand == QStringLiteral("pause") || cliCommand == QStringLiteral("resume")
+                    || cliCommand == QStringLiteral("remove") || cliCommand == QStringLiteral("open")
+                    || cliCommand == QStringLiteral("extract") || cliCommand == QStringLiteral("verify"))
+                   && cliArgs.value(QStringLiteral("id")).toString().trimmed().isEmpty()) {
+            validationError = QStringLiteral("A download id is required.");
+        }
+        if (!validationError.isEmpty()) {
+            QTextStream(stdout) << "{\"ok\":false,\"error\":\"" << validationError << "\"}\n";
+            return 1;
+        }
+    }
 
     if (version || help)
         qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -46,7 +206,14 @@ int main(int argc, char *argv[]) {
     if (help) {
         QTextStream(stdout)
             << "Cascade — a fast, native download manager.\n\n"
-               "Usage: cascade [--background]\n\n"
+               "Usage: cascade [options]\n"
+               "       cascade add [--paused|--no-start] [--dir DIR] [--connections N] [--show] URL...\n"
+               "       cascade batch [same options] URL...\n"
+               "       cascade status|list [--json]\n"
+               "       cascade pause|resume|remove|open|extract|verify <id>\n"
+               "       cascade pause-all | resume-all | open-folder | --new-download\n"
+               "       cascade [--background] [--show] URL...\n\n"
+               "  --delete-file  with remove, also delete the file from disk\n"
                "  --background   start without showing the window (the browser may use it)\n"
                "  --version      print the version\n"
                "  --help         show this help\n";
@@ -57,16 +224,106 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme("cascade", QIcon(":/cascade.svg")));
     QQuickStyle::setStyle("Material");
 
+    const auto sendRequest = [&](QLocalSocket &socket, const QString &command,
+                                 const QVariantMap &args) -> QByteArray {
+        const QJsonObject request{
+            {QStringLiteral("command"), command},
+            {QStringLiteral("args"), QJsonObject::fromVariantMap(args)}};
+        socket.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        socket.flush();
+        socket.waitForBytesWritten(1500);
+        QByteArray response;
+        QElapsedTimer timer;
+        timer.start();
+        while (!response.contains('\n') && timer.elapsed() < 4000) {
+            if (socket.bytesAvailable() > 0) {
+                response += socket.readAll();
+                continue;
+            }
+            if (socket.state() == QLocalSocket::UnconnectedState)
+                break;
+            if (!socket.waitForReadyRead(200))
+                continue;
+            response += socket.readAll();
+        }
+        if (socket.bytesAvailable() > 0)
+            response += socket.readAll();
+        return response.trimmed();
+    };
+
     // A running copy takes over; hand it the message rather than starting a
     // second process over the same database, port and browser host.
+    const QString serverName = Backend::instanceServerName();
     {
         QLocalSocket socket;
-        socket.connectToServer(QStringLiteral("cascade"));
+        socket.connectToServer(serverName);
         if (socket.waitForConnected(250)) {
+            if (cliPresent) {
+                const QByteArray trimmed = sendRequest(socket, cliCommand, cliArgs);
+                if (!trimmed.isEmpty()) {
+                    QTextStream(stdout) << trimmed << "\n";
+                    const QJsonObject object = QJsonDocument::fromJson(trimmed).object();
+                    return object.value(QStringLiteral("ok")).toBool(true) ? 0 : 1;
+                }
+                return 0;
+            }
+            if (background) {
+                // The browser/autostart asked for a background copy; never bring
+                // an existing window to the front just because one exists.
+                sendRequest(socket, QStringLiteral("noop"), {});
+                return 0;
+            }
             socket.write("show");
             socket.flush();
             socket.waitForBytesWritten(250);
             return 0;
+        }
+    }
+    if (cliPresent) {
+        if (cliCommand == QStringLiteral("status") || cliCommand == QStringLiteral("list")) {
+            QTextStream(stdout) << "{\"ok\":false,\"error\":\"" << "Cascade is not running" << "\"}\n";
+            return 1;
+        }
+        const bool canStartBackground = cliCommand == QStringLiteral("add")
+            || cliCommand == QStringLiteral("batch") || cliCommand == QStringLiteral("open-folder");
+        if (canStartBackground && (cliCommand == QStringLiteral("open-folder")
+                                   || !cliArgs.value(QStringLiteral("show"), false).toBool())) {
+            // Start a detached background instance, forward the command and let
+            // the terminal command return while downloads keep running.
+            QProcess::startDetached(QCoreApplication::applicationFilePath(), {QStringLiteral("--background")});
+            QLocalSocket socket;
+            QElapsedTimer timer;
+            timer.start();
+            bool connected = false;
+            while (timer.elapsed() < 6000) {
+                socket.connectToServer(serverName);
+                if (socket.waitForConnected(150))
+                    connected = true;
+                if (connected)
+                    break;
+                QCoreApplication::processEvents();
+                QThread::msleep(50);
+            }
+            if (!connected) {
+                QTextStream(stdout) << "{\"ok\":false,\"error\":\"" << "Could not start Cascade" << "\"}\n";
+                return 1;
+            }
+            const QByteArray trimmed = sendRequest(socket, cliCommand, cliArgs);
+            if (!trimmed.isEmpty()) {
+                QTextStream(stdout) << trimmed << "\n";
+                const QJsonObject object = QJsonDocument::fromJson(trimmed).object();
+                return object.value(QStringLiteral("ok")).toBool(true) ? 0 : 1;
+            }
+            return 0;
+        }
+        if (cliCommand == QStringLiteral("pause-all") || cliCommand == QStringLiteral("resume-all")) {
+            QTextStream(stdout) << "{\"ok\":true,\"message\":\"" << "Cascade is not running" << "\"}\n";
+            return 0;
+        }
+        if (cliCommand != QStringLiteral("add") && cliCommand != QStringLiteral("batch")
+            && cliCommand != QStringLiteral("new-download") && cliCommand != QStringLiteral("show")) {
+            QTextStream(stdout) << "{\"ok\":false,\"error\":\"" << "Cascade is not running" << "\"}\n";
+            return 1;
         }
     }
 
@@ -105,8 +362,12 @@ int main(int argc, char *argv[]) {
     theme.setMode(backend.themeMode());
     syncThemeTokens();
     QObject::connect(&theme, &Theme::changed, &backend, syncThemeTokens);
+    theme.setFontScale(backend.settings().value(QStringLiteral("fontScale"), 1.0).toReal());
+    theme.setReducedMotion(backend.settings().value(QStringLiteral("reducedMotion"), false).toBool());
     QObject::connect(&backend, &Backend::settingsChanged, &theme, [&] {
         theme.setMode(backend.themeMode());
+        theme.setFontScale(backend.settings().value(QStringLiteral("fontScale"), 1.0).toReal());
+        theme.setReducedMotion(backend.settings().value(QStringLiteral("reducedMotion"), false).toBool());
     });
 
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
@@ -190,6 +451,11 @@ int main(int argc, char *argv[]) {
     };
 
     QObject::connect(&backend, &Backend::showRequested, &app, showWindow);
+    QObject::connect(&backend, &Backend::newDownloadRequested, &app, [&] {
+        showWindow();
+        if (window)
+            QMetaObject::invokeMethod(window, "openAddDialog");
+    });
     QObject::connect(&backend, &Backend::downloadRequested, &app, [&](const QVariantMap &payload) {
         if (QQuickWindow *prompt = loadPromptWindow()) {
             QMetaObject::invokeMethod(prompt, "openBrowser", Q_ARG(QVariant, QVariant::fromValue(payload)));
@@ -222,6 +488,19 @@ int main(int argc, char *argv[]) {
 
     if (!background && !loadWindow())
         return 1;
+
+    if (cliPresent) {
+        const QString command = cliCommand;
+        const QVariantMap args = cliArgs;
+        QTimer::singleShot(0, &backend, [&backend, command, args] {
+            const QString response = backend.handleCommand(command, args);
+            if (command != QStringLiteral("show") && command != QStringLiteral("new-download")
+                && command != QStringLiteral("pause-all") && command != QStringLiteral("resume-all")
+                && command != QStringLiteral("open-folder") && !response.isEmpty()) {
+                QTextStream(stdout) << response << "\n";
+            }
+        });
+    }
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display.
