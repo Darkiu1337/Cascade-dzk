@@ -1,14 +1,42 @@
 [Desktop Entry]
 Type=Application
+Version=1.0
 Name=Cascade
+Name[pt_BR]=Cascade
+GenericName=Download Manager
+GenericName[pt_BR]=Gerenciador de downloads
 Comment=Fast, native downloads with browser capture, video and audio
-Exec=cascade %f
+Comment[pt_BR]=Downloads nativos e rápidos, com captura do navegador, vídeo e áudio
+Exec=cascade %U
+TryExec=cascade
 Icon=cascade
 Terminal=false
-Categories=Network;FileTransfer;
-Keywords=download;manager;browser;video;audio;
+Categories=Network;FileTransfer;Qt;
+Keywords=download;manager;browser;video;audio;http;ftp;curl;yt-dlp;
+Keywords[pt_BR]=download;gerenciador;navegador;vídeo;áudio;http;ftp;
 StartupWMClass=cascade
 StartupNotify=true
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true
+X-KDE-StartupNotify=true
+Actions=NewDownload;PauseAll;ResumeAll;OpenFolder;
 
-Name[pt_BR]=Cascade
-Comment[pt_BR]=Downloads nativos e rápidos, com captura do navegador, vídeo e áudio
+[Desktop Action NewDownload]
+Name=New Download
+Name[pt_BR]=Novo download
+Exec=cascade --new-download
+
+[Desktop Action PauseAll]
+Name=Pause All
+Name[pt_BR]=Pausar tudo
+Exec=cascade pause-all
+
+[Desktop Action ResumeAll]
+Name=Resume All
+Name[pt_BR]=Continuar tudo
+Exec=cascade resume-all
+
+[Desktop Action OpenFolder]
+Name=Open Download Folder
+Name[pt_BR]=Abrir pasta de downloads
+Exec=cascade open-folder

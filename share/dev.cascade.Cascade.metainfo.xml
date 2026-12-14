@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.cascade.Cascade</id>
+  <launchable type="desktop-id">cascade.desktop</launchable>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Cascade</name>
+  <summary>Fast native download manager with browser capture and video downloads</summary>
+  <summary xml:lang="pt-BR">Gerenciador de downloads nativo e rápido com captura do navegador e vídeos</summary>
+  <developer>
+    <name>Cascade authors</name>
+  </developer>
+  <description>
+    <p>Cascade is a fast, native download manager for Linux built with Qt Quick and libcurl. It splits files into up to 16 connections, resumes paused or interrupted downloads, and captures downloads from Chromium-based browsers and Firefox through a native messaging host.</p>
+    <p>It includes queue priorities, checksum verification, video and audio downloads with yt-dlp, a site grabber, batch links, and optional archive extraction. The interface follows the Omarchy desktop theme and language, and the application has no web view, accounts, telemetry, or AI features.</p>
+  </description>
+  <description xml:lang="pt-BR">
+    <p>Cascade é um gerenciador de downloads nativo e rápido para Linux, feito com Qt Quick e libcurl. Ele divide arquivos em até 16 conexões, retoma downloads pausados ou interrompidos e captura downloads do navegador pelo host de mensagens nativo.</p>
+    <p>Inclui prioridades na fila, verificação de checksum, downloads de vídeo e áudio com yt-dlp, captura de sites, lotes de links e extração opcional de arquivos compactados. A interface acompanha o tema e o idioma do Omarchy, sem web view, contas, telemetria ou IA.</p>
+  </description>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+  </categories>
+  <keywords>
+    <keyword>download</keyword>
+    <keyword>download manager</keyword>
+    <keyword>http</keyword>
+    <keyword>ftp</keyword>
+    <keyword>video</keyword>
+    <keyword>browser</keyword>
+  </keywords>
+  <provides>
+    <binary>cascade</binary>
+    <binary>cascade-native-host</binary>
+  </provides>
+  <releases>
+    <release version="1.0.0" date="2026-12-14">
+      <description>
+        <p>Initial release with segmented downloads, browser capture, video downloads, queue priorities, checksum verification and desktop integration.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

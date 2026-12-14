@@ -1,0 +1,317 @@
+.\" Manpage for Cascade.
+.TH CASCADE 1 "2026-12-14" "Cascade 1.0.0" "User Commands"
+.SH NAME
+cascade \- fast, native download manager for Linux
+.SH SYNOPSIS
+.B cascade
+[\fB\-\-background\fR] [\fB\-\-show\fR] [\fIURL\fR ...]
+.br
+.B cascade
+\fB\-\-new\-download\fR
+.br
+.B cascade
+.B add
+[\fIOPTIONS\fR] \fIURL\fR...
+.br
+.B cascade
+.B batch
+[\fIOPTIONS\fR] \fIURL\fR...
+.br
+.B cascade
+.BR list | status
+.br
+.B cascade
+.BR pause | resume | remove | open | extract | verify
+\fIID\fR
+.br
+.B cascade
+.BR pause\-all | resume\-all | open\-folder
+.br
+.B cascade
+\fB\-\-version\fR | \fB\-\-help\fR
+.SH DESCRIPTION
+Cascade is a native Qt Quick download manager for Linux. It splits HTTP(S)
+downloads into up to 16 connections (FTP transfers use a single stream),
+preserves partial files across pauses and restarts, integrates with
+Chromium-family browsers and Firefox through a native messaging host, and
+downloads video and audio with
+.BR yt\-dlp (1)
+when installed.
+.PP
+Cascade keeps one window and one background process per user. A second
+launch forwards its request to the running instance over a per-user local
+socket instead of starting a second copy over the same database and browser
+port.
+.SH OPTIONS
+.TP
+.BR \-\-background
+Start without showing the window. The process stays available for browser
+capture and for requests forwarded to it. If an instance is already running,
+this exits without bringing its window to the front. This is the mode used
+by the optional XDG autostart entry.
+.TP
+.BR \-\-new\-download
+Show the running instance (or start it) and open the New Download dialog.
+Used by the launcher's
+.B New Download
+action.
+.TP
+.BR \-\-show
+Show or raise the Cascade window. With
+.B add
+or
+.BR batch ,
+show the window after queuing the downloads.
+.TP
+.BR \-v ", " \-\-version
+Print the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit.
+.TP
+.BR \-\-paused ", " \-\-no\-start
+With
+.B add
+or
+.BR batch ,
+enqueue the new downloads in the paused state instead of starting them.
+.TP
+.BR \-\-dir " \fIDIR\fR"
+With
+.B add
+or
+.BR batch ,
+save the downloads to
+.IR DIR .
+.TP
+.BR \-\-connections " \fIN\fR"
+With
+.B add
+or
+.BR batch ,
+request up to
+.I N
+connections for the new downloads.
+.TP
+.BR \-\-delete\-file
+With
+.BR remove ,
+also delete the downloaded file from disk. Without this option only the queue
+entry is removed.
+.TP
+.BR \-\-json
+Accepted for script compatibility. Commands that return results print
+JSON object output; see
+.B list
+and
+.BR status .
+.SH COMMANDS
+.TP
+.BI "add \fR[\fIOPTIONS\fR] \fIURL\fR..."
+Add one or more URLs to the download queue. The request is forwarded to the
+running instance, or a background instance is started if needed (unless
+.B \-\-show
+is given). Prints a JSON result with
+.B count
+and
+.B ids
+when a reply is available.
+.TP
+.BI "batch \fR[\fIOPTIONS\fR] \fIURL\fR..."
+Add several URLs as a batch. Accepts the same options as
+.BR add ;
+the URLs are passed to the batch-link parser.
+.TP
+.BR list ", " status
+Print a JSON object describing the queue, statistics, speed, pause/carona
+state and each item's id, name, URL, status, size, received bytes, speed,
+kind, save path, checksum status and error. If no instance is running, print
+an error object and exit non-zero.
+.TP
+.BI "pause \fIID\fR"
+Pause the download with the given identifier.
+.TP
+.BI "resume \fIID\fR"
+Resume the download with the given identifier.
+.TP
+.BI "remove \fIID\fR [\fB\-\-delete\-file\fR]"
+Remove the download with the given identifier from the queue. With
+.BR \-\-delete\-file ,
+also remove its file from disk.
+.TP
+.BI "open \fIID\fR"
+Open the downloaded file with the desktop's default application.
+.TP
+.BI "extract \fIID\fR"
+Extract the completed archive with the given identifier when libarchive
+support is available.
+.TP
+.BI "verify \fIID\fR"
+Verify the download's file against its recorded checksum.
+.TP
+.B pause\-all
+Pause all active downloads. Used by the launcher's
+.B Pause All
+action. The alias
+.B \-\-pause\-all
+is also accepted.
+.TP
+.B resume\-all
+Resume paused downloads. Used by the launcher's
+.B Resume All
+action. The alias
+.B \-\-resume\-all
+is also accepted.
+.TP
+.B open\-folder
+Open the configured download folder in the desktop's default file manager.
+Used by the launcher's
+.B Open Download Folder
+action. The alias
+.B \-\-open\-folder
+is also accepted.
+.PP
+Positional arguments without a subcommand, as passed by the desktop entry's
+.B Exec=cascade %U
+line, are forwarded to the running instance (or start it), added as
+downloads, and shown in the window.
+.SH DESKTOP INTEGRATION
+The installed desktop entry provides a main launcher entry and four actions:
+.TP
+.B New Download
+.B cascade \-\-new\-download
+.TP
+.B Pause All
+.B cascade pause\-all
+.TP
+.B Resume All
+.B cascade resume\-all
+.TP
+.B Open Download Folder
+.B cascade open\-folder
+.PP
+The optional autostart entry at
+.I $XDG_CONFIG_HOME/autostart/cascade.desktop
+runs
+.B cascade \-\-background
+at login. It is not installed by default; enable it with
+.B install.sh \-\-autostart
+and remove it with
+.B install.sh \-\-no\-autostart
+or by deleting the file.
+.SH ENVIRONMENT
+.TP
+.B CASCADE_CONFIG_DIR
+Override the configuration directory. Default:
+.IR $XDG_CONFIG_HOME/cascade .
+.TP
+.B CASCADE_DATA_DIR
+Override the data directory. Default:
+.IR $XDG_DATA_HOME/cascade .
+.TP
+.B CASCADE_LANGUAGE
+Force the interface language code (for example
+.B en
+or
+.BR pt\-BR ).
+Otherwise Cascade reads Omarchy's
+.I ~/.config/omarchy/language
+file when present and falls back to English.
+.TP
+.B XDG_CONFIG_HOME
+Base directory for configuration and browser native messaging manifests.
+Default:
+.IR ~/.config .
+.TP
+.B XDG_DATA_HOME
+Base directory for application data, the history database, and the
+installed extension copy. Default:
+.IR ~/.local/share .
+.TP
+.B XDG_DOWNLOAD_DIR
+Configured desktop download folder. When unset, Cascade uses the desktop
+download directory reported by Qt (usually
+.IR ~/Downloads )
+and creates it if necessary.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/cascade/settings.json
+User settings, including the download folder, theme, proxy, limits, and
+browser capture options. Written with owner-only permissions.
+.TP
+.I $XDG_DATA_HOME/cascade/cascade.db
+SQLite database holding the queue, history, segment checkpoints, checksum
+results, and related metadata. Kept in an owner-only data directory.
+.TP
+.I $XDG_DATA_HOME/cascade/ipc.json
+Loopback port and bearer token for the browser integration, written with
+owner-only permissions by the running app and removed on clean exit. Keep
+this file private.
+.TP
+.I $XDG_DATA_HOME/cascade/extension
+Installed copy of the unpacked browser extension.
+.TP
+.I $XDG_CONFIG_HOME/<browser>/NativeMessagingHosts/dev.cascade.host.json
+Native messaging manifest for Chromium-family browsers.
+.TP
+.I ~/.mozilla/native-messaging-hosts/dev.cascade.host.json
+Native messaging manifest for Firefox. Forks use their own profile root
+(for example
+.I ~/.librewolf/native-messaging-hosts/
+).
+.TP
+.I $XDG_CONFIG_HOME/autostart/cascade.desktop
+Optional autostart entry created by
+.BR "install.sh \-\-autostart" ;
+it uses an absolute executable path under the installation prefix.
+.TP
+.I PREFIX/share/applications/cascade.desktop
+Installed launcher entry and actions for a user install (default prefix
+.IR ~/.local );
+system packages place it under
+.IR /usr/share/applications/ .
+.SH NATIVE HOST
+.B cascade\-native\-host
+is a small, windowless stdio program launched by the browser as the native
+messaging host
+.BR dev.cascade.host .
+It reads the port and token from
+.IR ipc.json ,
+starts
+.B cascade \-\-background
+if the app is not running, and forwards JSON messages over loopback HTTP to
+127.0.0.1 with the bearer token. It does not listen on any network
+interface. The installed manifests allow only the Cascade Chromium
+extension ID and the Firefox extension ID
+.BR cascade@cascade.local .
+.PP
+The Chromium manifest is written by
+.B install.sh
+(or by
+.BR "Settings \-> Browser \-> Repair" )
+for known Chromium-family browsers and discovered profiles under
+.IR $XDG_CONFIG_HOME ;
+the Firefox manifest is written under
+.IR ~/.mozilla
+and existing fork directories. The Arch package itself does not write into a
+user's home directory; open Settings and use Repair after installation.
+.SH SECURITY
+Cascade runs as the invoking user and stores settings, history, cookies
+captured for downloads, and the IPC credentials in the user's XDG
+configuration and data directories. The browser IPC server binds only to
+.BR 127.0.0.1
+and requires a random bearer token; the local CLI uses a per-user Unix
+socket. Do not share or expose
+.IR CASCADE_DATA_DIR .
+Browser capture manifests are restricted to the Cascade extension IDs.
+.SH EXIT STATUS
+.BR 0
+on success. Non-zero when the command reports an error (for example an
+unknown download ID, invalid arguments, or
+.B list
+when no instance is running).
+.SH SEE ALSO
+.BR curl (1),
+.BR yt\-dlp (1),
+.BR ffmpeg (1),
+.BR desktop\-file\-validate (1)

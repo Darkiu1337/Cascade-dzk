@@ -10,9 +10,9 @@ No web view. No accounts. No telemetry. No AI. One small process, one window.
 
 ## What it does
 
-- **Segmented HTTP(S) and FTP downloads** with up to 16 connections, dynamic
-  work stealing, positioned writes into a single `.cascadepart`, and resumable
-  segment state that survives a crash or a reboot.
+- **Segmented HTTP(S) downloads** with up to 16 connections (FTP uses a single
+  stream), dynamic work stealing, positioned writes into a single
+  `.cascadepart`, and resumable segment state that survives a crash or a reboot.
 - **Pause, resume, retry and restart** without losing what is already on disk.
   Servers that change the file are detected through `If-Range` and validators.
 - **A real browser integration** — Chromium family and Firefox, through the
@@ -28,19 +28,28 @@ No web view. No accounts. No telemetry. No AI. One small process, one window.
 - **System tray, clipboard watch, proxy & rules**: closes to the system tray,
   supports HTTP/SOCKS proxies, category subfolders, duplicate-file rules, queues,
   global and per-download speed limits, and a download time window.
+- **Verification, priorities and extraction**: verify downloaded files with
+  SHA-256/SHA-512 (and MD5/SHA-1 for compatibility) from a pasted hash, a
+  sidecar file or server digest; reorder and prioritize queued downloads; and
+  extract ZIP/7z/RAR/tar archives (single-file archives) when built with
+  libarchive. Metalink (`.meta4`/`.metalink`) manifests queue their files and
+  mirrors with checksums.
 - **Follows Omarchy**: reads the desktop theme (light and dark tonal ramp),
   window rounding, language and right-to-left layout live, with an optional
   built-in Cascade Midnight palette.
 
 ## Install
 
-Requires Qt 6, libcurl, cmake, a C++ compiler, and `yt-dlp` + `ffmpeg` for
-video. On Omarchy/Arch:
+Requires Qt 6, libcurl, cmake, a C++ compiler, pkg-config, and `python3` for
+the native host registration. `libarchive` enables archive extraction when
+present at build time. On Omarchy/Arch:
 
 ```sh
-sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-svg \
-  curl yt-dlp ffmpeg
+sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative \
+  qt6-svg curl sqlite hicolor-icon-theme python libarchive
 ```
+
+Optional runtime tools: `yt-dlp` and `ffmpeg` for video/audio.
 
 Then:
 
@@ -48,9 +57,30 @@ Then:
 ./install.sh
 ```
 
-It installs to `~/.local`, registers the browser's native messaging host for
-Chrome, Chromium, Brave, Edge, Vivaldi and Opera, copies the unpacked extension
-to `~/.local/share/cascade/extension`, and adds the launcher entry.
+It installs to `~/.local` (or `PREFIX`), registers the native messaging host
+for Chrome, Chromium, Brave, Edge, Vivaldi and Opera (plus existing Firefox
+profiles), copies the unpacked extension to `~/.local/share/cascade/extension`,
+and adds the launcher entry, icon, AppStream metadata, man page (`man cascade`)
+and bash/zsh/fish shell completions. The CMake install places all of these
+package files; `install.sh` also builds/copies the extension if npm is
+available and writes the browser host manifests.
+
+Installer options:
+
+| Option | Effect |
+|---|---|
+| `./install.sh` | Build and install for the current user; does not create an autostart entry (use `--no-autostart` to remove an existing one) |
+| `./install.sh --autostart` | Also create `~/.config/autostart/cascade.desktop` running `<PREFIX>/bin/cascade --background` |
+| `./install.sh --no-autostart` | Remove any existing Cascade autostart entry |
+| `./install.sh --uninstall` | Remove binaries, desktop entry, icon, license, AppStream metadata, man page, completions, extension copy, browser native host manifests and autostart entry. Keeps settings, history and downloads. |
+| `./install.sh --uninstall --purge` | Same as `--uninstall`, and also removes `~/.local/share/cascade` and `~/.config/cascade` (history, settings, extension data). Never removes your downloads or download folder. |
+| `./install.sh --help` | Show usage and environment variables |
+
+`PREFIX` controls the installation prefix for binaries and packaged share files
+(desktop entry, icon, man page, completions); the default is `~/.local`.
+`XDG_DATA_HOME` and `XDG_CONFIG_HOME` select the user data/config directories
+for the extension copy, history, settings and browser manifests. Missing
+build dependencies are reported with the matching Arch/Omarchy package names.
 
 For the browser extension:
 
@@ -64,6 +94,84 @@ For the browser extension:
 Restart the browser once if it was open during installation. *Settings →
 Browser → Repair* rewrites the host manifest if the connection is ever lost.
 
+## Desktop integration and CLI
+
+The desktop entry (`share/cascade.desktop`) launches `cascade %U`, so URLs
+handed to it by the launcher are forwarded to the running instance (or start
+Cascade). Local files are not imported by Cascade; only downloadable URLs are
+accepted. It also declares four launcher actions:
+
+| Launcher action | Command | Purpose |
+|---|---|---|
+| New Download | `cascade --new-download` | Show the app and open the New Download dialog |
+| Pause All | `cascade pause-all` | Pause all active downloads |
+| Resume All | `cascade resume-all` | Resume paused downloads |
+| Open Download Folder | `cascade open-folder` | Open the configured download folder in the file manager |
+
+Run `cascade --help` for the compact summary; the full reference is in
+`man cascade`. The local CLI surface is:
+
+| Command | Purpose |
+|---|---|
+| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url...>` | Add URLs to the queue (forwards to the running instance or starts one in the background) |
+| `cascade batch [options] <url...>` | Add a batch of URLs using the batch-link parser; accepts the same options as `add` |
+| `cascade list` / `cascade status` | Print queue state as JSON; exits non-zero if no instance is running |
+| `cascade pause <id>` / `resume <id>` / `remove <id> [--delete-file]` | Control one download; `remove` without `--delete-file` leaves the file on disk |
+| `cascade open <id>` / `extract <id>` / `verify <id>` | Open the file, extract a completed archive (with libarchive), or verify its checksum |
+| `cascade pause-all` / `resume-all` / `open-folder` | Queue-wide actions used by the launcher |
+| `cascade --new-download` | Show the app and open the New Download dialog |
+| `cascade [--background] [--show] [url...]` | Main entry: launch the app, or forward positional URLs from the launcher (`%U`) to it |
+
+`--json` is accepted for script compatibility; commands that return results
+print JSON objects. See `share/man/cascade.1` for the full command reference,
+files and environment variables.
+
+Autostart is opt-in and off by default. `./install.sh --autostart` writes
+`$XDG_CONFIG_HOME/autostart/cascade.desktop` (usually
+`~/.config/autostart/cascade.desktop`) with an absolute
+`Exec="<PREFIX>/bin/cascade" --background`; `./install.sh --no-autostart` or
+deleting that file disables it.
+
+### Permissions and security notes
+
+- Cascade runs entirely as the current user. It has no daemon, no privileged
+  helper, no accounts and no telemetry.
+- The browser bridge listens only on `127.0.0.1` (the loopback interface) and
+  requires a random bearer token. The port and token are kept in
+  `~/.local/share/cascade/ipc.json` with owner-only permissions; do not expose
+  or share `CASCADE_DATA_DIR`.
+- Native messaging manifests allow only the Cascade Chromium extension ID
+  and the Firefox ID `cascade@cascade.local`. `install.sh` writes manifests
+  for known Chromium-family browsers plus discovered profiles and existing
+  Firefox profiles; *Settings → Browser → Repair* rewrites them on demand.
+- Settings (`~/.config/cascade/settings.json`), history and captured cookies
+  (`~/.local/share/cascade/cascade.db`) are private per-user files. They stay
+  on disk after `--uninstall` unless `--uninstall --purge` is used.
+- Downloads are written to the configured download folder (normally
+  `~/Downloads`); uninstalling or purging never deletes downloads, and purge
+  skips any data/config folder that contains the configured download folder.
+
+## Packaging
+
+Packaging assets live alongside the app sources:
+
+- `share/cascade.desktop` — launcher entry and actions.
+- `share/dev.cascade.Cascade.metainfo.xml` — AppStream metadata (`CC0-1.0`
+  metadata, MIT project license).
+- `share/man/cascade.1` — man page (`man cascade`).
+- `share/completions/cascade.{bash,zsh,fish}` — shell completions.
+- `packaging/arch/PKGBUILD` — Arch/Omarchy package recipe.
+- `packaging/README.md` — install paths, CMake rules, PKGBUILD walkthrough and
+  validation commands.
+
+The Arch recipe expects a local release archive named
+`cascade-1.0.0.tar.gz` with a top-level `cascade-1.0.0/` directory until a
+tagged upstream release tarball URL exists; see `packaging/README.md` for the
+`git archive` command, checksum step and `makepkg -si` instructions. The
+package installs the browser extension under `/usr/share/cascade/extension`
+when built with npm; *Load unpacked* from that folder. `install.sh` remains
+the option that writes native messaging manifests into your home directory.
+
 ## Keys
 
 | Key | Action |
@@ -76,6 +184,11 @@ Browser → Repair* rewrites the host manifest if the connection is ever lost.
 | `Enter` | Open the selected file |
 | `Delete` | Remove from the list |
 | `↑` `↓` | Move through the list |
+| `Home` / `End` | First or last download |
+| `PageUp` / `PageDown` | Move a page in the list |
+| `Ctrl+Shift+P` / `Ctrl+Shift+R` | Pause or resume the queue |
+| `Ctrl+O` | Open download folder |
+| `Tab` | Move focus between controls |
 | `,` | Settings |
 | `?` | Shortcuts and help |
 | `Ctrl+Q` | Quit |
@@ -85,12 +198,15 @@ Browser → Repair* rewrites the host manifest if the connection is ever lost.
 ```
 src/downloadengine.*     libcurl multi loop: probe, segments, retries, writes
 src/backend.*            queue, SQLite history, settings, IPC, grabber, videos
+src/extractor.*          archive extraction (libarchive when available)
 src/ipcserver.*          loopback HTTP for the native host (token protected)
 src/nativehost.cpp       the browser's stdio native messaging host
 src/portalfilepicker.*   folder chooser through xdg-desktop-portal
 src/tray.*               system tray icon and menu (StatusNotifierItem)
 src/Main.qml             the window; the rest of src/*.qml are its parts
 extension/               MV3 extension for Chromium and Firefox
+share/                   desktop entry, AppStream metadata, man page, completions
+packaging/               Arch PKGBUILD and packaging notes
 ```
 
 Downloads are written straight to their final offsets in one part file, then
