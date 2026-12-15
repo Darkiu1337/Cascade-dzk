@@ -52,10 +52,10 @@ Item {
                                : (hover.hovered ? theme.surfaceRaised
                                                 : Qt.rgba(theme.surfaceRaised.r, theme.surfaceRaised.g, theme.surfaceRaised.b, 0))
         }
-        border.width: control.active ? 1 : (hover.hovered && !control.danger ? 1 : 0)
+        border.width: 1
         border.color: control.active
                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
-                      : theme.border
+                      : (hover.hovered && !control.danger ? theme.border : "transparent")
         Behavior on color { ColorAnimation { duration: 60 } }
     }
 

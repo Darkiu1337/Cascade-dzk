@@ -634,6 +634,7 @@ private slots:
     void videoJsonParsesYtDlpFormatIds() {
         const QByteArray sample =
             "{"
+            "\"id\":\"aqz-KE-bpKQ\","
             "\"title\":\"Sample Video\","
             "\"duration\":185,"
             "\"formats\":["
@@ -646,6 +647,9 @@ private slots:
         const QJsonObject parsed = Backend::parseVideoJson(sample);
         QVERIFY(parsed.value("ok").toBool());
         QCOMPARE(parsed.value("title").toString(), QString("Sample Video"));
+        // The site's video id is payload, not the transport envelope id.
+        QCOMPARE(parsed.value("videoId").toString(), QString("aqz-KE-bpKQ"));
+        QVERIFY(!parsed.contains("id"));
         const QJsonArray formats = parsed.value("formats").toArray();
         // Best MP4 + 1080p60 + 720p + Audio MP3 + Audio WEBM = 5 entries
         QCOMPARE(formats.size(), 5);
@@ -746,8 +750,10 @@ private slots:
                     auto reply = [socket, slow] {
                         if (!socket || socket->state() != QAbstractSocket::ConnectedState)
                             return;
-                        const QByteArray json = slow ? "{\"ok\":true,\"kind\":\"slow\"}"
-                                                     : "{\"ok\":true,\"kind\":\"fast\"}";
+                        // Payloads may carry their own "id" field (e.g. a video id); the host must
+                        // still tag every reply with the request's correlation id.
+                        const QByteArray json = slow ? "{\"ok\":true,\"kind\":\"slow\",\"id\":\"payload-slow\"}"
+                                                     : "{\"ok\":true,\"kind\":\"fast\",\"id\":\"payload-fast\"}";
                         const QByteArray response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                                                     + QByteArray::number(json.size())
                                                     + "\r\nConnection: close\r\n\r\n" + json;
@@ -1425,6 +1431,32 @@ private slots:
         QVERIFY(!Extractor::extractToDirectory(work.filePath("evil.zip"), evilOut, {}, &error));
         QVERIFY(!QFileInfo::exists(evilOut));
         QVERIFY(!QFileInfo::exists(work.filePath("evil.txt")));
+
+        // Ordinary "./" prefixed entries are relative paths, not traversal.
+        const QStringList dottedArgs{QStringLiteral("-c"),
+            QStringLiteral("import zipfile; z=zipfile.ZipFile('dotted.zip','w'); "
+                           "z.writestr('./dotted/hello.txt','dotted'); z.close()")};
+        python.start(QStringLiteral("python3"), dottedArgs);
+        QVERIFY(python.waitForFinished(5000));
+        const QString dottedOut = work.filePath("dotted-out");
+        QVERIFY2(Extractor::extractToDirectory(work.filePath("dotted.zip"), dottedOut, {}, &error), qPrintable(error));
+        QFile dotted(dottedOut + "/dotted/hello.txt");
+        QVERIFY(dotted.open(QIODevice::ReadOnly));
+        QCOMPARE(dotted.readAll(), QByteArray("dotted"));
+
+        // Hardlink entries are rejected like symlinks.
+        const QStringList hardlinkArgs{QStringLiteral("-c"),
+            QStringLiteral("import tarfile; t=tarfile.open('hardlink.tar','w'); "
+                           "i=tarfile.TarInfo('link.txt'); i.type=tarfile.LNKTYPE; i.linkname='hello.txt'; "
+                           "t.addfile(i); t.close()")};
+        python.start(QStringLiteral("python3"), hardlinkArgs);
+        QVERIFY(python.waitForFinished(5000));
+        QCOMPARE(python.exitCode(), 0);
+        QVERIFY(QFileInfo::exists(work.filePath("hardlink.tar")));
+        const QString hardlinkOut = work.filePath("hardlink-out");
+        QVERIFY(!Extractor::extractToDirectory(work.filePath("hardlink.tar"), hardlinkOut, {}, &error));
+        QVERIFY2(error.contains(QStringLiteral("Links and special files"), Qt::CaseInsensitive), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(hardlinkOut));
     }
 
     void browserIpcQueueAndDiagnostics() {

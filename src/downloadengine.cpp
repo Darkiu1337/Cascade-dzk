@@ -413,6 +413,12 @@ bool DownloadEngine::rotateMirror(Job *job) {
     ++job->mirrorCursor;
     job->finalUrl.clear();
     job->probeAttempts = 0;
+    // Validators belong to the previous origin; a different mirror must not be
+    // compared against them or receive them in If-Range.
+    job->etag.clear();
+    job->lastModified.clear();
+    job->spec.etag.clear();
+    job->spec.lastModified.clear();
     return true;
 }
 
@@ -431,6 +437,7 @@ void DownloadEngine::startProbe(Job *job, bool withRange) {
 
     Limb *limb = new Limb;
     limb->engine = this;
+    limb->job = job;
     limb->jobId = job->spec.id;
     limb->probe = true;
     limb->probeWithRange = withRange && isHttp && !job->disableRanges;
@@ -713,8 +720,7 @@ void DownloadEngine::handleMessages() {
             if (job->fileName.isEmpty())
                 job->fileName = QStringLiteral("download");
 
-            prepareFile(job, !job->segments.isEmpty());
-            if (!job->fileOpen) {
+            if (!prepareFile(job, !job->segments.isEmpty())) {
                 failJob(job, job->error.isEmpty() ? tr("Could not open the destination file.") : job->error);
                 continue;
             }
@@ -872,6 +878,7 @@ bool DownloadEngine::spawnLimb(Job *job, int index) {
 
     Limb *limb = new Limb;
     limb->engine = this;
+    limb->job = job;
     limb->jobId = job->spec.id;
     limb->segment = index;
     limb->probe = false;
@@ -1038,7 +1045,7 @@ void DownloadEngine::finishLimb(Job *job, Limb *limb, CURLcode result) {
     }
 
     if (isHttp && code == 403) {
-        if (active > 1 || job->sawThrottle) {
+        if (active > 1) {
             // Treat 403 during a multi-connection download as throttling, not
             // as an expired cookie; the remaining limbs back off and retry.
             job->sawThrottle = true;
@@ -1142,7 +1149,7 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
         return 0;
     }
 
-    Job *job = m_jobs.value(limb->jobId);
+    Job *job = limb->job;
     if (!job || job->paused || job->canceled)
         return 0;
     if (limb->segment < 0 || limb->segment >= job->segments.size())
@@ -1179,17 +1186,23 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
         job->error = tr("The destination file was closed.");
         return 0;
     }
-    if (!job->file.seek(segment.pos)) {
-        job->error = tr("Could not seek in the destination file.");
-        return 0;
+    if (job->filePos != segment.pos) {
+        if (!job->file.seek(segment.pos)) {
+            job->filePos = -1;
+            job->error = tr("Could not seek in the destination file.");
+            return 0;
+        }
+        job->filePos = segment.pos;
     }
     const qint64 wrote = job->file.write(data, static_cast<qint64>(take));
     if (wrote != static_cast<qint64>(take)) {
+        job->filePos = -1;
         job->error = tr("Could not write to the destination file: %1").arg(job->file.errorString());
         return 0;
     }
     segment.pos += wrote;
     job->received += wrote;
+    job->filePos += wrote;
     job->fsyncPending = true;
     if (take < bytes) {
         limb->trimmed = true;
@@ -1290,16 +1303,25 @@ QString DownloadEngine::guessNameFromUrl(const QString &url) const {
     return percentDecode(name);
 }
 
-void DownloadEngine::prepareFile(Job *job, bool resume) {
+bool DownloadEngine::prepareFile(Job *job, bool resume) {
     QDir directory(job->spec.saveDir.isEmpty()
                        ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)
                        : job->spec.saveDir);
     if (!directory.exists() && !directory.mkpath(QStringLiteral("."))) {
         job->error = tr("Could not create the folder %1.").arg(directory.absolutePath());
-        return;
+        return false;
     }
 
-    if (resume && !job->spec.partPath.isEmpty() && QFileInfo::exists(job->spec.partPath)) {
+    if (resume && !job->partPath.isEmpty() && QFileInfo::exists(job->partPath)) {
+        // Reuse the partial file chosen earlier in this job (e.g. after a mirror
+        // switch renamed it through uniquePath).
+        if (job->finalPath.isEmpty()) {
+            static const QString partSuffix = QStringLiteral(".cascadepart");
+            job->finalPath = job->partPath.endsWith(partSuffix)
+                ? job->partPath.chopped(partSuffix.size())
+                : job->partPath;
+        }
+    } else if (resume && !job->spec.partPath.isEmpty() && QFileInfo::exists(job->spec.partPath)) {
         job->partPath = job->spec.partPath;
         static const QString partSuffix = QStringLiteral(".cascadepart");
         job->finalPath = job->spec.partPath.endsWith(partSuffix)
@@ -1317,7 +1339,7 @@ void DownloadEngine::prepareFile(Job *job, bool resume) {
             job->finalPath = direct;
             job->partPath.clear();
             job->error = tr("File already exists.");
-            return;
+            return false;
         }
         const QString target = job->spec.duplicateAction == QStringLiteral("overwrite")
                                    ? direct
@@ -1333,46 +1355,43 @@ void DownloadEngine::prepareFile(Job *job, bool resume) {
     if (!job->file.open(QIODevice::ReadWrite)) {
         job->error = tr("Could not open %1 for writing: %2")
                          .arg(job->partPath, job->file.errorString());
-        return;
+        return false;
     }
     job->fileOpen = true;
+    job->filePos = -1;
 
     if (job->size > 0) {
         const qint64 current = job->file.size();
         if (current > job->size) {
             if (!job->file.resize(job->size)) {
                 job->error = tr("Could not truncate the partial file to the expected size.");
-                return;
+                return false;
             }
+        }
+        qint64 present = 0;
+        if (!job->segments.isEmpty()) {
+            for (const Segment &segment : job->segments)
+                present += qMax<qint64>(0, (segment.done ? segment.end : segment.pos) - segment.start);
+        } else {
+            present = qMin(current, job->size);
         }
         QStorageInfo storage(directory.absoluteFilePath(QStringLiteral(".")));
         if (storage.isValid() && storage.isReady()) {
-            const qint64 needed = qMax<qint64>(0, job->size - qMin<qint64>(current, job->size));
+            const qint64 needed = qMax<qint64>(0, job->size - present);
             if (storage.bytesAvailable() >= 0 && needed > storage.bytesAvailable()) {
                 job->error = tr("Not enough free disk space: %1 needed, %2 available.")
                                  .arg(formatBytesForError(needed),
                                       formatBytesForError(storage.bytesAvailable()));
-                return;
+                return false;
             }
         }
-        if (current < job->size) {
-#ifdef Q_OS_UNIX
-            // Reserve the full extent up front so a large download does not fail
-            // at 99% with ENOSPC on filesystems that accept fallocate.
-            const int rc = ::posix_fallocate(job->file.handle(), 0, static_cast<off_t>(job->size));
-            if (rc == 0) {
-                // Size is already extended by posix_fallocate.
-            } else if (rc == ENOSPC) {
-                job->error = tr("Not enough free disk space to finish the download.");
-                return;
-            } else {
-                job->file.resize(job->size);
-            }
-#else
-            job->file.resize(job->size);
-#endif
+        if (current < job->size && !job->file.resize(job->size)) {
+            job->error = tr("Could not extend the destination file: %1").arg(job->file.errorString());
+            return false;
         }
     }
+    job->filePos = -1;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1438,7 +1457,6 @@ void DownloadEngine::emitProgress(Job *job) {
     const qint64 eta = (job->size > 0 && job->speed > 1.0)
                            ? static_cast<qint64>((job->size - job->received) / job->speed)
                            : -1;
-    emit progress(job->spec.id, job->received, job->size, job->speed, active, eta);
     QVariantList ranges;
     for (const Segment &segment : job->segments) {
         QVariantMap map;
@@ -1448,7 +1466,9 @@ void DownloadEngine::emitProgress(Job *job) {
         map.insert(QStringLiteral("done"), segment.done);
         ranges.append(map);
     }
+    // Send segments first so the backend can build one detail snapshot per tick.
     emit segments(job->spec.id, ranges, active);
+    emit progress(job->spec.id, job->received, job->size, job->speed, active, eta);
 }
 
 void DownloadEngine::writeCheckpoint(Job *job) {
@@ -1477,9 +1497,11 @@ void DownloadEngine::tick() {
     curl_multi_perform(m_multi, &running);
 
     const qint64 moment = now();
-    for (Job *job : QList<Job *>(m_jobs.values())) {
+    const QList<Job *> tickJobs = m_jobs.values();
+    for (Job *job : tickJobs) {
         if (!job || job->paused || job->canceled)
             continue;
+        const QString jobId = job->spec.id;
         if (job->process) {
             // yt-dlp jobs feed rawSpeed from stdout/stderr; smooth with EMA on the
             // steady progress tick so speed numbers and the graph never jump abruptly.
@@ -1504,8 +1526,11 @@ void DownloadEngine::tick() {
         } else if (job->state == QStringLiteral("probing")) {
             if (job->retryAt > 0 && job->retryAt <= moment)
                 job->retryAt = 0;
-            if (job->retryAt == 0 && job->limbs.isEmpty())
+            if (job->retryAt == 0 && job->limbs.isEmpty()) {
                 startProbe(job);
+                if (m_jobs.value(jobId) != job)
+                    continue;
+            }
         }
         if (moment - job->lastTick >= kProgressMs) {
             const qint64 elapsed = qMax<qint64>(1, moment - job->lastTick);
@@ -1532,7 +1557,8 @@ void DownloadEngine::tick() {
 
     if (moment - m_lastProgressEmit >= kProgressMs) {
         m_lastProgressEmit = moment;
-        for (Job *job : m_jobs)
+        const QList<Job *> liveJobs = m_jobs.size() == tickJobs.size() ? tickJobs : m_jobs.values();
+        for (Job *job : liveJobs)
             if (job && !job->paused && !job->canceled)
                 emitProgress(job);
     }
@@ -1887,6 +1913,7 @@ void DownloadEngine::startVideo(Job *job) {
     if (!job->process->waitForStarted(3000)) {
         emit stateChanged(job->spec.id, QStringLiteral("failed"), tr("Could not start yt-dlp."));
         emit failed(job->spec.id, tr("Could not start yt-dlp."));
+        emit failedWithCode(job->spec.id, tr("Could not start yt-dlp."), QStringLiteral("video_failed"));
         removeJob(job);
         return;
     }

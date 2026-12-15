@@ -84,10 +84,14 @@ function stringList(v: unknown, fallback: string[], map: (s: string) => string):
   if (typeof v === 'string') v = v.split(/[\s,;]+/);
   if (!Array.isArray(v)) return fallback;
   const out: string[] = [];
+  const seen = new Set<string>();
   for (const x of v) {
     if (typeof x !== 'string') continue;
     const s = map(x.trim());
-    if (s && !out.includes(s)) out.push(s);
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
   }
   return out;
 }

@@ -33,7 +33,9 @@ TextField {
     font.pixelSize: compact ? Math.max(11, theme.textSize - 1) : theme.textSize
     selectByMouse: true
     verticalAlignment: TextInput.AlignVCenter
-    clip: true
+    // TextField clips its text to its own content rect; clipping the item too
+    // would cut the background border on fractional-pixel layouts.
+    clip: false
     focusPolicy: Qt.StrongFocus
     activeFocusOnTab: true
 

@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <memory>
 #include <thread>
+#include <utility>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -58,26 +59,39 @@ bool readExact(char *data, int size) {
     return true;
 }
 
-QJsonObject readMessage() {
+bool readMessage(QByteArray *raw, QJsonObject *message) {
     unsigned char lengthBytes[4];
     if (!readExact(reinterpret_cast<char *>(lengthBytes), 4))
-        return {};
+        return false;
     const quint32 length = static_cast<quint32>(lengthBytes[0])
                            | (static_cast<quint32>(lengthBytes[1]) << 8)
                            | (static_cast<quint32>(lengthBytes[2]) << 16)
                            | (static_cast<quint32>(lengthBytes[3]) << 24);
     if (length == 0 || length > kMaxMessage)
-        return {};
+        return false;
     QByteArray buffer(static_cast<int>(length), '\0');
     if (!readExact(buffer.data(), static_cast<int>(length)))
-        return {};
-    return QJsonDocument::fromJson(buffer).object();
+        return false;
+    const QJsonDocument document = QJsonDocument::fromJson(buffer);
+    if (!document.isObject() || document.object().isEmpty())
+        return false;
+    *raw = std::move(buffer);
+    *message = document.object();
+    return true;
 }
 
 void writeMessage(const QJsonObject &object) {
     QByteArray json = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (json.size() > kMaxMessage)
-        json = R"({"ok":false,"error":{"code":"too_large","message":"reply is too large"}})";
+    if (json.size() > kMaxMessage) {
+        QJsonObject tooLarge;
+        tooLarge.insert(QStringLiteral("ok"), false);
+        tooLarge.insert(QStringLiteral("error"),
+                        QJsonObject{{QStringLiteral("code"), QStringLiteral("too_large")},
+                                    {QStringLiteral("message"), QStringLiteral("reply is too large")}});
+        if (object.contains(QStringLiteral("id")))
+            tooLarge.insert(QStringLiteral("id"), object.value(QStringLiteral("id")));
+        json = QJsonDocument(tooLarge).toJson(QJsonDocument::Compact);
+    }
     const quint32 length = static_cast<quint32>(json.size());
     unsigned char bytes[4] = {static_cast<unsigned char>(length & 0xff),
                               static_cast<unsigned char>((length >> 8) & 0xff),
@@ -132,7 +146,7 @@ Ipc readIpc() {
 
 int timeoutForType(const QString &type) {
     if (type == QStringLiteral("probeVideo"))
-        return 95000;
+        return 58000;
     if (type == QStringLiteral("probeStream"))
         return 35000;
     if (type == QStringLiteral("hello") || type == QStringLiteral("status"))
@@ -168,7 +182,7 @@ public:
         connect(&m_launchTimer, &QTimer::timeout, this, [this] { pollLaunch(); });
     }
 
-    void handleMessage(const QJsonObject &message) {
+    void handleMessage(const QJsonObject &message, const QByteArray &rawBody) {
         const QJsonValue id = message.value(QStringLiteral("id"));
         const QString type = message.value(QStringLiteral("type")).toString();
         ++m_pending;
@@ -185,7 +199,8 @@ public:
         auto req = QSharedPointer<Request>::create();
         req->id = id;
         req->type = type;
-        req->body = QJsonDocument(message).toJson(QJsonDocument::Compact);
+        // Forward the exact JSON received from the extension instead of re-encoding it.
+        req->body = rawBody;
         req->timeoutMs = timeoutForType(type);
         req->noLaunch = message.value(QStringLiteral("noLaunch")).toBool(false);
         send(req, false);
@@ -206,6 +221,7 @@ private:
         bool noLaunch = false;
         bool launched = false;
         QString staleToken;
+        quint16 stalePort = 0;
     };
 
     void send(const QSharedPointer<Request> &req, bool afterLaunch) {
@@ -220,8 +236,10 @@ private:
                         QStringLiteral("Cascade is not running"));
             return;
         }
-        if (!afterLaunch && ipc.valid)
+        if (!afterLaunch && ipc.valid) {
             req->staleToken = ipc.token;
+            req->stalePort = ipc.port;
+        }
         const int timeoutMs = afterLaunch ? qMax(req->timeoutMs, 20000) : req->timeoutMs;
         QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/v1/message").arg(ipc.port)));
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -269,7 +287,8 @@ private:
     static QJsonValue idOr(const QSharedPointer<Request> &req) { return req->id; }
 
     void beginLaunch(const QSharedPointer<Request> &req) {
-        m_waiting.append(req);
+        if (!m_waiting.contains(req))
+            m_waiting.append(req);
         if (m_launching)
             return;
         if (!launchApp()) {
@@ -295,15 +314,22 @@ private:
         if (ipc.valid) {
             const QList<QSharedPointer<Request>> waiting = m_waiting;
             m_waiting.clear();
-            m_launchTimer.stop();
-            m_launching = false;
             for (const auto &req : waiting) {
-                if (req->staleToken.isEmpty() || ipc.token != req->staleToken)
-                    send(req, true);
+                // Requests sent against the previous app instance stay waiting until the new
+                // instance publishes a different token (or port), or the launch times out.
+                const bool aimedAtOldInstance =
+                    !req->staleToken.isEmpty() && ipc.token == req->staleToken
+                    && (req->stalePort == 0 || ipc.port == req->stalePort);
+                if (aimedAtOldInstance)
+                    m_waiting.append(req);
                 else
-                    beginLaunch(req);
+                    send(req, true);
             }
-            return;
+            if (m_waiting.isEmpty()) {
+                m_launchTimer.stop();
+                m_launching = false;
+                return;
+            }
         }
         if (m_launchElapsed.elapsed() >= kLaunchWaitMs) {
             const QList<QSharedPointer<Request>> waiting = m_waiting;
@@ -317,7 +343,9 @@ private:
     }
 
     void finish(const QJsonValue &id, QJsonObject reply) {
-        if (!id.isUndefined() && !reply.contains(QStringLiteral("id")))
+        // The request id is part of the transport envelope. Payloads (e.g. probeVideo carries the
+        // site's own video id) must never shadow it, or the extension cannot match the reply.
+        if (!id.isUndefined())
             reply.insert(QStringLiteral("id"), id);
         writeMessage(reply);
         if (m_pending > 0)
@@ -349,10 +377,11 @@ int main(int argc, char *argv[]) {
     Host host;
     std::thread reader([&host] {
         while (true) {
-            const QJsonObject message = readMessage();
-            if (message.isEmpty())
+            QByteArray raw;
+            QJsonObject message;
+            if (!readMessage(&raw, &message))
                 break;
-            QMetaObject::invokeMethod(&host, [&host, message] { host.handleMessage(message); },
+            QMetaObject::invokeMethod(&host, [&host, message, raw] { host.handleMessage(message, raw); },
                                       Qt::QueuedConnection);
         }
         QMetaObject::invokeMethod(&host, [&host] { host.readerClosed(); }, Qt::QueuedConnection);

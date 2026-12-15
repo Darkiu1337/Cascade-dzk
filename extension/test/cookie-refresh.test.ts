@@ -163,7 +163,7 @@ describe('auth-expired cookie refresh request', () => {
     ]);
     expect(requests[0]).toMatchObject({
       type: 'refreshCookies',
-      id: 'dl-1',
+      downloadId: 'dl-1',
       cookies: 'session=s1',
       finalUrlCookies: 'cdn=c2',
     });
@@ -310,7 +310,7 @@ describe('auth-expired cookie refresh cooldown, attempts and concurrency', () =>
       authItem({ id: 'dl-2', url: 'https://bank.example/other.pdf' }),
       authItem({ id: 'dl-3', url: 'https://bank.example/third.pdf' }),
     ]);
-    expect(requests.map((r) => r.id)).toEqual(['dl-1']);
+    expect(requests.map((r) => r.downloadId)).toEqual(['dl-1']);
     expect(onUnsupported).toHaveBeenCalledTimes(1);
     expect(persisted['dl-1']?.attempts).toEqual([1000]);
     expect(persisted['dl-2']).toBeUndefined();
@@ -331,6 +331,30 @@ describe('auth-expired cookie refresh cooldown, attempts and concurrency', () =>
 
     await refresher.refresh([authItem()], undefined, undefined, ['refreshCookies']);
     expect(requests).toEqual([]);
+  });
+
+  it('does not keep a previously clean cache when a later storage read fails', async () => {
+    let loads = 0;
+    let fail = false;
+    const refresher = new AuthCookieRefresher({
+      loadState: async () => {
+        loads++;
+        if (fail) throw new Error('storage read failed');
+        return {};
+      },
+      saveState: async () => {},
+      getCookies: async () => '',
+      now: () => 1000,
+    });
+    await refresher.refresh([]);
+    expect(loads).toBe(1);
+
+    // A candidate forces a reload; its failure must invalidate the clean cache.
+    fail = true;
+    await refresher.refresh([authItem()]);
+    expect(loads).toBe(2);
+    await refresher.refresh([]);
+    expect(loads).toBe(3);
   });
 
   it('keeps cooldown/attempt state in memory when storage read and write fail', async () => {

@@ -92,8 +92,9 @@ the message and can launch the app when needed. Error codes the host may return 
 **Envelope** (every request): `id` (string, e.g. `"k4fqpc-13"`), `type`, optional
 `noLaunch: true` (a hint for the host — "don't start the app for this"; the app can ignore it).
 **Every reply** is HTTP 200 + a JSON object: `{"ok": true, ...}` or
-`{"ok": false, "error": {"code": "<snake_case>", "message": "<human text>"}}`. The host adds
-`id`. Replies must be < 1 MiB. **Answer immediately** — never block on a dialog: `download`,
+`{"ok": false, "error": {"code": "<snake_case>", "message": "<human text>"}}`. The host owns the
+top-level `id` for correlation (requests and replies); payload fields that identify something else
+use names such as `downloadId`, `videoId` or `formatId`. Replies must be < 1 MiB. **Answer immediately** — never block on a dialog: `download`,
 `batch` and `video` hold the user's click (a captured browser download is paused until the reply);
 show UI asynchronously after replying.
 

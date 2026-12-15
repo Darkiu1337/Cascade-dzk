@@ -18,6 +18,13 @@ const session = (api.storage as typeof api.storage & { session?: chrome.storage.
 
 const keyFor = (tabId: number) => `media:${tabId}`;
 
+/** Bumped when a tab's list is cleared or the tab is removed, invalidating in-flight async work. */
+const generations = new Map<number, number>();
+const generationOf = (tabId: number) => generations.get(tabId) ?? 0;
+const bumpGeneration = (tabId: number): void => {
+  generations.set(tabId, generationOf(tabId) + 1);
+};
+
 /** The page each tab shows (without its #fragment), to tell a single-page app's new view from a scroll. */
 const pages = new Map<number, string>();
 const pageOf = (url: string) => url.split('#')[0]!;
@@ -46,8 +53,13 @@ export function getTabMedia(tabId: number): Promise<MediaItem[]> {
   if (mem) return Promise.resolve(mem);
   let p = loaded.get(tabId);
   if (!p) {
-    p = (session ? session.get(keyFor(tabId)) : Promise.resolve({} as Record<string, unknown>))
+    const generation = generationOf(tabId);
+    let load: Promise<MediaItem[]>;
+    load = (session ? session.get(keyFor(tabId)) : Promise.resolve({} as Record<string, unknown>))
       .then((r) => {
+        // A clear/navigation or tab removal while the session read was pending wins over the
+        // stale snapshot: never resurrect old media.
+        if (generationOf(tabId) !== generation) return tabs.get(tabId) ?? [];
         const list = (r[keyFor(tabId)] as MediaItem[] | undefined) ?? [];
         // Items sniffed while loading take precedence.
         const cur = tabs.get(tabId);
@@ -56,8 +68,11 @@ export function getTabMedia(tabId: number): Promise<MediaItem[]> {
         return merged;
       })
       .catch(() => tabs.get(tabId) ?? [])
-      .finally(() => loaded.delete(tabId));
-    loaded.set(tabId, p);
+      .finally(() => {
+        if (loaded.get(tabId) === load) loaded.delete(tabId);
+      });
+    p = load;
+    loaded.set(tabId, load);
   }
   return p;
 }
@@ -76,6 +91,8 @@ function persist(tabId: number): void {
 }
 
 export function clearTab(tabId: number, keepUrl?: string): void {
+  bumpGeneration(tabId);
+  loaded.delete(tabId);
   const cur = tabs.get(tabId) ?? [];
   const kept = keepUrl ? cur.filter((m) => m.url === keepUrl) : [];
   tabs.set(tabId, kept);
@@ -85,7 +102,12 @@ export function clearTab(tabId: number, keepUrl?: string): void {
 }
 
 async function record(tabId: number, item: MediaItem): Promise<void> {
-  const cur = await getTabMedia(tabId);
+  const generation = generationOf(tabId);
+  await getTabMedia(tabId);
+  // A clear/navigation or tab removal during the await invalidates this response.
+  if (generationOf(tabId) !== generation) return;
+  // Re-read after the await: several responses in the same tick must not overwrite each other.
+  const cur = tabs.get(tabId) ?? [];
   const { list, changed } = addMedia(cur, item);
   if (!changed) return;
   tabs.set(tabId, list);
@@ -95,8 +117,18 @@ async function record(tabId: number, item: MediaItem): Promise<void> {
   if (item.kind !== 'segment') notify(tabId);
 }
 
+function headerNameEquals(name: string, lower: string): boolean {
+  if (name.length !== lower.length) return false;
+  for (let i = 0; i < name.length; i++) {
+    let c = name.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== lower.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
 function header(headers: chrome.webRequest.HttpHeader[] | undefined, name: string): string | undefined {
-  return headers?.find((h) => h.name.toLowerCase() === name)?.value;
+  return headers?.find((h) => headerNameEquals(h.name, name))?.value;
 }
 
 export function initSniffer(): void {
@@ -113,6 +145,7 @@ export function initSniffer(): void {
       const headers: Record<string, string> = {};
       if (req?.referer) headers.Referer = req.referer;
       if (req?.origin) headers.Origin = req.origin;
+      const quality = qualityFromUrl(d.url);
       const item: MediaItem = {
         key: mediaKey(d.url),
         url: d.url,
@@ -122,7 +155,7 @@ export function initSniffer(): void {
         ts: Date.now(),
         ...(contentType ? { mime: contentType.split(';')[0]!.trim() } : {}),
         ...(size !== undefined && cls.kind !== 'hls' && cls.kind !== 'dash' ? { size } : {}),
-        ...(qualityFromUrl(d.url) ? { quality: qualityFromUrl(d.url)! } : {}),
+        ...(quality ? { quality } : {}),
         ...(Object.keys(headers).length ? { headers } : {}),
         ...((d as { documentUrl?: string }).documentUrl || (d as { initiator?: string }).initiator
           ? { frameUrl: (d as { documentUrl?: string }).documentUrl ?? (d as { initiator?: string }).initiator! }
@@ -151,8 +184,15 @@ export function initSniffer(): void {
     if (before !== undefined && before !== page) clearTab(d.tabId, d.url);
   });
   api.tabs.onRemoved.addListener((tabId) => {
+    bumpGeneration(tabId);
     tabs.delete(tabId);
     pages.delete(tabId);
+    loaded.delete(tabId);
+    const timer = persistTimers.get(tabId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      persistTimers.delete(tabId);
+    }
     session?.remove(keyFor(tabId)).catch(() => {});
   });
 }

@@ -24,10 +24,16 @@ const ITEMS: Array<{ id: string; title: string; contexts: Ctx[] }> = [
   { id: 'cascade-all-videos', title: t('downloadAllVideosWithCascade'), contexts: ['page', 'video', 'audio'] as Ctx[] },
 ];
 
+let lastFolderMenuVisible: boolean | undefined;
+let menuOpSeq = 0;
+
 export async function createMenus(): Promise<void> {
   const menus = api.contextMenus;
   if (!menus) return;
+  const token = ++menuOpSeq;
+  lastFolderMenuVisible = undefined;
   await menus.removeAll();
+  if (token === menuOpSeq) lastFolderMenuVisible = undefined;
   for (const it of ITEMS) {
     menus.create({ id: it.id, title: it.title, contexts: it.contexts as [Ctx, ...Ctx[]] }, () => void api.runtime.lastError);
   }
@@ -37,6 +43,7 @@ export async function createMenus(): Promise<void> {
 export async function syncFolderMenu(capabilities?: string[], unsupportedFeatures?: string[]): Promise<void> {
   const menus = api.contextMenus;
   if (!menus) return;
+  const token = ++menuOpSeq;
   let caps = capabilities;
   let unsupported = unsupportedFeatures;
   if (caps === undefined || unsupported === undefined) {
@@ -44,10 +51,30 @@ export async function syncFolderMenu(capabilities?: string[], unsupportedFeature
     caps ??= st.capabilities;
     unsupported ??= st.unsupportedFeatures;
   }
+  // A newer menu operation superseded this call while it awaited state.
+  if (token !== menuOpSeq) return;
   const visible = !capabilityDenied(caps, 'resolveFolder', unsupported);
+  if (visible === lastFolderMenuVisible) return;
+  let failed = false;
+  const markFailed = () => {
+    failed = true;
+    if (token === menuOpSeq) lastFolderMenuVisible = undefined;
+  };
+  const markSucceeded = () => {
+    if (!failed && token === menuOpSeq) lastFolderMenuVisible = visible;
+  };
   try {
-    menus.update('cascade-resolve-folder', { visible }, () => void api.runtime.lastError);
+    const updated: unknown = menus.update('cascade-resolve-folder', { visible }, () => {
+      if (api.runtime.lastError) markFailed();
+      else markSucceeded();
+    });
+    // Chromium reports update completion through the callback + runtime.lastError; Firefox also
+    // returns a Promise. Only trust the cached visibility after one of those succeeds.
+    if (updated && typeof (updated as PromiseLike<unknown>).then === 'function') {
+      await Promise.resolve(updated).then(markSucceeded, markFailed);
+    }
   } catch {
+    markFailed();
     /* menu may not exist yet or browser lacks update */
   }
 }

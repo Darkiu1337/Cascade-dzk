@@ -22,10 +22,12 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool narrowInspector: backend.selectedId !== "" && win.width < 1160
     readonly property bool compactHeader: win.width < 1040
-    readonly property bool anyDialogOpen: addDialog.visible || batchDialog.visible
-                                          || videoDialog.visible || grabberDialog.visible
-                                          || settingsDialog.visible || helpDialog.visible
+    readonly property bool anyDialogOpen: addDialog.visible || helpDialog.visible
                                           || quitDialog.visible || deleteFileDialog.visible
+                                          || (batchLoader.item ? batchLoader.item.visible : false)
+                                          || (videoLoader.item ? videoLoader.item.visible : false)
+                                          || (grabberLoader.item ? grabberLoader.item.visible : false)
+                                          || (settingsLoader.item ? settingsLoader.item.visible : false)
     readonly property bool textInputFocused: {
         const item = win.activeFocusItem
         return Boolean(item && (item instanceof TextInput || item instanceof TextEdit))
@@ -79,10 +81,10 @@ ApplicationWindow {
         if (deleteFileDialog.visible) { deleteFileDialog.close(); return }
         if (quitDialog.visible) { quitDialog.close(); return }
         if (addDialog.visible) { addDialog.close(); return }
-        if (batchDialog.visible) { batchDialog.close(); return }
-        if (videoDialog.visible) { videoDialog.close(); return }
-        if (grabberDialog.visible) { grabberDialog.close(); return }
-        if (settingsDialog.visible) { settingsDialog.close(); return }
+        if (batchLoader.item && batchLoader.item.visible) { batchLoader.item.close(); return }
+        if (videoLoader.item && videoLoader.item.visible) { videoLoader.item.close(); return }
+        if (grabberLoader.item && grabberLoader.item.visible) { grabberLoader.item.close(); return }
+        if (settingsLoader.item && settingsLoader.item.visible) { settingsLoader.item.close(); return }
         if (helpDialog.visible) { helpDialog.close(); return }
     }
 
@@ -96,6 +98,42 @@ ApplicationWindow {
         addDialog.openManual()
     }
 
+    // Heavy dialogs are created on first use instead of at startup.
+    function openSettings(page) {
+        settingsLoader.active = true
+        settingsLoader.item.openPage(page)
+    }
+
+    function openBatchManual() {
+        batchLoader.active = true
+        batchLoader.item.openManual()
+    }
+
+    function openBatchBrowser(payload) {
+        batchLoader.active = true
+        batchLoader.item.openBrowser(payload)
+    }
+
+    function openVideoUrl(url) {
+        videoLoader.active = true
+        videoLoader.item.openUrl(url)
+    }
+
+    function openVideoBrowser(payload) {
+        videoLoader.active = true
+        videoLoader.item.openBrowser(payload)
+    }
+
+    function openGrabberManual() {
+        grabberLoader.active = true
+        grabberLoader.item.openGrabber()
+    }
+
+    function openGrabberUrl(url) {
+        grabberLoader.active = true
+        grabberLoader.item.openUrl(url)
+    }
+
     function requestQuit() {
         if (backend.activeCount > 0 && !win.quitConfirmed) {
             quitDialog.open()
@@ -107,9 +145,9 @@ ApplicationWindow {
 
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: addDialog.openManual() }
-    Shortcut { sequence: "B"; enabled: !win.typing; onActivated: batchDialog.openManual() }
-    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: grabberDialog.openGrabber() }
-    Shortcut { sequence: ","; enabled: !win.typing; onActivated: settingsDialog.openPage("settings") }
+    Shortcut { sequence: "B"; enabled: !win.typing; onActivated: win.openBatchManual() }
+    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: win.openGrabberManual() }
+    Shortcut { sequence: ","; enabled: !win.typing; onActivated: win.openSettings("settings") }
     Shortcut { sequence: "?"; enabled: !win.textInputFocused; onActivated: helpDialog.visible ? helpDialog.close() : helpDialog.open() }
     Shortcut { sequence: "Space"; enabled: !win.typing && backend.selectedId !== ""; onActivated: backend.toggleDownload(backend.selectedId) }
     Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: win.selectRelative(-1) }
@@ -153,9 +191,9 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onBatchRequested(payload) { Qt.callLater(function() { batchDialog.openBrowser(payload) }) }
-        function onVideoRequested(payload) { Qt.callLater(function() { videoDialog.openBrowser(payload) }) }
-        function onOpenPage(page) { Qt.callLater(function() { settingsDialog.openPage(page) }) }
+        function onBatchRequested(payload) { Qt.callLater(function() { win.openBatchBrowser(payload) }) }
+        function onVideoRequested(payload) { Qt.callLater(function() { win.openVideoBrowser(payload) }) }
+        function onOpenPage(page) { Qt.callLater(function() { win.openSettings(page) }) }
         function onToast(message, kind) { toast.show(message, kind) }
         function onSelectionChanged() {
             const row = backend.rowForDownload(backend.selectedId)
@@ -169,468 +207,459 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        ColumnLayout {
+        RowLayout {
             anchors.fill: parent
             spacing: 0
 
-            // Header bar
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 54
-                color: theme.sidebar
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: win.width < 880 ? 12 : 16
-                    anchors.rightMargin: 12
-                    spacing: win.width < 880 ? 6 : 10
-
-                    Image {
-                        source: "qrc:/cascade.svg"
-                        sourceSize.width: 64
-                        sourceSize.height: 64
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
-                    }
-                    Label {
-                        text: "Cascade"
-                        color: theme.foreground
-                        font.pixelSize: theme.textSize + 5
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: -0.3
-                    }
-
-                    Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
-
-                    AppTextField {
-                        id: searchField
-                        Layout.preferredWidth: win.width >= 1120 ? 210 : 148
-                        compact: true
-                        iconName: "search"
-                        showClear: true
-                        placeholderText: qsTr("Search")
-                        onTextChanged: backend.setSearch(text)
-                        Keys.onEscapePressed: {
-                            text = ""
-                            focus = false
-                        }
-                    }
-
-                    AppButton {
-                        text: qsTr("New")
-                        iconName: "plus"
-                        primary: true
-                        tip: qsTr("New download") + " (N)"
-                        onClicked: addDialog.openManual()
-                    }
-
-                    // Full buttons on wide screens, icon buttons on narrow tiles — never hidden!
-                    AppButton {
-                        visible: !win.compactHeader
-                        text: qsTr("Batch")
-                        iconName: "list"
-                        ghost: true
-                        tip: qsTr("Batch links") + " (B)"
-                        onClicked: batchDialog.openManual()
-                    }
-                    AppButton {
-                        visible: !win.compactHeader
-                        text: qsTr("Grab")
-                        iconName: "globe"
-                        ghost: true
-                        tip: qsTr("Site grabber") + " (G)"
-                        onClicked: grabberDialog.openGrabber()
-                    }
-
-                    AppIconButton {
-                        visible: win.compactHeader
-                        iconName: "list"
-                        tip: qsTr("Batch links") + " (B)"
-                        onClicked: batchDialog.openManual()
-                    }
-                    AppIconButton {
-                        visible: win.compactHeader
-                        iconName: "globe"
-                        tip: qsTr("Site grabber") + " (G)"
-                        onClicked: grabberDialog.openGrabber()
+                    Sidebar {
+                        id: sidebar
+                        Layout.preferredWidth: Math.round(Math.max(204, Math.min(236, win.width * 0.20)))
+                        Layout.minimumWidth: 196
+                        Layout.fillHeight: true
                     }
 
                     Rectangle {
                         Layout.preferredWidth: 1
-                        Layout.preferredHeight: 20
+                        Layout.fillHeight: true
                         color: theme.border
                     }
 
-                    AppIconButton {
-                        iconName: "sliders"
-                        tip: qsTr("Settings") + " (,)"
-                        onClicked: settingsDialog.openPage("settings")
-                    }
-                    AppIconButton {
-                        iconName: "help"
-                        tip: qsTr("Shortcuts and help") + " (?)"
-                        onClicked: helpDialog.open()
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: theme.border
-            }
-
-            // Master-Detail split
-            RowLayout {
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
 
-                Sidebar {
-                    id: sidebar
-                    Layout.preferredWidth: Math.round(Math.max(204, Math.min(236, win.width * 0.20)))
-                    Layout.minimumWidth: 196
-                    Layout.fillHeight: true
-                }
-
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.fillHeight: true
-                    color: theme.border
-                }
-
-                // Downloads main pane
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 0
-
-                    // Toolbar
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 58
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 18
-                            anchors.rightMargin: 16
-                            spacing: 8
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: win.pageTitle
-                                    color: theme.foreground
-                                    font.pixelSize: theme.textSize + 4
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("%n download(s)", "", backend.visibleCount)
-                                          + (backend.activeCount > 0
-                                             ? " · " + qsTr("%n active", "", backend.activeCount) : "")
-                                          + (backend.queuePaused ? " · " + qsTr("Queue paused") : "")
-                                    color: theme.muted
-                                    font.pixelSize: Math.max(10, theme.textSize - 1)
-                                    elide: Text.ElideRight
-                                }
-                            }
-                            AppButton {
-                                visible: backend.completedCount > 0 && backend.filter !== "history"
-                                text: qsTr("Clear completed")
-                                small: true
-                                ghost: true
-                                onClicked: backend.clearFinished()
-                            }
-                            AppButton {
-                                visible: backend.filter === "history" && backend.stats.archived > 0
-                                text: qsTr("Delete history")
-                                small: true
-                                ghost: true
-                                onClicked: backend.purgeHistory()
-                            }
-                            AppIconButton {
-                                visible: backend.queuePaused || backend.activeCount > 0 || backend.queuedCount > 0
-                                iconName: backend.queuePaused ? "play" : "pause"
-                                tip: backend.queuePaused ? qsTr("Resume queue") : qsTr("Pause queue")
-                                onClicked: backend.queuePaused ? backend.resumeQueue() : backend.pauseQueue()
-                            }
-                            AppIconButton {
-                                visible: backend.pausedCount > 0 || backend.failedCount > 0
-                                iconName: "play"
-                                tip: qsTr("Resume all")
-                                onClicked: backend.resumeAll()
-                            }
-                            AppIconButton {
-                                iconName: "folder"
-                                tip: qsTr("Open folder")
-                                onClicked: backend.openDownloadFolder()
-                            }
-                        }
-                    }
-
-                    // Column headings
+                    // Header bar
                     Rectangle {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 28
-                        visible: downloadList.count > 0
-                        color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.55)
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            height: 1
-                            color: theme.border
-                        }
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: theme.border
-                        }
+                        Layout.preferredHeight: 54
+                        color: theme.sidebar
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 20
-                            anchors.rightMargin: 16
-                            spacing: 12
-                            Item { Layout.preferredWidth: 36; Layout.preferredHeight: 1 }
-                            Label {
-                                Layout.fillWidth: true; Layout.preferredWidth: 0
-                                text: qsTr("NAME") + (backend.sortKey === "name" ? (backend.sortDescending ? " ↓" : " ↑") : "")
-                                color: backend.sortKey === "name" ? theme.accent : theme.muted
-                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
-                                TapHandler { onTapped: win.sortBy("name") }
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            }
-                            Label {
-                                Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight
-                                text: qsTr("SIZE") + (backend.sortKey === "size" ? (backend.sortDescending ? " ↓" : " ↑") : "")
-                                color: backend.sortKey === "size" ? theme.accent : theme.muted
-                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
-                                TapHandler { onTapped: win.sortBy("size") }
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            }
-                            Label {
-                                Layout.preferredWidth: 148
-                                text: qsTr("PROGRESS") + (backend.sortKey === "progress" ? (backend.sortDescending ? " ↓" : " ↑") : "")
-                                color: backend.sortKey === "progress" ? theme.accent : theme.muted
-                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
-                                TapHandler { onTapped: win.sortBy("progress") }
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            }
-                            Label {
-                                Layout.preferredWidth: 76; horizontalAlignment: Text.AlignRight
-                                text: qsTr("SPEED") + (backend.sortKey === "speed" ? (backend.sortDescending ? " ↓" : " ↑") : "")
-                                color: backend.sortKey === "speed" ? theme.accent : theme.muted
-                                font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
-                                TapHandler { onTapped: win.sortBy("speed") }
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            }
-                            Item { Layout.preferredWidth: 68; Layout.preferredHeight: 1 }
-                        }
-                    }
+                            anchors.leftMargin: win.width < 880 ? 12 : 16
+                            anchors.rightMargin: 12
+                            spacing: win.width < 880 ? 6 : 10
 
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        ListView {
-                            id: downloadList
-                            anchors.fill: parent
-                            anchors.topMargin: 6
-                            anchors.bottomMargin: 6
-                            clip: true
-                            model: backend
-                            spacing: 4
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: AppScrollBar {}
-                            currentIndex: -1
-                            delegate: DownloadRow {
-                                onRemoveRequested: function(id) { backend.removeDownload(id, false) }
-                                onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
+                            AppTextField {
+                                id: searchField
+                                Layout.preferredWidth: win.width >= 1120 ? 210 : 148
+                                compact: true
+                                iconName: "search"
+                                showClear: true
+                                placeholderText: qsTr("Search")
+                                onTextChanged: backend.setSearch(text)
+                                Keys.onEscapePressed: {
+                                    text = ""
+                                    focus = false
+                                }
                             }
-                            onCurrentIndexChanged: {
-                                if (currentIndex >= 0)
-                                    backend.selectDownload(backend.idAtRow(currentIndex))
-                            }
-                        }
 
-                        // Empty state
-                        Item {
-                            anchors.fill: parent
-                            visible: downloadList.count === 0
-                            ColumnLayout {
-                                anchors.centerIn: parent
-                                width: Math.min(parent.width - 64, 420)
-                                spacing: 12
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.preferredWidth: 68
-                                    Layout.preferredHeight: 68
-                                    radius: 34
-                                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
-                                    border.width: 1
-                                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)
-                                    AppIcon {
-                                        name: backend.filter === "failed" ? "check" : "download"
-                                        size: 28
-                                        color: theme.accent
-                                        anchors.centerIn: parent
-                                    }
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: backend.filter === "failed" ? qsTr("No failures")
-                                          : backend.filter === "completed" ? qsTr("Nothing finished yet")
-                                          : backend.filter === "queued" ? qsTr("The queue is empty")
-                                          : backend.filter === "history" ? qsTr("History is empty")
-                                          : backend.filter === "active" ? qsTr("Nothing downloading")
-                                          : backend.category !== "all" ? qsTr("Nothing in %1 yet").arg(sidebar.categoryLabel(backend.category))
-                                          : qsTr("Nothing downloading")
-                                    color: theme.foreground
-                                    font.pixelSize: theme.textSize + 7
-                                    font.weight: Font.DemiBold
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.Wrap
-                                    text: backend.filter === "all" && backend.category === "all"
-                                          ? qsTr("Paste a link, drop one here, or let the browser extension hand it over.")
-                                          : qsTr("Pick another filter, or start something new.")
-                                    color: theme.muted
-                                    font.pixelSize: theme.textSize
-                                }
-                                RowLayout {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    spacing: 8
-                                    AppButton {
-                                        text: qsTr("New download")
-                                        iconName: "plus"
-                                        primary: true
-                                        onClicked: addDialog.openManual()
-                                    }
-                                    AppButton {
-                                        text: qsTr("Browser setup")
-                                        iconName: "globe"
-                                        ghost: true
-                                        onClicked: settingsDialog.openPage("browserIntegration")
-                                    }
-                                }
+                            Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
+
+                            AppButton {
+                                text: qsTr("New")
+                                iconName: "plus"
+                                primary: true
+                                tip: qsTr("New download") + " (N)"
+                                onClicked: addDialog.openManual()
+                            }
+
+                            // Full buttons on wide screens, icon buttons on narrow tiles — never hidden!
+                            AppButton {
+                                visible: !win.compactHeader
+                                text: qsTr("Batch")
+                                iconName: "list"
+                                ghost: true
+                                tip: qsTr("Batch links") + " (B)"
+                                onClicked: win.openBatchManual()
+                            }
+                            AppButton {
+                                visible: !win.compactHeader
+                                text: qsTr("Grab")
+                                iconName: "globe"
+                                ghost: true
+                                tip: qsTr("Site grabber") + " (G)"
+                                onClicked: win.openGrabberManual()
+                            }
+
+                            AppIconButton {
+                                visible: win.compactHeader
+                                iconName: "list"
+                                tip: qsTr("Batch links") + " (B)"
+                                onClicked: win.openBatchManual()
+                            }
+                            AppIconButton {
+                                visible: win.compactHeader
+                                iconName: "globe"
+                                tip: qsTr("Site grabber") + " (G)"
+                                onClicked: win.openGrabberManual()
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: 1
+                                Layout.preferredHeight: 20
+                                color: theme.border
+                            }
+
+                            AppIconButton {
+                                iconName: "sliders"
+                                tip: qsTr("Settings") + " (,)"
+                                onClicked: win.openSettings("settings")
+                            }
+                            AppIconButton {
+                                iconName: "help"
+                                tip: qsTr("Shortcuts and help") + " (?)"
+                                onClicked: helpDialog.open()
                             }
                         }
                     }
 
-                    // Footer bar
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 1
                         color: theme.border
                     }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 32
-                        color: theme.sidebar
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 16
-                            spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
 
+                        // Downloads main pane
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 0
+
+                            // Toolbar
                             Item {
-                                implicitWidth: browserRow.implicitWidth + 8
-                                implicitHeight: 22
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 58
                                 RowLayout {
-                                    id: browserRow
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    Rectangle {
-                                        Layout.preferredWidth: 7
-                                        Layout.preferredHeight: 7
-                                        radius: 3.5
-                                        color: backend.browserConnected ? theme.success : theme.muted
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 18
+                                    anchors.rightMargin: 16
+                                    spacing: 8
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: win.pageTitle
+                                            color: theme.foreground
+                                            font.pixelSize: theme.textSize + 4
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%n download(s)", "", backend.visibleCount)
+                                                  + (backend.activeCount > 0
+                                                     ? " · " + qsTr("%n active", "", backend.activeCount) : "")
+                                                  + (backend.queuePaused ? " · " + qsTr("Queue paused") : "")
+                                            color: theme.muted
+                                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    AppButton {
+                                        visible: backend.completedCount > 0 && backend.filter !== "history"
+                                        text: qsTr("Clear completed")
+                                        small: true
+                                        ghost: true
+                                        onClicked: backend.clearFinished()
+                                    }
+                                    AppButton {
+                                        visible: backend.filter === "history" && backend.stats.archived > 0
+                                        text: qsTr("Delete history")
+                                        small: true
+                                        ghost: true
+                                        onClicked: backend.purgeHistory()
+                                    }
+                                    AppIconButton {
+                                        visible: backend.queuePaused || backend.activeCount > 0 || backend.queuedCount > 0
+                                        iconName: backend.queuePaused ? "play" : "pause"
+                                        tip: backend.queuePaused ? qsTr("Resume queue") : qsTr("Pause queue")
+                                        onClicked: backend.queuePaused ? backend.resumeQueue() : backend.pauseQueue()
+                                    }
+                                    AppIconButton {
+                                        visible: backend.pausedCount > 0 || backend.failedCount > 0
+                                        iconName: "play"
+                                        tip: qsTr("Resume all")
+                                        onClicked: backend.resumeAll()
+                                    }
+                                    AppIconButton {
+                                        iconName: "folder"
+                                        tip: qsTr("Open folder")
+                                        onClicked: backend.openDownloadFolder()
+                                    }
+                                }
+                            }
+
+                            // Column headings
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 28
+                                visible: downloadList.count > 0
+                                color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.55)
+
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    height: 1
+                                    color: theme.border
+                                }
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: theme.border
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 20
+                                    anchors.rightMargin: 16
+                                    spacing: 12
+                                    Item { Layout.preferredWidth: 36; Layout.preferredHeight: 1 }
+                                    Label {
+                                        Layout.fillWidth: true; Layout.preferredWidth: 0
+                                        text: qsTr("NAME") + (backend.sortKey === "name" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                        color: backend.sortKey === "name" ? theme.accent : theme.muted
+                                        font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                        TapHandler { onTapped: win.sortBy("name") }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
-                                        text: backend.browserConnected
-                                              ? qsTr("Browser connected%1").arg(backend.browserName !== "" ? " · " + backend.browserName : "")
-                                              : qsTr("Browser not connected")
-                                        color: browserFootHover.hovered ? theme.foreground : theme.muted
-                                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight
+                                        text: qsTr("SIZE") + (backend.sortKey === "size" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                        color: backend.sortKey === "size" ? theme.accent : theme.muted
+                                        font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                        TapHandler { onTapped: win.sortBy("size") }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    }
+                                    Label {
+                                        Layout.preferredWidth: 148
+                                        text: qsTr("PROGRESS") + (backend.sortKey === "progress" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                        color: backend.sortKey === "progress" ? theme.accent : theme.muted
+                                        font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                        TapHandler { onTapped: win.sortBy("progress") }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    }
+                                    Label {
+                                        Layout.preferredWidth: 76; horizontalAlignment: Text.AlignRight
+                                        text: qsTr("SPEED") + (backend.sortKey === "speed" ? (backend.sortDescending ? " ↓" : " ↑") : "")
+                                        color: backend.sortKey === "speed" ? theme.accent : theme.muted
+                                        font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                        TapHandler { onTapped: win.sortBy("speed") }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    }
+                                    Item { Layout.preferredWidth: 68; Layout.preferredHeight: 1 }
+                                }
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                ListView {
+                                    id: downloadList
+                                    anchors.fill: parent
+                                    anchors.topMargin: 6
+                                    anchors.bottomMargin: 6
+                                    clip: true
+                                    model: backend
+                                    spacing: 4
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: AppScrollBar {}
+                                    currentIndex: -1
+                                    delegate: DownloadRow {
+                                        onRemoveRequested: function(id) { backend.removeDownload(id, false) }
+                                        onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
+                                    }
+                                    onCurrentIndexChanged: {
+                                        if (currentIndex >= 0)
+                                            backend.selectDownload(backend.idAtRow(currentIndex))
                                     }
                                 }
-                                HoverHandler {
-                                    id: browserFootHover
-                                    cursorShape: Qt.PointingHandCursor
-                                }
-                                TapHandler {
-                                    onTapped: settingsDialog.openPage("browserIntegration")
+
+                                // Empty state
+                                Item {
+                                    anchors.fill: parent
+                                    visible: downloadList.count === 0
+                                    ColumnLayout {
+                                        anchors.centerIn: parent
+                                        width: Math.min(parent.width - 64, 420)
+                                        spacing: 12
+                                        Rectangle {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            Layout.preferredWidth: 68
+                                            Layout.preferredHeight: 68
+                                            radius: 34
+                                            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
+                                            border.width: 1
+                                            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)
+                                            AppIcon {
+                                                name: backend.filter === "failed" ? "check" : "download"
+                                                size: 28
+                                                color: theme.accent
+                                                anchors.centerIn: parent
+                                            }
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            text: backend.filter === "failed" ? qsTr("No failures")
+                                                  : backend.filter === "completed" ? qsTr("Nothing finished yet")
+                                                  : backend.filter === "queued" ? qsTr("The queue is empty")
+                                                  : backend.filter === "history" ? qsTr("History is empty")
+                                                  : backend.filter === "active" ? qsTr("Nothing downloading")
+                                                  : backend.category !== "all" ? qsTr("Nothing in %1 yet").arg(sidebar.categoryLabel(backend.category))
+                                                  : qsTr("Nothing downloading")
+                                            color: theme.foreground
+                                            font.pixelSize: theme.textSize + 7
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            wrapMode: Text.Wrap
+                                            text: backend.filter === "all" && backend.category === "all"
+                                                  ? qsTr("Paste a link, drop one here, or let the browser extension hand it over.")
+                                                  : qsTr("Pick another filter, or start something new.")
+                                            color: theme.muted
+                                            font.pixelSize: theme.textSize
+                                        }
+                                        RowLayout {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            Layout.topMargin: 6
+                                            spacing: 8
+                                            AppButton {
+                                                text: qsTr("New download")
+                                                iconName: "plus"
+                                                primary: true
+                                                onClicked: addDialog.openManual()
+                                            }
+                                            AppButton {
+                                                text: qsTr("Browser setup")
+                                                iconName: "globe"
+                                                ghost: true
+                                                onClicked: win.openSettings("browserIntegration")
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
-                            Item { Layout.fillWidth: true }
+                            // Footer bar
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                color: theme.border
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                color: theme.sidebar
 
-                            Label {
-                                visible: backend.scheduleBlocked
-                                text: backend.scheduleStatus
-                                color: theme.warning
-                                font.pixelSize: Math.max(10, theme.textSize - 1)
-                                font.weight: Font.Medium
-                                elide: Text.ElideRight
-                                Layout.maximumWidth: 220
-                            }
-                            Label {
-                                visible: backend.queuePaused
-                                text: qsTr("Queue paused")
-                                color: theme.warning
-                                font.pixelSize: Math.max(10, theme.textSize - 1)
-                                font.weight: Font.Medium
-                            }
-                            Label {
-                                visible: {
-                                    const limit = backend.settings.caronaMode
-                                                  ? backend.settings.caronaLimit
-                                                  : backend.settings.globalSpeedLimit
-                                    return limit > 0
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 16
+                                    anchors.rightMargin: 16
+                                    spacing: 10
+
+                                    Item {
+                                        implicitWidth: browserRow.implicitWidth + 8
+                                        implicitHeight: 22
+                                        RowLayout {
+                                            id: browserRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+                                            Rectangle {
+                                                Layout.preferredWidth: 7
+                                                Layout.preferredHeight: 7
+                                                radius: 3.5
+                                                color: backend.browserConnected ? theme.success : theme.muted
+                                            }
+                                            Label {
+                                                text: backend.browserConnected
+                                                      ? qsTr("Browser connected%1").arg(backend.browserName !== "" ? " · " + backend.browserName : "")
+                                                      : qsTr("Browser not connected")
+                                                color: browserFootHover.hovered ? theme.foreground : theme.muted
+                                                font.pixelSize: Math.max(10, theme.textSize - 1)
+                                            }
+                                        }
+                                        HoverHandler {
+                                            id: browserFootHover
+                                            cursorShape: Qt.PointingHandCursor
+                                        }
+                                        TapHandler {
+                                            onTapped: win.openSettings("browserIntegration")
+                                        }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Label {
+                                        visible: backend.scheduleBlocked
+                                        text: backend.scheduleStatus
+                                        color: theme.warning
+                                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: 220
+                                    }
+                                    Label {
+                                        visible: backend.queuePaused
+                                        text: qsTr("Queue paused")
+                                        color: theme.warning
+                                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        font.weight: Font.Medium
+                                    }
+                                    Label {
+                                        visible: {
+                                            const limit = backend.settings.caronaMode
+                                                          ? backend.settings.caronaLimit
+                                                          : backend.settings.globalSpeedLimit
+                                            return limit > 0
+                                        }
+                                        text: qsTr("Limit") + " "
+                                              + Format.speed(backend.settings.caronaMode
+                                                             ? (backend.settings.caronaLimit || 0)
+                                                             : (backend.settings.globalSpeedLimit || 0))
+                                              + (backend.settings.caronaMode ? " · " + qsTr("Lane mode") : "")
+                                        color: theme.warning
+                                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        font.weight: Font.Medium
+                                    }
+                                    Label {
+                                        text: backend.activeCount > 0 ? Format.speed(backend.totalSpeed) : ""
+                                        color: theme.accent
+                                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        font.weight: Font.DemiBold
+                                    }
                                 }
-                                text: qsTr("Limit") + " "
-                                      + Format.speed(backend.settings.caronaMode
-                                                     ? (backend.settings.caronaLimit || 0)
-                                                     : (backend.settings.globalSpeedLimit || 0))
-                                      + (backend.settings.caronaMode ? " · " + qsTr("Lane mode") : "")
-                                color: theme.warning
-                                font.pixelSize: Math.max(10, theme.textSize - 1)
-                                font.weight: Font.Medium
-                            }
-                            Label {
-                                text: backend.activeCount > 0 ? Format.speed(backend.totalSpeed) : ""
-                                color: theme.accent
-                                font.pixelSize: Math.max(10, theme.textSize - 1)
-                                font.weight: Font.DemiBold
                             }
                         }
-                    }
-                }
 
-                // Inline Inspector (wide windows)
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.fillHeight: true
-                    color: theme.border
-                    visible: backend.selectedId !== "" && win.width >= 1160
-                }
-                DetailPane {
-                    Layout.preferredWidth: 348
-                    Layout.fillHeight: true
-                    visible: backend.selectedId !== "" && win.width >= 1160
-                    onCloseRequested: backend.selectDownload("")
-                    onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
+                        // Inline Inspector (wide windows)
+                        Rectangle {
+                            Layout.preferredWidth: 1
+                            Layout.fillHeight: true
+                            color: theme.border
+                            visible: backend.selectedId !== "" && win.width >= 1160
+                        }
+                        DetailPane {
+                            Layout.preferredWidth: 348
+                            Layout.fillHeight: true
+                            visible: backend.selectedId !== "" && win.width >= 1160
+                            onCloseRequested: backend.selectDownload("")
+                            onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
+                        }
+
                 }
             }
         }
@@ -669,6 +698,7 @@ ApplicationWindow {
 
             DetailPane {
                 anchors.fill: parent
+                visible: win.narrowInspector
                 onCloseRequested: backend.selectDownload("")
                 onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
             }
@@ -709,20 +739,35 @@ ApplicationWindow {
     AddDownloadDialog {
         id: addDialog
         objectName: "addDialog"
-        onOpenVideoRequested: function(url) { videoDialog.openUrl(url) }
-        onOpenGrabberRequested: function(url) { grabberDialog.openUrl(url) }
+        onOpenVideoRequested: function(url) { win.openVideoUrl(url) }
+        onOpenGrabberRequested: function(url) { win.openGrabberUrl(url) }
     }
-    BatchDialog { id: batchDialog }
-    VideoDialog {
-        id: videoDialog
-        onOpenGrabberRequested: function(url) { grabberDialog.openUrl(url) }
+    Loader {
+        id: batchLoader
+        active: false
+        sourceComponent: BatchDialog { }
     }
-    GrabberDialog { id: grabberDialog }
-    SettingsDialog { id: settingsDialog }
+    Loader {
+        id: videoLoader
+        active: false
+        sourceComponent: VideoDialog {
+            onOpenGrabberRequested: function(url) { win.openGrabberUrl(url) }
+        }
+    }
+    Loader {
+        id: grabberLoader
+        active: false
+        sourceComponent: GrabberDialog { }
+    }
+    Loader {
+        id: settingsLoader
+        active: false
+        sourceComponent: SettingsDialog { }
+    }
     HelpDialog {
         id: helpDialog
         objectName: "help"
-        onBrowserSettingsRequested: settingsDialog.openPage("browserIntegration")
+        onBrowserSettingsRequested: win.openSettings("browserIntegration")
     }
     ConfirmDialog {
         id: deleteFileDialog

@@ -19,8 +19,10 @@ export function variantLabel(v: StreamVariant): string {
  */
 export function variantOptions(base: VideoOption, kind: 'hls' | 'dash', variants: StreamVariant[]): VideoOption[] | null {
   const stream = base.stream;
-  if (!stream || variants.length < 2) return null;
-  return variants
+  if (!stream) return null;
+  const videos = variants.filter((v) => v.kind === undefined || v.kind === 'video');
+  if (videos.length < 2) return null;
+  return videos
     .slice()
     .sort((a, b) => variantHeight(b) - variantHeight(a) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0))
     .map((v) => ({

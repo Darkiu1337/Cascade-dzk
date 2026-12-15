@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { VideoOption } from '../src/shared/messages';
+import type { StreamVariant } from '../src/shared/protocol';
 import { variantLabel, variantOptions } from '../src/shared/variants';
 
 const base: VideoOption = {
@@ -37,5 +38,21 @@ describe('stream qualities in the video menu', () => {
   it('keeps the single entry for a manifest with one variant or none', () => {
     expect(variantOptions(base, 'dash', [{ index: 0, url: 'u', height: 720 }])).toBeNull();
     expect(variantOptions(base, 'dash', [])).toBeNull();
+  });
+
+  it('only lists video variants when audio and subtitle tracks are mixed in', () => {
+    const variants: StreamVariant[] = [
+      { index: 0, kind: 'audio', url: 'https://cdn.example/audio-pt.m3u8', language: 'pt-BR', label: 'Portuguese', bandwidth: 128_000 },
+      { index: 1, kind: 'video', url: 'https://cdn.example/720.m3u8', bandwidth: 2_000_000, width: 1280, height: 720 },
+      { index: 2, kind: 'subtitles', url: 'https://cdn.example/subs-en.m3u8', language: 'en', label: 'English' },
+      { index: 3, kind: 'video', url: 'https://cdn.example/1080.m3u8', bandwidth: 5_000_000, width: 1920, height: 1080 },
+    ];
+    const opts = variantOptions(base, 'dash', variants)!;
+    expect(opts.map((o) => [o.label, o.detail, o.stream?.variantIndex])).toEqual([
+      ['1080p', 'DASH · 5000 kbps', 3],
+      ['720p', 'DASH · 2000 kbps', 1],
+    ]);
+    // One video plus audio/subtitle tracks still has no quality choice.
+    expect(variantOptions(base, 'dash', [variants[0]!, variants[1]!, variants[2]!])).toBeNull();
   });
 });

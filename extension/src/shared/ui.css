@@ -58,15 +58,6 @@ body {
   position: relative;
 }
 
-/* Signature 2px accent strip matching Cascade & Migaki */
-body::before {
-  content: "";
-  display: block;
-  height: 2px;
-  width: 100%;
-  background: var(--accent);
-}
-
 button { font: inherit; color: inherit; }
 
 /* Flat elevated card surface matching Cascade desktop */

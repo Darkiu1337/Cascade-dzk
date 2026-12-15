@@ -71,4 +71,12 @@ describe('toolbar badge', () => {
     reflectConnection({ state: 'connected' });
     expect(action.setBadgeText).toHaveBeenLastCalledWith({ text: '2' });
   });
+
+  it('retries the badge update after an API failure instead of caching it as applied', async () => {
+    action.setBadgeText.mockRejectedValueOnce(new Error('api unavailable'));
+    setActiveCount(2);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    setActiveCount(2);
+    expect(action.setBadgeText).toHaveBeenCalledTimes(2);
+  });
 });

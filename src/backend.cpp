@@ -42,6 +42,7 @@
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <memory>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -58,6 +59,47 @@ QString configDirectory() {
 
 QString settingsPath() {
     return configDirectory() + QStringLiteral("/settings.json");
+}
+
+constexpr qint64 kMetalinkLimit = 8 * 1024 * 1024;
+constexpr qint64 kManifestLimit = 4 * 1024 * 1024;
+constexpr qint64 kGrabPageLimit = 4 * 1024 * 1024;
+
+struct CappedBody {
+    QByteArray data;
+    bool overflow = false;
+};
+using CappedBodyPtr = std::shared_ptr<CappedBody>;
+
+void attachCappedBody(QNetworkReply *reply, QObject *context, const CappedBodyPtr &body, qint64 limit) {
+    QObject::connect(reply, &QNetworkReply::readyRead, context, [reply, body, limit] {
+        if (body->overflow) {
+            reply->readAll();
+            return;
+        }
+        const QByteArray chunk = reply->readAll();
+        if (body->data.size() + chunk.size() > limit) {
+            body->data.clear();
+            body->overflow = true;
+            reply->abort();
+        } else {
+            body->data.append(chunk);
+        }
+    });
+}
+
+void finishCappedBody(QNetworkReply *reply, const CappedBodyPtr &body, qint64 limit) {
+    if (body->overflow) {
+        reply->readAll();
+        return;
+    }
+    const QByteArray chunk = reply->readAll();
+    if (body->data.size() + chunk.size() > limit) {
+        body->data.clear();
+        body->overflow = true;
+    } else {
+        body->data.append(chunk);
+    }
 }
 
 QString cleanFileName(QString name) {
@@ -508,19 +550,31 @@ void Backend::initialize() {
                 Record *record = this->record(id);
                 if (!record)
                     return;
-                if (total > 0)
-                    record->size = total;
-                record->received = received;
-                record->speed = speed;
-                record->activeConnections = active;
-                record->eta = eta;
+                const qint64 nextSize = total > 0 ? total : record->size;
+                const bool aggregatesSame = record->received == received && record->size == nextSize
+                                            && record->speed == speed && record->activeConnections == active
+                                            && record->eta == eta;
+                const bool segmentsDirty = id == m_selected && m_liveSegmentsDirty;
                 if (record->status == QStringLiteral("downloading")) {
                     record->speedHistory.append(speed);
                     while (record->speedHistory.size() > 80)
                         record->speedHistory.removeFirst();
                 }
+                if (aggregatesSame && !segmentsDirty) {
+                    if (record->status == QStringLiteral("completed"))
+                        m_countsCache.valid = false;
+                    return;
+                }
+                record->size = nextSize;
+                record->received = received;
+                record->speed = speed;
+                record->activeConnections = active;
+                record->eta = eta;
+                if (segmentsDirty)
+                    m_liveSegmentsDirty = false;
                 emitRow(id, {ReceivedRole, SizeRole, ProgressRole, SpeedRole, EtaRole, ActiveConnectionsRole});
-                emit speedChanged();
+                if (!aggregatesSame)
+                    emit speedChanged();
                 if (id == m_selected)
                     updateDetail();
             });
@@ -557,16 +611,16 @@ void Backend::initialize() {
             });
     connect(m_engine, &DownloadEngine::segments, this,
             [this](const QString &id, const QVariantList &segments, int active) {
+                Q_UNUSED(active);
                 if (id != m_selected)
                     return;
                 Record *record = this->record(id);
                 if (!record)
                     return;
-                record->activeConnections = active;
-                m_liveSegments.insert(id, segments);
-                m_detail.insert(QStringLiteral("segments"), segments);
-                m_detail.insert(QStringLiteral("activeConnections"), active);
-                emit detailChanged();
+                if (m_liveSegments.value(id) != segments) {
+                    m_liveSegments.insert(id, segments);
+                    m_liveSegmentsDirty = true;
+                }
             });
     connect(m_engine, &DownloadEngine::completed, this,
             [this](const QString &id, const QString &path, qint64 size) {
@@ -585,6 +639,8 @@ void Backend::initialize() {
                 record->eta = 0;
                 record->segments = QJsonArray();
                 m_liveSegments.remove(id);
+                if (id == m_selected)
+                    m_liveSegmentsDirty = false;
                 record->finishedAt = QDateTime::currentMSecsSinceEpoch();
                 record->error.clear();
                 record->errorCode.clear();
@@ -666,6 +722,8 @@ void Backend::initialize() {
                 record->speed = 0;
                 record->activeConnections = 0;
                 m_liveSegments.remove(id);
+                if (id == m_selected)
+                    m_liveSegmentsDirty = false;
                 saveRecord(*record, false);
                 refreshVisible();
                 emitRow(id, {StatusRole, ErrorRole, SpeedRole, ActiveConnectionsRole});
@@ -713,8 +771,22 @@ void Backend::initialize() {
     if (m_instance.listen(Backend::instanceServerName())) {
         connect(&m_instance, &QLocalServer::newConnection, this, [this] {
             while (QLocalSocket *socket = m_instance.nextPendingConnection()) {
-                connect(socket, &QLocalSocket::readyRead, this, [this, socket] {
-                    const QByteArray raw = socket->readAll().trimmed();
+                const auto buffer = std::make_shared<QByteArray>();
+                const auto handled = std::make_shared<bool>(false);
+                connect(socket, &QLocalSocket::readyRead, this, [this, socket, buffer, handled] {
+                    if (*handled) {
+                        socket->readAll();
+                        return;
+                    }
+                    buffer->append(socket->readAll());
+                    const QByteArray raw = buffer->trimmed();
+                    if (raw.startsWith('{') && !raw.contains('\n')) {
+                        QJsonParseError pending{};
+                        QJsonDocument::fromJson(raw, &pending);
+                        if (pending.error != QJsonParseError::NoError)
+                            return;
+                    }
+                    *handled = true;
                     if (raw.startsWith('{')) {
                         const QJsonParseError parseError = [&] {
                             QJsonParseError e{};
@@ -725,6 +797,7 @@ void Backend::initialize() {
                             socket->write("{\"ok\":false,\"error\":\"Invalid request\"}\n");
                             socket->flush();
                             socket->disconnectFromServer();
+                            socket->deleteLater();
                             return;
                         }
                         const QJsonObject request = QJsonDocument::fromJson(raw).object();
@@ -895,6 +968,7 @@ void Backend::initialize() {
             record.speed = speed;
             record.error = error;
             record.addedAt = QDateTime::currentMSecsSinceEpoch() - 1000 * 60 * 17;
+            record.position = m_nextPosition++;
             record.finishedAt = status == QStringLiteral("completed") ? QDateTime::currentMSecsSinceEpoch() - 1000 * 60 * 2 : 0;
             record.connections = 8;
             record.activeConnections = status == QStringLiteral("downloading") ? 8 : 0;
@@ -1103,6 +1177,7 @@ void Backend::loadRecords() {
             record.status = QStringLiteral("paused");
         m_records.insert(record.id, record);
         m_order.append(record.id);
+        m_nextPosition = qMax(m_nextPosition, record.position + 1);
     }
 }
 
@@ -1311,32 +1386,49 @@ QHash<int, QByteArray> Backend::roleNames() const {
 }
 
 void Backend::refreshVisible() {
-    QList<QString> next;
-    next.reserve(m_order.size());
+    m_countsCache.valid = false;
+    m_speedCacheValid = false;
+    struct VisibleEntry {
+        QString id;
+        QString textKey;
+        double numberKey = 0.0;
+        int order = 0;
+    };
     const QString search = m_search.trimmed().toLower();
     const bool showHistory = m_filter == QStringLiteral("history");
+    const bool filterActive = m_filter == QStringLiteral("active");
+    const bool filterQueued = m_filter == QStringLiteral("queued");
+    const bool filterCompleted = m_filter == QStringLiteral("completed");
+    const bool filterFailed = m_filter == QStringLiteral("failed");
+    const bool filterCategory = m_category != QStringLiteral("all");
+    const bool stringSort = m_sortKey == QStringLiteral("name") || m_sortKey == QStringLiteral("status")
+                            || m_sortKey == QStringLiteral("host") || m_sortKey == QStringLiteral("category");
+    QList<VisibleEntry> entries;
+    entries.reserve(m_order.size());
+    int order = 0;
     for (const QString &id : m_order) {
         const Record *record = this->record(id);
         if (!record)
             continue;
+        ++order;
         if (showHistory) {
             if (!record->archived)
                 continue;
         } else {
             if (record->archived)
                 continue;
-            if (m_filter == QStringLiteral("active")
+            if (filterActive
                 && !(record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing")
                      || record->status == QStringLiteral("paused")))
                 continue;
-            if (m_filter == QStringLiteral("queued") && record->status != QStringLiteral("queued"))
+            if (filterQueued && record->status != QStringLiteral("queued"))
                 continue;
-            if (m_filter == QStringLiteral("completed") && record->status != QStringLiteral("completed"))
+            if (filterCompleted && record->status != QStringLiteral("completed"))
                 continue;
-            if (m_filter == QStringLiteral("failed") && record->status != QStringLiteral("failed"))
+            if (filterFailed && record->status != QStringLiteral("failed"))
                 continue;
         }
-        if (m_category != QStringLiteral("all") && record->category != m_category)
+        if (filterCategory && record->category != m_category)
             continue;
         if (!search.isEmpty()) {
             const QString host = hostOf(record->finalUrl.isEmpty() ? record->url : record->finalUrl).toLower();
@@ -1347,151 +1439,217 @@ void Backend::refreshVisible() {
             if (!haystack.contains(search))
                 continue;
         }
-        next.append(id);
-    }
-
-    const auto valueOf = [this](const QString &id) -> QVariant {
-        const Record *r = this->record(id);
-        if (!r)
-            return {};
-        if (m_sortKey == QStringLiteral("name"))
-            return r->fileName.toLower();
-        if (m_sortKey == QStringLiteral("size"))
-            return r->size;
-        if (m_sortKey == QStringLiteral("status"))
-            return r->status;
-        if (m_sortKey == QStringLiteral("host"))
-            return hostOf(r->finalUrl.isEmpty() ? r->url : r->finalUrl).toLower();
-        if (m_sortKey == QStringLiteral("category"))
-            return r->category.toLower();
-        if (m_sortKey == QStringLiteral("progress"))
-            return r->size > 0 ? static_cast<double>(r->received) / r->size : 0.0;
-        if (m_sortKey == QStringLiteral("speed"))
-            return r->speed;
-        if (m_sortKey == QStringLiteral("position"))
-            return r->position;
-        return r->addedAt;
-    };
-    const QString sortKey = m_sortKey;
-    const bool desc = m_sortDescending;
-    const QHash<QString, int> orderIndex = [this] {
-        QHash<QString, int> map;
-        for (int i = 0; i < m_order.size(); ++i)
-            map.insert(m_order.at(i), i);
-        return map;
-    }();
-    std::stable_sort(next.begin(), next.end(), [&](const QString &a, const QString &b) {
-        const QVariant va = valueOf(a);
-        const QVariant vb = valueOf(b);
-        bool less = false;
-        if (va.metaType().id() == QMetaType::QString || vb.metaType().id() == QMetaType::QString) {
-            const int cmp = va.toString().compare(vb.toString(), Qt::CaseInsensitive);
-            less = desc ? cmp > 0 : cmp < 0;
-            if (cmp != 0)
-                return less;
+        VisibleEntry entry;
+        entry.id = id;
+        entry.order = order;
+        if (stringSort) {
+            if (m_sortKey == QStringLiteral("name"))
+                entry.textKey = record->fileName.toLower();
+            else if (m_sortKey == QStringLiteral("status"))
+                entry.textKey = record->status;
+            else if (m_sortKey == QStringLiteral("host"))
+                entry.textKey = hostOf(record->finalUrl.isEmpty() ? record->url : record->finalUrl).toLower();
+            else
+                entry.textKey = record->category.toLower();
+        } else if (m_sortKey == QStringLiteral("size")) {
+            entry.numberKey = static_cast<double>(record->size);
+        } else if (m_sortKey == QStringLiteral("progress")) {
+            entry.numberKey = record->size > 0 ? static_cast<double>(record->received) / record->size : 0.0;
+        } else if (m_sortKey == QStringLiteral("speed")) {
+            entry.numberKey = record->speed;
+        } else if (m_sortKey == QStringLiteral("position")) {
+            entry.numberKey = static_cast<double>(record->position);
         } else {
-            const double cmp = va.toDouble() - vb.toDouble();
-            less = desc ? cmp > 0 : cmp < 0;
-            if (cmp != 0.0)
-                return less;
+            entry.numberKey = static_cast<double>(record->addedAt);
         }
-        Q_UNUSED(sortKey);
-        return orderIndex.value(a) < orderIndex.value(b);
-    });
-
-    if (next == m_visible) {
-        emit countsChanged();
-        return;
+        entries.append(entry);
     }
-    beginResetModel();
-    m_visible = std::move(next);
-    endResetModel();
-    emit countsChanged();
+
+    const bool desc = m_sortDescending;
+    std::stable_sort(entries.begin(), entries.end(), [&](const VisibleEntry &a, const VisibleEntry &b) {
+        if (stringSort) {
+            const int cmp = a.textKey.compare(b.textKey, Qt::CaseInsensitive);
+            if (cmp != 0)
+                return desc ? cmp > 0 : cmp < 0;
+        } else if (a.numberKey != b.numberKey) {
+            return desc ? a.numberKey > b.numberKey : a.numberKey < b.numberKey;
+        }
+        return a.order < b.order;
+    });
+    QList<QString> next;
+    next.reserve(entries.size());
+    for (const VisibleEntry &entry : entries)
+        next.append(entry.id);
+
+    if (next == m_visible)
+        return;
+
+    QSet<QString> oldSet;
+    oldSet.reserve(m_visible.size());
+    for (const QString &id : m_visible)
+        oldSet.insert(id);
+    QSet<QString> newSet;
+    newSet.reserve(next.size());
+    for (const QString &id : next)
+        newSet.insert(id);
+
+    // If shared rows keep their relative order, update incrementally so views
+    // keep their delegates and scroll position instead of resetting.
+    QList<QString> oldKept;
+    for (const QString &id : m_visible)
+        if (newSet.contains(id))
+            oldKept.append(id);
+    QList<QString> newKept;
+    for (const QString &id : next)
+        if (oldSet.contains(id))
+            newKept.append(id);
+
+    if (oldKept != newKept) {
+        beginResetModel();
+        m_visible = std::move(next);
+        rebuildVisibleIndex();
+        endResetModel();
+    } else {
+        for (int i = m_visible.size() - 1; i >= 0;) {
+            if (newSet.contains(m_visible.at(i))) {
+                --i;
+                continue;
+            }
+            int start = i;
+            while (start > 0 && !newSet.contains(m_visible.at(start - 1)))
+                --start;
+            beginRemoveRows({}, start, i);
+            for (int k = i; k >= start; --k)
+                m_visible.removeAt(k);
+            rebuildVisibleIndex();
+            endRemoveRows();
+            i = start - 1;
+        }
+        int cursor = 0;
+        int newPos = 0;
+        while (newPos < next.size()) {
+            if (cursor < m_visible.size() && m_visible.at(cursor) == next.at(newPos)) {
+                ++cursor;
+                ++newPos;
+                continue;
+            }
+            const int start = newPos;
+            while (newPos < next.size()
+                   && !(cursor < m_visible.size() && m_visible.at(cursor) == next.at(newPos)))
+                ++newPos;
+            beginInsertRows({}, cursor, cursor + (newPos - start) - 1);
+            for (int k = 0; k < newPos - start; ++k)
+                m_visible.insert(cursor + k, next.at(start + k));
+            rebuildVisibleIndex();
+            endInsertRows();
+            cursor += newPos - start;
+        }
+    }
+}
+
+void Backend::rebuildVisibleIndex() {
+    m_visibleIndex.clear();
+    m_visibleIndex.reserve(m_visible.size());
+    for (int i = 0; i < m_visible.size(); ++i)
+        m_visibleIndex.insert(m_visible.at(i), i);
 }
 
 void Backend::emitRow(const QString &id, const QVector<int> &roles) {
-    const int row = m_visible.indexOf(id);
+    if (roles.contains(StatusRole) || roles.contains(CategoryRole) || roles.contains(ArchivedRole)
+        || roles.contains(FinishedRole))
+        m_countsCache.valid = false;
+    if (roles.contains(StatusRole) || roles.contains(SpeedRole))
+        m_speedCacheValid = false;
+    const int row = m_visibleIndex.value(id, -1);
     if (row < 0)
         return;
     emit dataChanged(index(row), index(row), roles);
 }
 
-int Backend::totalCount() const {
-    int count = 0;
-    for (const Record &record : m_records)
-        if (!record.archived)
-            ++count;
-    return count;
+void Backend::beginDbTransaction() {
+    if (m_dbTxDepth++ > 0)
+        return;
+    m_dbTxActive = m_db.isOpen() && m_db.transaction();
 }
 
-int Backend::activeCount() const {
-    int count = 0;
-    for (const Record &record : m_records)
-        if (!record.archived && (record.status == QStringLiteral("downloading")
-                                 || record.status == QStringLiteral("probing")))
-            ++count;
-    return count;
+void Backend::endDbTransaction() {
+    if (m_dbTxDepth <= 0)
+        return;
+    if (--m_dbTxDepth > 0)
+        return;
+    if (m_dbTxActive) {
+        if (!m_db.commit())
+            m_db.rollback();
+        m_dbTxActive = false;
+    }
 }
 
-int Backend::queuedCount() const {
-    int count = 0;
-    for (const Record &record : m_records)
-        if (!record.archived && record.status == QStringLiteral("queued"))
-            ++count;
-    return count;
+void Backend::beginBatch() {
+    if (m_batchDepth++ > 0)
+        return;
+    m_batchChanged = false;
+    m_batchPump = false;
+    m_batchSelected.clear();
+    beginDbTransaction();
 }
 
-int Backend::completedCount() const {
-    int count = 0;
-    for (const Record &record : m_records)
-        if (!record.archived && record.status == QStringLiteral("completed"))
-            ++count;
-    return count;
+void Backend::endBatch() {
+    if (m_batchDepth <= 0)
+        return;
+    if (--m_batchDepth > 0)
+        return;
+    endDbTransaction();
+    if (!m_batchChanged)
+        return;
+    refreshVisible();
+    emit countsChanged();
+    if (!m_batchSelected.isEmpty() && m_selected != m_batchSelected) {
+        m_selected = m_batchSelected;
+        emit selectionChanged();
+        updateDetail();
+    }
+    if (m_batchPump)
+        pumpQueue();
 }
 
-int Backend::failedCount() const {
-    int count = 0;
-    for (const Record &record : m_records)
-        if (!record.archived && record.status == QStringLiteral("failed"))
-            ++count;
-    return count;
-}
-
-int Backend::pausedCount() const {
-    int count = 0;
-    for (const Record &record : m_records)
-        if (!record.archived && record.status == QStringLiteral("paused"))
-            ++count;
-    return count;
-}
-
-QVariantMap Backend::stats() const {
-    QVariantMap out;
+void Backend::ensureCountsCache() const {
+    if (m_countsCache.valid)
+        return;
+    CountsCache cache;
+    cache.valid = true;
     qint64 totalCompletedBytes = 0;
-    int completed = 0;
     int archived = 0;
-    int active = 0;
     QHash<QString, QVariantMap> hosts;
     for (const Record &record : m_records) {
         if (record.archived) {
             ++archived;
             continue;
         }
-        if (record.status == QStringLiteral("completed")) {
-            ++completed;
-            totalCompletedBytes += qMax<qint64>(0, record.size > 0 ? record.size : record.received);
+        ++cache.total;
+        const QString &status = record.status;
+        if (status == QStringLiteral("downloading") || status == QStringLiteral("probing")) {
+            ++cache.active;
+        } else if (status == QStringLiteral("queued")) {
+            ++cache.queued;
+        } else if (status == QStringLiteral("completed")) {
+            ++cache.completed;
+            const qint64 bytes = qMax<qint64>(0, record.size > 0 ? record.size : record.received);
+            totalCompletedBytes += bytes;
             const QString host = hostOf(record.finalUrl.isEmpty() ? record.url : record.finalUrl);
             if (!host.isEmpty()) {
                 QVariantMap entry = hosts.value(host);
                 entry.insert(QStringLiteral("host"), host);
                 entry.insert(QStringLiteral("count"), entry.value(QStringLiteral("count"), 0).toInt() + 1);
-                entry.insert(QStringLiteral("bytes"), entry.value(QStringLiteral("bytes"), 0).toLongLong()
-                                                           + qMax<qint64>(0, record.size > 0 ? record.size : record.received));
+                entry.insert(QStringLiteral("bytes"), entry.value(QStringLiteral("bytes"), 0).toLongLong() + bytes);
                 hosts.insert(host, entry);
             }
-        } else if (isActive(record)) {
-            ++active;
+        } else if (status == QStringLiteral("failed")) {
+            ++cache.failed;
+        } else if (status == QStringLiteral("paused")) {
+            ++cache.paused;
         }
+        const QString category = record.category.isEmpty() ? QStringLiteral("Other") : record.category;
+        cache.categoryCounts.insert(category, cache.categoryCounts.value(category, 0).toInt() + 1);
     }
     QVariantList topHosts;
     for (const QVariantMap &entry : hosts)
@@ -1502,15 +1660,50 @@ QVariantMap Backend::stats() const {
     });
     if (topHosts.size() > 5)
         topHosts = topHosts.mid(0, 5);
-    out.insert(QStringLiteral("total"), m_records.size());
-    out.insert(QStringLiteral("completed"), completed);
-    out.insert(QStringLiteral("archived"), archived);
-    out.insert(QStringLiteral("active"), active);
-    out.insert(QStringLiteral("failed"), failedCount());
-    out.insert(QStringLiteral("queued"), queuedCount());
-    out.insert(QStringLiteral("totalBytes"), totalCompletedBytes);
-    out.insert(QStringLiteral("topHosts"), topHosts);
-    return out;
+    cache.stats.insert(QStringLiteral("total"), m_records.size());
+    cache.stats.insert(QStringLiteral("completed"), cache.completed);
+    cache.stats.insert(QStringLiteral("archived"), archived);
+    cache.stats.insert(QStringLiteral("active"), cache.active);
+    cache.stats.insert(QStringLiteral("failed"), cache.failed);
+    cache.stats.insert(QStringLiteral("queued"), cache.queued);
+    cache.stats.insert(QStringLiteral("totalBytes"), totalCompletedBytes);
+    cache.stats.insert(QStringLiteral("topHosts"), topHosts);
+    m_countsCache = std::move(cache);
+}
+
+int Backend::totalCount() const {
+    ensureCountsCache();
+    return m_countsCache.total;
+}
+
+int Backend::activeCount() const {
+    ensureCountsCache();
+    return m_countsCache.active;
+}
+
+int Backend::queuedCount() const {
+    ensureCountsCache();
+    return m_countsCache.queued;
+}
+
+int Backend::completedCount() const {
+    ensureCountsCache();
+    return m_countsCache.completed;
+}
+
+int Backend::failedCount() const {
+    ensureCountsCache();
+    return m_countsCache.failed;
+}
+
+int Backend::pausedCount() const {
+    ensureCountsCache();
+    return m_countsCache.paused;
+}
+
+QVariantMap Backend::stats() const {
+    ensureCountsCache();
+    return m_countsCache.stats;
 }
 
 bool Backend::caronaMode() const {
@@ -1522,14 +1715,8 @@ bool Backend::reducedMotion() const {
 }
 
 QVariantMap Backend::categoryCounts() const {
-    QVariantMap counts;
-    for (const Record &record : m_records) {
-        if (record.archived)
-            continue;
-        const QString cat = record.category.isEmpty() ? QStringLiteral("Other") : record.category;
-        counts.insert(cat, counts.value(cat, 0).toInt() + 1);
-    }
-    return counts;
+    ensureCountsCache();
+    return m_countsCache.categoryCounts;
 }
 
 QString Backend::themeMode() const {
@@ -1545,11 +1732,15 @@ void Backend::setThemeMode(const QString &mode) {
 }
 
 qint64 Backend::totalSpeed() const {
-    double total = 0;
-    for (const Record &record : m_records)
-        if (record.status == QStringLiteral("downloading"))
-            total += record.speed;
-    return static_cast<qint64>(total);
+    if (!m_speedCacheValid) {
+        double total = 0;
+        for (const Record &record : m_records)
+            if (record.status == QStringLiteral("downloading"))
+                total += record.speed;
+        m_totalSpeedCache = static_cast<qint64>(total);
+        m_speedCacheValid = true;
+    }
+    return m_totalSpeedCache;
 }
 
 bool Backend::isActive(const Record &record) const {
@@ -1798,7 +1989,7 @@ QString Backend::addDownload(const QVariantMap &fields) {
     record.speedLimit = qMax<qint64>(0, fields.value(QStringLiteral("speedLimit"), defaultLimit).toLongLong());
     record.priority = qBound(0, fields.value(QStringLiteral("priority"), 1).toInt(), 2);
     record.addedAt = QDateTime::currentMSecsSinceEpoch();
-    record.position = m_order.size();
+    record.position = m_nextPosition++;
     record.referrer = fields.value(QStringLiteral("referrer")).toString();
     record.userAgent = fields.value(QStringLiteral("userAgent")).toString();
     record.cookies = fields.value(QStringLiteral("cookies")).toString();
@@ -1865,13 +2056,22 @@ QString Backend::addDownload(const QVariantMap &fields) {
     m_records.insert(record.id, record);
     m_order.prepend(record.id);
     saveRecord(record, true);
+    const bool shouldStart = fields.value(QStringLiteral("start"), true).toBool();
+    if (m_batchDepth > 0) {
+        m_batchChanged = true;
+        m_batchSelected = record.id;
+        if (shouldStart)
+            m_batchPump = true;
+        return record.id;
+    }
     refreshVisible();
+    emit countsChanged();
     m_selected = record.id;
     emit selectionChanged();
     updateDetail();
     if (source != QStringLiteral("batch"))
         notify(tr("Added %1").arg(record.fileName), QStringLiteral("info"));
-    if (fields.value(QStringLiteral("start"), true).toBool())
+    if (shouldStart)
         pumpQueue();
     return record.id;
 }
@@ -2005,6 +2205,7 @@ int Backend::addBatchText(const QString &text, const QString &saveDir, bool star
     int count = 0;
     const QString packageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const QString packageName = tr("Batch %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("dd/MM HH:mm")));
+    beginBatch();
     for (const QString &token : tokens) {
         for (const QString &expanded : expandPattern(token)) {
             if (count >= 500)
@@ -2022,6 +2223,7 @@ int Backend::addBatchText(const QString &text, const QString &saveDir, bool star
                 ++count;
         }
     }
+    endBatch();
     if (count > 0)
         notify(tr("Queued %n link(s)", "", count), QStringLiteral("success"));
     return count;
@@ -2030,6 +2232,7 @@ int Backend::addBatchText(const QString &text, const QString &saveDir, bool star
 int Backend::addBatchItems(const QVariantList &items) {
     int count = 0;
     QString sharedPackageId;
+    beginBatch();
     for (const QVariant &value : items) {
         const QVariantMap item = value.toMap();
         QVariantMap fields = item;
@@ -2047,6 +2250,7 @@ int Backend::addBatchItems(const QVariantList &items) {
         if (!addDownload(fields).isEmpty())
             ++count;
     }
+    endBatch();
     return count;
 }
 
@@ -2120,15 +2324,21 @@ QString Backend::addVideoDownload(const QVariantMap &fields) {
 }
 
 void Backend::pauseDownload(const QString &id) {
+    pauseDownloadImpl(id, false);
+}
+
+void Backend::pauseDownloadImpl(const QString &id, bool deferred) {
     Record *record = this->record(id);
     if (!record)
         return;
     if (record->status == QStringLiteral("queued")) {
         record->status = QStringLiteral("paused");
         saveRecord(*record, false);
-        refreshVisible();
+        if (!deferred)
+            refreshVisible();
         emitRow(id, {StatusRole, PausedRole});
-        emit countsChanged();
+        if (!deferred)
+            emit countsChanged();
         return;
     }
     if (isActive(*record) || record->status == QStringLiteral("paused")) {
@@ -2138,22 +2348,30 @@ void Backend::pauseDownload(const QString &id) {
         record->speed = 0;
         record->activeConnections = 0;
         saveRecord(*record, false);
-        refreshVisible();
+        if (!deferred)
+            refreshVisible();
         emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole});
-        emit countsChanged();
-        if (id == m_selected)
-            updateDetail();
-        updateSleepInhibitor();
-        pumpQueue();
+        if (!deferred) {
+            emit countsChanged();
+            if (id == m_selected)
+                updateDetail();
+            updateSleepInhibitor();
+            pumpQueue();
+        }
     }
 }
 
 void Backend::resumeDownload(const QString &id) {
+    resumeDownloadImpl(id, false);
+}
+
+void Backend::resumeDownloadImpl(const QString &id, bool deferred) {
     Record *record = this->record(id);
     if (!record)
         return;
     if (record->status == QStringLiteral("completed")) {
-        openFile(id);
+        if (!deferred)
+            openFile(id);
         return;
     }
     if (record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing"))
@@ -2168,10 +2386,13 @@ void Backend::resumeDownload(const QString &id) {
     record->errorCode.clear();
     record->retryCount = 0;
     saveRecord(*record, false);
-    refreshVisible();
+    if (!deferred)
+        refreshVisible();
     emitRow(id, {StatusRole, ErrorRole, PausedRole});
-    emit countsChanged();
-    pumpQueue();
+    if (!deferred) {
+        emit countsChanged();
+        pumpQueue();
+    }
 }
 
 void Backend::toggleDownload(const QString &id) {
@@ -2204,9 +2425,13 @@ void Backend::removeDownload(const QString &id, bool removeFile) {
     m_order.removeOne(removed);
     m_schedulePaused.remove(removed);
     m_queuePausedIds.remove(removed);
+    m_verifyingIds.remove(removed);
+    m_liveSegments.remove(removed);
     deleteRecord(removed);
     if (m_selected == removed) {
         m_selected.clear();
+        m_liveSegments.clear();
+        m_liveSegmentsDirty = false;
         emit selectionChanged();
         updateDetail();
     }
@@ -2237,11 +2462,14 @@ void Backend::restartDownload(const QString &id) {
     record->status = QStringLiteral("queued");
     record->finishedAt = 0;
     record->extracted = false;
+    record->archived = false;
     saveRecord(*record, false);
     refreshVisible();
     emitRow(id, {StatusRole, ErrorRole, ReceivedRole, ProgressRole, SpeedRole, FinishedRole,
-                 ChecksumStatusRole, ExtractedRole});
+                 ChecksumStatusRole, ArchivedRole, ExtractedRole});
     emit countsChanged();
+    if (id == m_selected)
+        updateDetail();
     pumpQueue();
 }
 
@@ -2289,55 +2517,63 @@ QVariantMap Backend::siteRuleFor(const QString &url) const {
     if (host.isEmpty())
         return {};
     const QString rules = m_settings.value(QStringLiteral("siteRules")).toString();
-    if (rules.trimmed().isEmpty())
-        return {};
-    const QRegularExpression splitter(QStringLiteral("[\\s,;|]+"));
-    for (const QString &rawLine : rules.split('\n')) {
-        QString line = rawLine.trimmed();
-        if (line.isEmpty() || line.startsWith('#'))
-            continue;
-        const int comment = line.indexOf('#');
-        if (comment >= 0)
-            line = line.left(comment).trimmed();
-        if (line.isEmpty())
-            continue;
-        const QStringList tokens = line.split(splitter, Qt::SkipEmptyParts);
-        if (tokens.isEmpty())
-            continue;
-        QString ruleHost = tokens.first().toLower();
-        if (ruleHost.startsWith(QStringLiteral("*.")))
-            ruleHost.remove(0, 2);
-        const bool matches = host == ruleHost || host.endsWith(QStringLiteral(".") + ruleHost);
-        if (!matches)
-            continue;
-        QVariantMap rule;
-        int positional = 0;
-        for (int i = 1; i < tokens.size(); ++i) {
-            const QString token = tokens.at(i);
-            if (token.contains('=')) {
-                const QString key = token.section('=', 0, 0).trimmed().toLower();
-                const QString value = token.section('=', 1).trimmed();
-                if (key == QStringLiteral("connections") || key == QStringLiteral("conns"))
-                    rule.insert(QStringLiteral("connections"), qBound(1, value.toInt(), 16));
-                else if (key == QStringLiteral("speed") || key == QStringLiteral("limit")
-                         || key == QStringLiteral("speedlimit"))
-                    rule.insert(QStringLiteral("speedLimit"), qMax<qint64>(0, value.toLongLong()) * 1024);
-                else if (key == QStringLiteral("max") || key == QStringLiteral("maxconcurrent"))
-                    rule.insert(QStringLiteral("maxConcurrent"), qMax(1, value.toInt()));
-            } else {
-                const int value = token.toInt();
-                if (value <= 0)
+    if (!m_siteRulesCacheReady || m_siteRulesSource != rules) {
+        m_siteRulesSource = rules;
+        m_siteRulesCache.clear();
+        m_siteRulesCacheReady = true;
+        if (!rules.trimmed().isEmpty()) {
+            const QRegularExpression splitter(QStringLiteral("[\\s,;|]+"));
+            for (const QString &rawLine : rules.split('\n')) {
+                QString line = rawLine.trimmed();
+                if (line.isEmpty() || line.startsWith('#'))
                     continue;
-                if (positional == 0)
-                    rule.insert(QStringLiteral("connections"), qBound(1, value, 16));
-                else if (positional == 1)
-                    rule.insert(QStringLiteral("speedLimit"), qMax<qint64>(0, value) * 1024);
-                else if (positional == 2)
-                    rule.insert(QStringLiteral("maxConcurrent"), qMax(1, value));
-                ++positional;
+                const int comment = line.indexOf('#');
+                if (comment >= 0)
+                    line = line.left(comment).trimmed();
+                if (line.isEmpty())
+                    continue;
+                const QStringList tokens = line.split(splitter, Qt::SkipEmptyParts);
+                if (tokens.isEmpty())
+                    continue;
+                SiteRule entry;
+                entry.host = tokens.first().toLower();
+                if (entry.host.startsWith(QStringLiteral("*.")))
+                    entry.host.remove(0, 2);
+                int positional = 0;
+                for (int i = 1; i < tokens.size(); ++i) {
+                    const QString token = tokens.at(i);
+                    if (token.contains('=')) {
+                        const QString key = token.section('=', 0, 0).trimmed().toLower();
+                        const QString value = token.section('=', 1).trimmed();
+                        if (key == QStringLiteral("connections") || key == QStringLiteral("conns"))
+                            entry.values.insert(QStringLiteral("connections"), qBound(1, value.toInt(), 16));
+                        else if (key == QStringLiteral("speed") || key == QStringLiteral("limit")
+                                 || key == QStringLiteral("speedlimit"))
+                            entry.values.insert(QStringLiteral("speedLimit"), qMax<qint64>(0, value.toLongLong()) * 1024);
+                        else if (key == QStringLiteral("max") || key == QStringLiteral("maxconcurrent"))
+                            entry.values.insert(QStringLiteral("maxConcurrent"), qMax(1, value.toInt()));
+                    } else {
+                        const int value = token.toInt();
+                        if (value <= 0)
+                            continue;
+                        if (positional == 0)
+                            entry.values.insert(QStringLiteral("connections"), qBound(1, value, 16));
+                        else if (positional == 1)
+                            entry.values.insert(QStringLiteral("speedLimit"), qMax<qint64>(0, value) * 1024);
+                        else if (positional == 2)
+                            entry.values.insert(QStringLiteral("maxConcurrent"), qMax(1, value));
+                        ++positional;
+                    }
+                }
+                m_siteRulesCache.append(entry);
             }
         }
-        return rule;
+    }
+    if (m_siteRulesCache.isEmpty())
+        return {};
+    for (const SiteRule &rule : m_siteRulesCache) {
+        if (host == rule.host || host.endsWith(QStringLiteral(".") + rule.host))
+            return rule.values;
     }
     return {};
 }
@@ -2427,7 +2663,8 @@ void Backend::runPostActions() {
     if (action.isEmpty() || action == QStringLiteral("none") || !m_postActionArmed)
         return;
     if (m_postActionRunning || activeCount() > 0 || queuedCount() > 0
-        || pausedCount() > 0 || failedCount() > 0)
+        || pausedCount() > 0 || failedCount() > 0
+        || !m_verifyingIds.isEmpty() || !m_extractingIds.isEmpty())
         return;
     m_postActionRunning = true;
     m_postActionArmed = false;
@@ -2466,11 +2703,13 @@ void Backend::runPostActions() {
                         notify(tr("Post-download command failed (exit %1).").arg(code), QStringLiteral("error"));
                     process->deleteLater();
                     m_postActionRunning = false;
+                    runPostActions();
                 });
         connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError) {
             notify(tr("Post-download command could not start."), QStringLiteral("error"));
             process->deleteLater();
             m_postActionRunning = false;
+            runPostActions();
         });
         process->setProgram(parts.first());
         process->setArguments(parts.mid(1));
@@ -2488,6 +2727,9 @@ void Backend::verifyFileAsync(const QString &id, const QString &path, const QStr
         notify(tr("No checksum was provided for this download."), QStringLiteral("info"));
         return;
     }
+    if (m_verifyingIds.contains(id))
+        return;
+    m_verifyingIds.insert(id);
     record->checksumStatus = QStringLiteral("pending");
     record->checksumActual.clear();
     saveRecord(*record, false);
@@ -2498,13 +2740,17 @@ void Backend::verifyFileAsync(const QString &id, const QString &path, const QStr
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, id, expected, path, algo] {
         const QString actual = watcher->result();
         watcher->deleteLater();
+        m_verifyingIds.remove(id);
         Record *rec = this->record(id);
-        if (!rec)
+        if (!rec) {
+            runPostActions();
             return;
+        }
         const QString currentPath = QDir(rec->saveDir).filePath(rec->fileName);
         if (rec->status != QStringLiteral("completed")
             || rec->checksumExpected.compare(expected, Qt::CaseInsensitive) != 0
             || currentPath != path) {
+            runPostActions();
             return;
         }
         rec->checksumActual = actual;
@@ -2527,9 +2773,12 @@ void Backend::verifyFileAsync(const QString &id, const QString &path, const QStr
                 extractDownload(id);
         } else if (rec->checksumStatus == QStringLiteral("mismatch")) {
             notify(tr("Checksum mismatch for %1").arg(rec->fileName), QStringLiteral("error"));
+            m_postActionArmed = false;
         } else {
             notify(tr("Could not verify the checksum of %1").arg(rec->fileName), QStringLiteral("error"));
+            m_postActionArmed = false;
         }
+        runPostActions();
         Q_UNUSED(algo);
     });
     watcher->setFuture(QtConcurrent::run(computeFileChecksum, algo, path));
@@ -2622,21 +2871,20 @@ void Backend::extractDownload(const QString &id) {
         watcher->deleteLater();
         m_extractingIds.remove(id);
         Record *rec = this->record(id);
-        if (!rec)
-            return;
-        if (rec->status != QStringLiteral("completed")
-            || QDir(rec->saveDir).filePath(rec->fileName) != archivePath)
-            return;
-        if (error.isEmpty()) {
-            rec->extracted = true;
-            saveRecord(*rec, false);
-            emitRow(id, {ExtractedRole});
-            if (id == m_selected)
-                updateDetail();
-            notify(tr("Extracted to %1").arg(destination), QStringLiteral("success"));
-        } else {
-            notify(tr("Could not extract: %1").arg(error), QStringLiteral("error"));
+        if (rec && rec->status == QStringLiteral("completed")
+            && QDir(rec->saveDir).filePath(rec->fileName) == archivePath) {
+            if (error.isEmpty()) {
+                rec->extracted = true;
+                saveRecord(*rec, false);
+                emitRow(id, {ExtractedRole});
+                if (id == m_selected)
+                    updateDetail();
+                notify(tr("Extracted to %1").arg(destination), QStringLiteral("success"));
+            } else {
+                notify(tr("Could not extract: %1").arg(error), QStringLiteral("error"));
+            }
         }
+        runPostActions();
     });
     watcher->setFuture(QtConcurrent::run([archivePath, destination]() -> QString {
         QString error;
@@ -2808,6 +3056,7 @@ void Backend::moveDownload(const QString &id, int delta) {
     if (to == from)
         return;
     ids.move(from, to);
+    beginDbTransaction();
     for (int i = 0; i < ids.size(); ++i) {
         Record *rec = this->record(ids.at(i));
         const int position = ids.size() - 1 - i;
@@ -2816,6 +3065,8 @@ void Backend::moveDownload(const QString &id, int delta) {
         rec->position = position;
         saveRecord(*rec, false);
     }
+    m_nextPosition = qMax(m_nextPosition, ids.size());
+    endDbTransaction();
     // Show the updated list order immediately (top item has largest position).
     m_sortKey = QStringLiteral("position");
     m_sortDescending = true;
@@ -2831,6 +3082,7 @@ void Backend::pauseQueue() {
         return;
     m_queuePaused = true;
     const QList<QString> ids = m_order;
+    beginDbTransaction();
     for (const QString &id : ids) {
         Record *rec = this->record(id);
         if (!rec || rec->archived)
@@ -2848,6 +3100,7 @@ void Backend::pauseQueue() {
             emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole});
         }
     }
+    endDbTransaction();
     refreshVisible();
     emit countsChanged();
     emit queueChanged();
@@ -2862,6 +3115,7 @@ void Backend::resumeQueue() {
     m_queuePaused = false;
     const QList<QString> ids = m_queuePausedIds.values();
     m_queuePausedIds.clear();
+    beginDbTransaction();
     for (const QString &id : ids) {
         Record *rec = this->record(id);
         if (rec && rec->status == QStringLiteral("paused")) {
@@ -2871,6 +3125,7 @@ void Backend::resumeQueue() {
             emitRow(id, {StatusRole, ErrorRole, PausedRole});
         }
     }
+    endDbTransaction();
     refreshVisible();
     emit countsChanged();
     emit queueChanged();
@@ -2976,6 +3231,7 @@ int Backend::importQueue(const QString &pathArg) {
         return 0;
     }
     int count = 0;
+    beginBatch();
     for (const QJsonValue &value : root.value(QStringLiteral("items")).toArray()) {
         const QVariantMap item = value.toObject().toVariantMap();
         if (item.value(QStringLiteral("url")).toString().trimmed().isEmpty())
@@ -2991,6 +3247,7 @@ int Backend::importQueue(const QString &pathArg) {
         if (!addDownload(fields).isEmpty())
             ++count;
     }
+    endBatch();
     if (count > 0)
         notify(tr("Imported %n download(s)", "", count), QStringLiteral("success"));
     return count;
@@ -2998,6 +3255,7 @@ int Backend::importQueue(const QString &pathArg) {
 
 void Backend::purgeHistory() {
     const QList<QString> ids = m_order;
+    beginDbTransaction();
     for (const QString &id : ids) {
         Record *rec = this->record(id);
         if (rec && rec->archived) {
@@ -3012,6 +3270,7 @@ void Backend::purgeHistory() {
             }
         }
     }
+    endDbTransaction();
     refreshVisible();
     emit countsChanged();
 }
@@ -3123,6 +3382,8 @@ void Backend::selectDownload(const QString &id) {
     if (m_selected == id)
         return;
     m_selected = id;
+    m_liveSegments.clear();
+    m_liveSegmentsDirty = false;
     emit selectionChanged();
     updateDetail();
 }
@@ -3189,10 +3450,21 @@ void Backend::applySchedule() {
         if (!m_schedulePaused.isEmpty()) {
             const QList<QString> ids = m_schedulePaused.values();
             m_schedulePaused.clear();
+            bool changed = false;
+            beginDbTransaction();
             for (const QString &id : ids) {
                 Record *record = this->record(id);
-                if (record && record->status == QStringLiteral("paused"))
-                    resumeDownload(id);
+                if (record && record->status == QStringLiteral("paused")) {
+                    resumeDownloadImpl(id, true);
+                    changed = true;
+                }
+            }
+            endDbTransaction();
+            if (changed) {
+                refreshVisible();
+                emit countsChanged();
+                if (!m_selected.isEmpty())
+                    updateDetail();
             }
         }
         pumpQueue();
@@ -3251,14 +3523,25 @@ void Backend::applySchedule() {
     if (!inside) {
         finish(true, tr("Paused by schedule · resumes %1").arg(windows.first().start.toString(QStringLiteral("HH:mm"))));
         const QList<QString> ids = m_order;
+        bool changed = false;
+        beginDbTransaction();
         for (const QString &id : ids) {
             Record *record = this->record(id);
             if (!record || record->archived)
                 continue;
             if (isActive(*record) || record->status == QStringLiteral("queued")) {
                 m_schedulePaused.insert(id);
-                pauseDownload(id);
+                pauseDownloadImpl(id, true);
+                changed = true;
             }
+        }
+        endDbTransaction();
+        if (changed) {
+            refreshVisible();
+            emit countsChanged();
+            updateSleepInhibitor();
+            if (!m_selected.isEmpty())
+                updateDetail();
         }
         return;
     }
@@ -3266,10 +3549,21 @@ void Backend::applySchedule() {
     if (!m_schedulePaused.isEmpty()) {
         const QList<QString> ids = m_schedulePaused.values();
         m_schedulePaused.clear();
+        bool changed = false;
+        beginDbTransaction();
         for (const QString &id : ids) {
             Record *record = this->record(id);
-            if (record && record->status == QStringLiteral("paused"))
-                resumeDownload(id);
+            if (record && record->status == QStringLiteral("paused")) {
+                resumeDownloadImpl(id, true);
+                changed = true;
+            }
+        }
+        endDbTransaction();
+        if (changed) {
+            refreshVisible();
+            emit countsChanged();
+            if (!m_selected.isEmpty())
+                updateDetail();
         }
     }
     pumpQueue();
@@ -3280,10 +3574,14 @@ void Backend::pumpQueue() {
         return;
     int active = activeCount();
     const int maximum = qMax(1, m_settings.value(QStringLiteral("maxConcurrent"), 3).toInt());
+    if (active >= maximum)
+        return;
     QHash<QString, int> activeHosts;
     for (const Record &rec : m_records) {
-        if (isActive(rec))
-            activeHosts[hostForRule(rec.url)] = activeHosts.value(hostForRule(rec.url)) + 1;
+        if (isActive(rec)) {
+            const QString host = hostForRule(rec.url);
+            activeHosts[host] = activeHosts.value(host) + 1;
+        }
     }
     QList<QString> queued;
     for (const QString &id : m_order) {
@@ -3299,8 +3597,8 @@ void Backend::pumpQueue() {
         if (ra->priority != rb->priority)
             return ra->priority > rb->priority;
         if (ra->position != rb->position)
-            return ra->position < rb->position;
-        return ra->addedAt < rb->addedAt;
+            return ra->position > rb->position;
+        return ra->addedAt > rb->addedAt;
     });
     for (const QString &id : queued) {
         if (active >= maximum)
@@ -3346,11 +3644,28 @@ void Backend::startRecord(Record &record) {
             request.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
         request.setTransferTimeout(30000);
         QNetworkReply *reply = m_net->get(request);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, placeholderId, saveDir, packageName] {
+        const CappedBodyPtr body = std::make_shared<CappedBody>();
+        attachCappedBody(reply, this, body, kMetalinkLimit);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, body, placeholderId, saveDir, packageName] {
             reply->deleteLater();
             Record *rec = this->record(placeholderId);
             if (!rec || rec->status != QStringLiteral("probing"))
                 return;
+            finishCappedBody(reply, body, kMetalinkLimit);
+            if (body->overflow) {
+                rec->status = QStringLiteral("failed");
+                rec->error = tr("The Metalink document is too large.");
+                rec->errorCode = QStringLiteral("metadata_failed");
+                saveRecord(*rec, false);
+                refreshVisible();
+                emitRow(placeholderId, {StatusRole, ErrorRole, PausedRole});
+                emit countsChanged();
+                if (placeholderId == m_selected)
+                    updateDetail();
+                updateSleepInhibitor();
+                pumpQueue();
+                return;
+            }
             if (reply->error() != QNetworkReply::NoError) {
                 rec->status = QStringLiteral("failed");
                 rec->error = reply->errorString();
@@ -3365,10 +3680,9 @@ void Backend::startRecord(Record &record) {
                 pumpQueue();
                 return;
             }
-            const QByteArray body = reply->readAll().left(8 * 1024 * 1024);
             QList<MetalinkEntry> entries;
             QString parseError;
-            if (!Metalink::parse(body, &entries, &parseError)) {
+            if (!Metalink::parse(body->data, &entries, &parseError)) {
                 rec->status = QStringLiteral("failed");
                 rec->error = parseError;
                 rec->errorCode = QStringLiteral("metadata_failed");
@@ -3385,6 +3699,7 @@ void Backend::startRecord(Record &record) {
             removeDownload(placeholderId, false);
             const QString packageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
             QStringList newIds;
+            beginBatch();
             for (const MetalinkEntry &entry : entries) {
                 if (entry.mirrors.isEmpty())
                     continue;
@@ -3406,6 +3721,8 @@ void Backend::startRecord(Record &record) {
                 if (!newId.isEmpty())
                     newIds << newId;
             }
+            m_batchSelected.clear();
+            endBatch();
             if (!newIds.isEmpty()) {
                 m_selected = newIds.first();
                 emit selectionChanged();
@@ -3461,21 +3778,43 @@ void Backend::startRecord(Record &record) {
                 return;
             }
             QSet<int> allowed;
+            const bool hasItemFilter = !itemsSpec.trimmed().isEmpty();
+            bool invalidFilter = false;
             const QStringList rangeTokens = itemsSpec.split(QRegularExpression(QStringLiteral("[\\s,]+")), Qt::SkipEmptyParts);
             for (const QString &token : rangeTokens) {
                 const int dash = token.indexOf('-');
+                bool fromOk = false;
+                bool toOk = false;
                 if (dash > 0) {
-                    const int from = token.left(dash).toInt();
-                    const int to = token.mid(dash + 1).toInt();
-                    if (from > 0 && to >= from && to - from <= 5000) {
+                    const int from = token.left(dash).toInt(&fromOk);
+                    const int to = token.mid(dash + 1).toInt(&toOk);
+                    if (fromOk && toOk && from > 0 && to >= from && to - from <= 5000) {
                         for (int i = from; i <= to; ++i)
                             allowed.insert(i);
+                    } else {
+                        invalidFilter = true;
                     }
                 } else {
-                    const int item = token.toInt();
-                    if (item > 0)
+                    const int item = token.toInt(&fromOk);
+                    if (fromOk && item > 0)
                         allowed.insert(item);
+                    else
+                        invalidFilter = true;
                 }
+            }
+            if (hasItemFilter && (invalidFilter || allowed.isEmpty())) {
+                rec->status = QStringLiteral("failed");
+                rec->error = tr("The playlist item selection is not valid.");
+                rec->errorCode = QStringLiteral("video_failed");
+                saveRecord(*rec, false);
+                refreshVisible();
+                emitRow(parentId, {StatusRole, ErrorRole, PausedRole});
+                emit countsChanged();
+                if (parentId == m_selected)
+                    updateDetail();
+                updateSleepInhibitor();
+                pumpQueue();
+                return;
             }
             QSet<QString> archived;
             if (onlyNew) {
@@ -3540,7 +3879,7 @@ void Backend::startRecord(Record &record) {
                 if (singleUrl.isEmpty())
                     singleUrl = sourceUrl;
                 addChild(1, singleUrl, result.value(QStringLiteral("title")).toString(title),
-                         result.value(QStringLiteral("id")).toString());
+                         result.value(QStringLiteral("videoId")).toString());
             }
             // Avoid duplicate package ids: children share the album package.
             const QString sharedPackageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -3551,11 +3890,14 @@ void Backend::startRecord(Record &record) {
             }
             removeDownload(parentId, false);
             QStringList newIds;
+            beginBatch();
             for (const QVariant &value : children) {
                 const QString childId = addDownload(value.toMap());
                 if (!childId.isEmpty())
                     newIds << childId;
             }
+            m_batchSelected.clear();
+            endBatch();
             if (!newIds.isEmpty()) {
                 m_selected = newIds.first();
                 emit selectionChanged();
@@ -3564,7 +3906,7 @@ void Backend::startRecord(Record &record) {
             } else {
                 notify(tr("No new items were found in that playlist."), QStringLiteral("info"));
             }
-        }, true);
+        }, true, false);
         return;
     }
 
@@ -3597,6 +3939,10 @@ void Backend::startRecord(Record &record) {
                 rec->fileName = res.fileName;
                 rec->category = categoryFor(rec->fileName, {});
                 emitRow(id, {FileNameRole, CategoryRole});
+                refreshVisible();
+                emit countsChanged();
+                if (id == m_selected)
+                    updateDetail();
             }
             saveRecord(*rec, false);
             DownloadSpec spec = specFor(*rec);
@@ -3731,6 +4077,7 @@ DownloadSpec Backend::specFromJson(const QJsonObject &object) const {
 
 void Backend::clearFinished() {
     const QList<QString> ids = m_order;
+    beginDbTransaction();
     for (const QString &id : ids) {
         Record *record = this->record(id);
         if (record && !record->archived && record->status == QStringLiteral("completed")) {
@@ -3738,6 +4085,7 @@ void Backend::clearFinished() {
             saveRecord(*record, false);
         }
     }
+    endDbTransaction();
     refreshVisible();
     emit countsChanged();
     if (m_selected.isEmpty() == false)
@@ -3745,6 +4093,7 @@ void Backend::clearFinished() {
 }
 
 void Backend::saveAll() {
+    beginDbTransaction();
     for (const Record &record : m_records) {
         if (record.id.startsWith(QStringLiteral("demo-")))
             continue;
@@ -3752,6 +4101,7 @@ void Backend::saveAll() {
             || record.status == QStringLiteral("paused") || record.status == QStringLiteral("queued"))
             saveRecord(record, false);
     }
+    endDbTransaction();
     saveSettings();
 }
 
@@ -3768,7 +4118,7 @@ QString Backend::humanSize(qint64 bytes) const {
 }
 
 int Backend::rowForDownload(const QString &id) const {
-    return m_visible.indexOf(id);
+    return m_visibleIndex.value(id, -1);
 }
 
 QString Backend::idAtRow(int row) const {
@@ -3788,11 +4138,23 @@ void Backend::pauseAll() {
 void Backend::resumeAll() {
     resumeQueue();
     const QList<QString> ids = m_order;
+    bool changed = false;
+    beginDbTransaction();
     for (const QString &id : ids) {
         Record *record = this->record(id);
         if (record && !record->archived
-            && (record->status == QStringLiteral("paused") || record->status == QStringLiteral("failed")))
-            resumeDownload(id);
+            && (record->status == QStringLiteral("paused") || record->status == QStringLiteral("failed"))) {
+            resumeDownloadImpl(id, true);
+            changed = true;
+        }
+    }
+    endDbTransaction();
+    if (changed) {
+        refreshVisible();
+        emit countsChanged();
+        if (!m_selected.isEmpty())
+            updateDetail();
+        pumpQueue();
     }
 }
 
@@ -3908,6 +4270,22 @@ void Backend::openExtensionFolder() {
 
 QVariantMap Backend::captureSettings() const {
     return m_settings.value(QStringLiteral("capture")).toMap();
+}
+
+bool Backend::markBrowserSeen(const QString &browser, bool updateBrowser) {
+    bool changed = false;
+    if (!m_browserConnected) {
+        m_browserConnected = true;
+        changed = true;
+    }
+    if (updateBrowser && m_browserName != browser) {
+        m_browserName = browser;
+        changed = true;
+    }
+    m_lastHello = QDateTime::currentMSecsSinceEpoch();
+    if (changed)
+        emit browserChanged();
+    return changed;
 }
 
 QString Backend::handleCommand(const QString &command, const QVariantMap &args) {
@@ -4075,12 +4453,14 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
     answer.insert(QStringLiteral("ok"), true);
 
     if (type == QStringLiteral("hello")) {
-        m_browserConnected = true;
-        m_browserName = message.value(QStringLiteral("browser")).toString();
-        m_extensionVersion = message.value(QStringLiteral("version")).toString();
-        m_extensionInstallType = message.value(QStringLiteral("installType")).toString();
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        const QString version = message.value(QStringLiteral("version")).toString();
+        const QString installType = message.value(QStringLiteral("installType")).toString();
+        const bool metaChanged = m_extensionVersion != version || m_extensionInstallType != installType;
+        m_extensionVersion = version;
+        m_extensionInstallType = installType;
+        const bool changed = markBrowserSeen(message.value(QStringLiteral("browser")).toString(), true);
+        if (metaChanged && !changed)
+            emit browserChanged();
         answer.insert(QStringLiteral("app"),
                       QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
@@ -4095,9 +4475,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("status")) {
-        m_browserConnected = true;
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        markBrowserSeen();
         answer.insert(QStringLiteral("app"),
                       QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
@@ -4112,9 +4490,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("queue")) {
-        m_browserConnected = true;
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        markBrowserSeen();
         QJsonObject queue;
         queue.insert(QStringLiteral("active"), activeCount());
         queue.insert(QStringLiteral("queued"), queuedCount());
@@ -4151,7 +4527,9 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                 return rank(ra) < rank(rb);
             if (ra->priority != rb->priority)
                 return ra->priority > rb->priority;
-            return ra->position < rb->position;
+            if (ra->position != rb->position)
+                return ra->position > rb->position;
+            return ra->addedAt > rb->addedAt;
         });
         QJsonArray items;
         for (const QString &id : ordered) {
@@ -4186,11 +4564,9 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("control")) {
-        m_browserConnected = true;
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        markBrowserSeen();
         const QString action = message.value(QStringLiteral("action")).toString();
-        const QString id = message.value(QStringLiteral("id")).toString();
+        const QString id = message.value(QStringLiteral("downloadId")).toString();
         const Record *rec = this->record(id);
         if (!rec) {
             answer.insert(QStringLiteral("ok"), false);
@@ -4235,9 +4611,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("resolveFolder")) {
-        m_browserConnected = true;
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        markBrowserSeen();
         const QString url = message.value(QStringLiteral("url")).toString().trimmed();
         const QString cookies = message.value(QStringLiteral("cookies")).toString();
         const QUrl parsed(url);
@@ -4266,7 +4640,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("refreshCookies")) {
-        refreshCookies(message.value(QStringLiteral("id")).toString(),
+        refreshCookies(message.value(QStringLiteral("downloadId")).toString(),
                        message.value(QStringLiteral("cookies")).toString(),
                        message.value(QStringLiteral("finalUrlCookies")).toString());
         answer.insert(QStringLiteral("accepted"), true);
@@ -4274,11 +4648,8 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("download")) {
-        m_browserConnected = true;
-        if (!message.value(QStringLiteral("browser")).toString().isEmpty())
-            m_browserName = message.value(QStringLiteral("browser")).toString();
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        const QString browser = message.value(QStringLiteral("browser")).toString();
+        markBrowserSeen(browser, !browser.isEmpty());
 
         // Respect browser capture deadline so both the browser and Cascade
         // never download the same file simultaneously.
@@ -4309,9 +4680,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("batch")) {
-        m_browserConnected = true;
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        markBrowserSeen();
         const QVariantMap payload = message.toVariantMap();
         emit showRequested();
         emit batchRequested(payload);
@@ -4321,9 +4690,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         return;
     }
     if (type == QStringLiteral("video")) {
-        m_browserConnected = true;
-        m_lastHello = QDateTime::currentMSecsSinceEpoch();
-        emit browserChanged();
+        markBrowserSeen();
         QVariantMap payload = message.toVariantMap();
         const QVariantList streams = payload.value(QStringLiteral("streams")).toList();
         if (!payload.value(QStringLiteral("formatId")).toString().isEmpty()) {
@@ -4370,7 +4737,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
     if (type == QStringLiteral("open")) {
         emit showRequested();
         const QString page = message.value(QStringLiteral("page")).toString();
-        if (!page.isEmpty())
+        if (page == QStringLiteral("browserIntegration") || page == QStringLiteral("settings"))
             emit openPage(page);
         reply(answer);
         return;
@@ -4399,13 +4766,91 @@ void Backend::probeVideo(const QString &url, const QString &cookies, const QStri
 }
 
 void Backend::runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
-                            std::function<void(const QJsonObject &)> done, bool flatPlaylist) {
+                            std::function<void(const QJsonObject &)> done, bool flatPlaylist, bool useCache) {
+    const qint64 deadlineMs = QDateTime::currentMSecsSinceEpoch() + 55000;
+    if (!useCache) {
+        startVideoProbeProcess(url, cookies, userAgent, flatPlaylist, true, deadlineMs, std::move(done));
+        return;
+    }
+    constexpr qint64 kProbeCacheTtlMs = 10 * 60 * 1000;
+    constexpr int kProbeCacheMax = 64;
+    const QString key = videoProbeKey(url, cookies, userAgent, flatPlaylist);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto cached = m_videoProbeCache.constFind(key);
+    if (cached != m_videoProbeCache.constEnd()) {
+        if (now - cached->at < kProbeCacheTtlMs) {
+            done(cached->reply);
+            return;
+        }
+        m_videoProbeCache.remove(key);
+    }
+    auto pending = m_videoProbeInFlight.find(key);
+    if (pending != m_videoProbeInFlight.end()) {
+        // Another menu/tab/dialog is already asking for this page: share its answer.
+        pending->append(std::move(done));
+        return;
+    }
+    m_videoProbeInFlight.insert(key, QList<std::function<void(const QJsonObject &)>>{done});
+    auto complete = [this, key, kProbeCacheTtlMs, kProbeCacheMax](const QJsonObject &result) {
+        const qint64 finishedAt = QDateTime::currentMSecsSinceEpoch();
+        if (result.value(QStringLiteral("ok")).toBool(true)) {
+            if (m_videoProbeCache.size() >= kProbeCacheMax) {
+                qint64 oldestAt = 0;
+                bool haveOldest = false;
+                QString oldestKey;
+                for (auto it = m_videoProbeCache.begin(); it != m_videoProbeCache.end();) {
+                    if (finishedAt - it->at >= kProbeCacheTtlMs) {
+                        it = m_videoProbeCache.erase(it);
+                        continue;
+                    }
+                    if (!haveOldest || it->at < oldestAt) {
+                        oldestAt = it->at;
+                        oldestKey = it.key();
+                        haveOldest = true;
+                    }
+                    ++it;
+                }
+                if (!oldestKey.isEmpty())
+                    m_videoProbeCache.remove(oldestKey);
+            }
+            m_videoProbeCache.insert(key, {result, finishedAt});
+        }
+        const auto callbacks = m_videoProbeInFlight.take(key);
+        for (const auto &callback : callbacks)
+            callback(result);
+    };
+    startVideoProbeProcess(url, cookies, userAgent, flatPlaylist, true, deadlineMs, std::move(complete));
+}
+
+QString Backend::videoProbeKey(const QString &url, const QString &cookies, const QString &userAgent,
+                               bool flatPlaylist) const {
+    const QString proxyMode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
+    const QString proxyUrl = m_settings.value(QStringLiteral("proxyUrl")).toString().trimmed();
+    const QByteArray cookieHash = QCryptographicHash::hash(cookies.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QStringList{flatPlaylist ? QStringLiteral("playlist") : QStringLiteral("single"), url, userAgent, proxyMode,
+                       proxyUrl, QString::fromLatin1(cookieHash)}
+        .join(QLatin1Char('\n'));
+}
+
+void Backend::startVideoProbeProcess(const QString &url, const QString &cookies, const QString &userAgent,
+                                     bool flatPlaylist, bool allowFastPath, qint64 deadlineMs,
+                                     std::function<void(const QJsonObject &)> done) {
+    const auto timeoutReply = [] {
+        return QJsonObject{{QStringLiteral("ok"), false},
+                           {QStringLiteral("error"),
+                            QJsonObject{{QStringLiteral("code"), QStringLiteral("timeout")},
+                                        {QStringLiteral("message"), tr("The video site took too long to answer.")}}}};
+    };
     const QString tool = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
     if (tool.isEmpty()) {
         done(QJsonObject{{QStringLiteral("ok"), false},
                          {QStringLiteral("error"),
                           QJsonObject{{QStringLiteral("code"), QStringLiteral("yt_dlp_missing")},
                                       {QStringLiteral("message"), tr("yt-dlp is not installed.")}}}});
+        return;
+    }
+    if (deadlineMs <= QDateTime::currentMSecsSinceEpoch()) {
+        done(timeoutReply());
         return;
     }
     auto *process = new QProcess(this);
@@ -4418,6 +4863,21 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
         args << QStringLiteral("--flat-playlist");
     else
         args << QStringLiteral("--no-playlist");
+    const QString parsedHost = QUrl(url).host().toLower();
+    const bool youtubeHost = parsedHost == QStringLiteral("youtu.be")
+                             || parsedHost == QStringLiteral("youtube.com")
+                             || parsedHost.endsWith(QStringLiteral(".youtube.com"))
+                             || parsedHost == QStringLiteral("youtube-nocookie.com")
+                             || parsedHost.endsWith(QStringLiteral(".youtube-nocookie.com"));
+    // yt-dlp's default YouTube clients fetch several player configs and solve a JS challenge.
+    // One client returns the same quality ladder faster: visionos when anonymous, tv_samsung
+    // when signed-in cookies are present (visionos rejects account cookies). Fall back to the
+    // defaults if the chosen client fails.
+    const bool fastYouTube = allowFastPath && !flatPlaylist && youtubeHost;
+    if (fastYouTube) {
+        const QString client = cookies.isEmpty() ? QStringLiteral("visionos") : QStringLiteral("tv_samsung");
+        args << QStringLiteral("--extractor-args") << (QStringLiteral("youtube:player_client=") + client);
+    }
     const QString proxyMode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
     const QString proxyUrl = m_settings.value(QStringLiteral("proxyUrl")).toString().trimmed();
     if (proxyMode == QStringLiteral("none"))
@@ -4425,7 +4885,7 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
     else if (proxyMode == QStringLiteral("custom") && !proxyUrl.isEmpty())
         args << QStringLiteral("--proxy") << proxyUrl;
     if (!cookies.isEmpty()) {
-        const QString host = QUrl(url).host().toLower();
+        const QString host = parsedHost;
         if (!host.isEmpty()) {
             const QStringList parts = host.split('.');
             const QString domain = parts.size() >= 2
@@ -4464,23 +4924,33 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
         *finished = true;
         done(object);
     };
+    auto fallback = [this, url, cookies, userAgent, flatPlaylist, deadlineMs, done, finished, fastYouTube](
+                        const QJsonObject &failure) {
+        if (*finished)
+            return;
+        *finished = true;
+        if (fastYouTube) {
+            startVideoProbeProcess(url, cookies, userAgent, flatPlaylist, false, deadlineMs, done);
+            return;
+        }
+        done(failure);
+    };
     auto *timer = new QTimer(process);
     timer->setSingleShot(true);
-    connect(timer, &QTimer::timeout, process, [process, reply] {
+    connect(timer, &QTimer::timeout, process, [process, reply, timeoutReply] {
         process->kill();
-        reply(QJsonObject{{QStringLiteral("ok"), false},
-                          {QStringLiteral("error"),
-                           QJsonObject{{QStringLiteral("code"), QStringLiteral("timeout")},
-                                       {QStringLiteral("message"), tr("The video site took too long to answer.")}}}});
+        reply(timeoutReply());
     });
     connect(process, &QProcess::finished, process,
-            [this, process, reply](int code, QProcess::ExitStatus status) {
+            [this, process, reply, fallback, fastYouTube](int code, QProcess::ExitStatus status) {
                 const QByteArray out = process->readAllStandardOutput();
                 const QByteArray err = process->readAllStandardError();
                 if (code == 0 && status == QProcess::NormalExit && !out.trimmed().isEmpty()) {
                     QJsonObject parsed = parseVideoJson(out);
-                    if (parsed.value(QStringLiteral("ok")).toBool(true))
-                        reply(parsed);
+                    const bool thin = parsed.value(QStringLiteral("ok")).toBool(true)
+                                      && parsed.value(QStringLiteral("formats")).toArray().size() <= 2;
+                    if (!parsed.value(QStringLiteral("ok")).toBool(true) || (fastYouTube && thin))
+                        fallback(parsed);
                     else
                         reply(parsed);
                 } else {
@@ -4488,23 +4958,30 @@ void Backend::runVideoProbe(const QString &url, const QString &cookies, const QS
                     if (message.isEmpty())
                         message = tr("The video could not be read (yt-dlp exit %1).").arg(code);
                     const QStringList lines = message.split('\n');
-                    reply(QJsonObject{{QStringLiteral("ok"), false},
-                                      {QStringLiteral("error"),
-                                       QJsonObject{{QStringLiteral("code"), QStringLiteral("video_failed")},
-                                                   {QStringLiteral("message"), lines.last()}}}});
+                    fallback(QJsonObject{{QStringLiteral("ok"), false},
+                                         {QStringLiteral("error"),
+                                          QJsonObject{{QStringLiteral("code"), QStringLiteral("video_failed")},
+                                                      {QStringLiteral("message"), lines.last()}}}});
                 }
                 process->deleteLater();
             });
-    connect(process, &QProcess::errorOccurred, process, [process, reply](QProcess::ProcessError) {
-        if (process->state() == QProcess::NotRunning) {
-            reply(QJsonObject{{QStringLiteral("ok"), false},
-                              {QStringLiteral("error"),
-                               QJsonObject{{QStringLiteral("code"), QStringLiteral("video_failed")},
-                                           {QStringLiteral("message"), tr("yt-dlp could not be started.")}}}});
-            process->deleteLater();
-        }
+    connect(process, &QProcess::errorOccurred, process, [process, reply, fallback](QProcess::ProcessError error) {
+        if (process->state() != QProcess::NotRunning)
+            return;
+        const QString message = error == QProcess::FailedToStart
+                                    ? tr("yt-dlp could not be started.")
+                                    : process->errorString();
+        const QJsonObject failure{{QStringLiteral("ok"), false},
+                                  {QStringLiteral("error"),
+                                   QJsonObject{{QStringLiteral("code"), QStringLiteral("video_failed")},
+                                               {QStringLiteral("message"), message}}}};
+        if (error == QProcess::FailedToStart)
+            reply(failure);
+        else
+            fallback(failure);
+        process->deleteLater();
     });
-    timer->start(90000);
+    timer->start(static_cast<int>(qMax<qint64>(1, deadlineMs - QDateTime::currentMSecsSinceEpoch())));
 }
 
 QJsonObject Backend::parseVideoJson(const QByteArray &json) {
@@ -4652,8 +5129,9 @@ QJsonObject Backend::parseVideoJson(const QByteArray &json) {
         webpageUrl = root.value(QStringLiteral("original_url")).toString();
     if (!webpageUrl.isEmpty())
         answer.insert(QStringLiteral("url"), webpageUrl);
+    // "id" is reserved for the request/reply envelope correlation id in the native host.
     if (!root.value(QStringLiteral("id")).toString().isEmpty())
-        answer.insert(QStringLiteral("id"), root.value(QStringLiteral("id")).toString());
+        answer.insert(QStringLiteral("videoId"), root.value(QStringLiteral("id")).toString());
     answer.insert(QStringLiteral("formats"), QJsonArray::fromVariantList(formatsOut));
     QSet<QString> subtitleLangs;
     for (const QString &key : root.value(QStringLiteral("subtitles")).toObject().keys())
@@ -4707,8 +5185,19 @@ void Backend::runStreamProbe(const QString &url, const QJsonObject &message, Ipc
         request.setRawHeader(it.key().toUtf8(), it.value().toString().toUtf8());
     request.setTransferTimeout(30000);
     QNetworkReply *networkReply = m_net->get(request);
-    connect(networkReply, &QNetworkReply::finished, this, [reply, networkReply, url] {
-        const QByteArray data = networkReply->readAll().left(4 * 1024 * 1024);
+    const CappedBodyPtr body = std::make_shared<CappedBody>();
+    attachCappedBody(networkReply, this, body, kManifestLimit);
+    connect(networkReply, &QNetworkReply::finished, this, [reply, networkReply, body, url] {
+        finishCappedBody(networkReply, body, kManifestLimit);
+        if (body->overflow) {
+            reply(QJsonObject{{QStringLiteral("ok"), false},
+                              {QStringLiteral("error"),
+                               QJsonObject{{QStringLiteral("code"), QStringLiteral("stream_failed")},
+                                           {QStringLiteral("message"), QStringLiteral("The manifest is too large.")}}}});
+            networkReply->deleteLater();
+            return;
+        }
+        const QByteArray data = body->data;
         if (networkReply->error() != QNetworkReply::NoError && data.isEmpty()) {
             reply(QJsonObject{{QStringLiteral("ok"), false},
                               {QStringLiteral("error"),
@@ -4942,12 +5431,21 @@ void Backend::fetchNextGrab() {
                       QStringLiteral("Mozilla/5.0 (X11; Linux x86_64) Cascade/1.0"));
     request.setTransferTimeout(20000);
     QNetworkReply *reply = m_net->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, page] {
+    const CappedBodyPtr body = std::make_shared<CappedBody>();
+    attachCappedBody(reply, this, body, kGrabPageLimit);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, body, page] {
         reply->deleteLater();
         if (!m_grabActive)
             return;
         ++m_grabPages;
-        const QByteArray data = reply->readAll().left(4 * 1024 * 1024);
+        finishCappedBody(reply, body, kGrabPageLimit);
+        if (body->overflow) {
+            m_grabActive = false;
+            emit grabbingChanged();
+            emit grabFailed(tr("A page is too large to scan."));
+            return;
+        }
+        const QByteArray &data = body->data;
         const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
         const QString text = QString::fromUtf8(data);
         const bool html = contentType.contains(QStringLiteral("html")) || text.contains(QStringLiteral("<html"), Qt::CaseInsensitive);

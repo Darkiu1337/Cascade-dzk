@@ -35,6 +35,8 @@ describe('classifyMedia', () => {
     expect(classifyMedia({ url: 'https://x/a.js', contentType: 'application/javascript' })).toBeNull();
     expect(isIgnoredMediaUrl('https://rr1---sn-abc.googlevideo.com/videoplayback?x=1')).toBe(true);
     expect(isIgnoredMediaUrl('blob:https://x/1')).toBe(true);
+    expect(isIgnoredMediaUrl('  blob:https://x/1')).toBe(true);
+    expect(isIgnoredMediaUrl('\n\tdata:video/mp4;base64,AAAA')).toBe(true);
     expect(isIgnoredMediaUrl('https://cdn.x/v.mp4')).toBe(false);
   });
 });

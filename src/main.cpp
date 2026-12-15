@@ -331,13 +331,14 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    if (!theme.uiFont().isEmpty()) {
+    Backend backend;
+    const auto applyThemeFont = [&] {
+        if (theme.uiFont().isEmpty())
+            return;
         QFont uiFont(theme.uiFont());
         uiFont.setPixelSize(theme.textSize());
         app.setFont(uiFont);
-    }
-
-    Backend backend;
+    };
     const auto syncThemeTokens = [&]() {
         QVariantMap tokens;
         tokens.insert(QStringLiteral("light"), theme.light());
@@ -362,12 +363,15 @@ int main(int argc, char *argv[]) {
     theme.setMode(backend.themeMode());
     syncThemeTokens();
     QObject::connect(&theme, &Theme::changed, &backend, syncThemeTokens);
+    QObject::connect(&theme, &Theme::changed, &app, applyThemeFont);
     theme.setFontScale(backend.settings().value(QStringLiteral("fontScale"), 1.0).toReal());
     theme.setReducedMotion(backend.settings().value(QStringLiteral("reducedMotion"), false).toBool());
+    applyThemeFont();
     QObject::connect(&backend, &Backend::settingsChanged, &theme, [&] {
         theme.setMode(backend.themeMode());
         theme.setFontScale(backend.settings().value(QStringLiteral("fontScale"), 1.0).toReal());
         theme.setReducedMotion(backend.settings().value(QStringLiteral("reducedMotion"), false).toBool());
+        applyThemeFont();
     });
 
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");

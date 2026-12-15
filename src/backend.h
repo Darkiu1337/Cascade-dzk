@@ -302,6 +302,7 @@ private:
     void deleteRecord(const QString &id);
     void applyDefaults();
     void refreshVisible();
+    void rebuildVisibleIndex();
     void emitRow(const QString &id, const QVector<int> &roles);
     void pumpQueue();
     void startRecord(Record &record);
@@ -315,7 +316,13 @@ private:
     void handleIpc(const QJsonObject &message, IpcServer::Reply reply);
     QVariantMap captureSettings() const;
     void runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
-                       std::function<void(const QJsonObject &)> done, bool flatPlaylist = false);
+                       std::function<void(const QJsonObject &)> done, bool flatPlaylist = false,
+                       bool useCache = true);
+    void startVideoProbeProcess(const QString &url, const QString &cookies, const QString &userAgent,
+                                bool flatPlaylist, bool allowFastPath, qint64 deadlineMs,
+                                std::function<void(const QJsonObject &)> done);
+    QString videoProbeKey(const QString &url, const QString &cookies, const QString &userAgent,
+                          bool flatPlaylist) const;
     void runStreamProbe(const QString &url, const QJsonObject &message, IpcServer::Reply reply);
     void sendDesktopNotification(const QString &title, const QString &body);
     void fetchNextGrab();
@@ -337,10 +344,42 @@ private:
     bool extractArchive(const QString &archivePath, const QString &destination, QString *error = nullptr);
     QString hostForRule(const QString &url) const;
     QVariantMap siteRuleFor(const QString &url) const;
+    void beginBatch();
+    void endBatch();
+    void beginDbTransaction();
+    void endDbTransaction();
+    void pauseDownloadImpl(const QString &id, bool deferred);
+    void resumeDownloadImpl(const QString &id, bool deferred);
+    bool markBrowserSeen(const QString &browser = {}, bool updateBrowser = false);
+
+    struct SiteRule {
+        QString host;
+        QVariantMap values;
+    };
+
+    struct CountsCache {
+        bool valid = false;
+        int total = 0;
+        int active = 0;
+        int queued = 0;
+        int completed = 0;
+        int failed = 0;
+        int paused = 0;
+        QVariantMap categoryCounts;
+        QVariantMap stats;
+    };
+    void ensureCountsCache() const;
 
     QHash<QString, Record> m_records;
     QList<QString> m_order;
     QList<QString> m_visible;
+    QHash<QString, int> m_visibleIndex;
+    mutable QList<SiteRule> m_siteRulesCache;
+    mutable QString m_siteRulesSource;
+    mutable bool m_siteRulesCacheReady = false;
+    mutable CountsCache m_countsCache;
+    mutable bool m_speedCacheValid = false;
+    mutable qint64 m_totalSpeedCache = 0;
     QVariantMap m_settings;
     QVariantMap m_detail;
     QVariantMap m_pendingDownload;
@@ -373,6 +412,7 @@ private:
     bool m_queuePaused = false;
     QString m_sortKey = QStringLiteral("added");
     bool m_sortDescending = true;
+    int m_nextPosition = 0;
     QDBusUnixFileDescriptor m_inhibitFd;
     bool m_inhibitRequested = false;
     bool m_inhibitPending = false;
@@ -381,8 +421,22 @@ private:
     bool m_postActionRunning = false;
     bool m_postActionArmed = false;
     QSet<QString> m_extractingIds;
+    QSet<QString> m_verifyingIds;
+    bool m_liveSegmentsDirty = false;
+    int m_batchDepth = 0;
+    bool m_batchChanged = false;
+    bool m_batchPump = false;
+    QString m_batchSelected;
+    int m_dbTxDepth = 0;
+    bool m_dbTxActive = false;
     QString m_lastClipboard;
     QHash<QString, QVariantList> m_liveSegments;
+    struct CachedVideoProbe {
+        QJsonObject reply;
+        qint64 at = 0;
+    };
+    QHash<QString, CachedVideoProbe> m_videoProbeCache;
+    QHash<QString, QList<std::function<void(const QJsonObject &)>>> m_videoProbeInFlight;
     qint64 m_lastHello = 0;
     bool m_browserConnected = false;
     QString m_browserName;

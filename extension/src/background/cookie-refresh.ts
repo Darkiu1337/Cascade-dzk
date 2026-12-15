@@ -48,20 +48,16 @@ function normalizeState(raw: unknown): AuthRefreshState {
 }
 
 async function loadPersistedState(): Promise<AuthRefreshState> {
-  try {
-    const stored = await api.storage.local.get(AUTH_REFRESH_STORAGE_KEY);
-    return normalizeState(stored[AUTH_REFRESH_STORAGE_KEY]);
-  } catch {
-    return {};
-  }
+  // Let storage failures reject: loadEffectiveState marks loaded=false and never treats an
+  // unreadable store as known-clean.
+  const stored = await api.storage.local.get(AUTH_REFRESH_STORAGE_KEY);
+  return normalizeState(stored[AUTH_REFRESH_STORAGE_KEY]);
 }
 
 async function savePersistedState(state: AuthRefreshState): Promise<void> {
-  try {
-    await api.storage.local.set({ [AUTH_REFRESH_STORAGE_KEY]: state });
-  } catch {
-    /* storage unavailable: AuthCookieRefresher memory fallback still prevents tight loops */
-  }
+  // Let storage failures reject: AuthCookieRefresher.persist keeps its in-memory fallback and
+  // clears knownClean instead of treating an unwritten state as cleanly persisted.
+  await api.storage.local.set({ [AUTH_REFRESH_STORAGE_KEY]: state });
 }
 
 function defaultGetCookies(url: string, incognito: boolean, initiator: string | undefined): Promise<string> {
@@ -144,6 +140,8 @@ export class AuthCookieRefresher {
   private readonly inFlight = new Set<string>();
   /** Fallback cooldown/attempt state when `storage.local` reads or writes fail. */
   private memoryState: AuthRefreshState = {};
+  /** True once memory and persisted state are known to be empty; skips storage reads on idle polls. */
+  private knownClean = false;
   private readonly deps: AuthRefreshDeps;
 
   constructor(deps: Partial<AuthRefreshDeps> = {}) {
@@ -200,10 +198,13 @@ export class AuthCookieRefresher {
   /** Mirrors the effective state in memory even when storage rejects. */
   private async persist(state: AuthRefreshState): Promise<boolean> {
     this.memoryState = cloneState(state);
+    const empty = Object.keys(state).length === 0;
     try {
       await this.deps.saveState(state);
+      this.knownClean = empty;
       return true;
     } catch {
+      this.knownClean = false;
       return false;
     }
   }
@@ -211,19 +212,21 @@ export class AuthCookieRefresher {
   private async loadEffectiveState(
     items: QueueItem[],
     now: number,
-  ): Promise<{ state: AuthRefreshState; dirty: boolean }> {
+  ): Promise<{ state: AuthRefreshState; dirty: boolean; loaded: boolean }> {
     let stored: AuthRefreshState = {};
+    let loaded = true;
     try {
       stored = normalizeState(await this.deps.loadState());
     } catch {
       stored = {};
+      loaded = false;
     }
     // Prune the in-memory fallback alongside the persisted map so old records don't accumulate.
     this.memoryState = reconcileAuthRefreshState(this.memoryState, items, now);
     const merged = mergeAuthRefreshState(stored, this.memoryState);
     const state = reconcileAuthRefreshState(merged, items, now);
     this.memoryState = cloneState(state);
-    return { state, dirty: !sameState(stored, state) || !sameState(merged, state) };
+    return { state, dirty: !sameState(stored, state) || !sameState(merged, state), loaded };
   }
 
   private async run(
@@ -234,9 +237,12 @@ export class AuthCookieRefresher {
     unsupportedFeatures?: string[],
     onUnsupported?: () => void | Promise<void>,
   ): Promise<void> {
+    if (claimed.size === 0 && this.knownClean) return;
     const now = this.deps.now();
-    const { state, dirty: initialDirty } = await this.loadEffectiveState(items, now);
+    const { state, dirty: initialDirty, loaded } = await this.loadEffectiveState(items, now);
     let dirty = initialDirty;
+    // Explicit invariant: only a successful load that is clean and empty can skip future reads.
+    this.knownClean = loaded && !dirty && Object.keys(state).length === 0;
     if (denied) {
       if (dirty) await this.persist(state);
       return;
@@ -285,7 +291,7 @@ export class AuthCookieRefresher {
 
         const request: RefreshCookiesRequest = {
           type: 'refreshCookies',
-          id: item.id,
+          downloadId: item.id,
           cookies,
           ...(finalUrlCookies ? { finalUrlCookies } : {}),
         };

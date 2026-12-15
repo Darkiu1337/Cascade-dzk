@@ -48,10 +48,10 @@ Item {
         color: root.selected ? theme.surface
                : hover.hovered ? theme.surfaceHover
                                : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
-        border.width: root.selected ? 1 : (hover.hovered ? 1 : 0)
+        border.width: 1
         border.color: root.selected
                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.48)
-                      : theme.border
+                      : (hover.hovered ? theme.border : "transparent")
         Behavior on color { ColorAnimation { duration: 60 } }
     }
 
@@ -284,12 +284,12 @@ Item {
                 }
             },
             {
-                text: qsTr("Move up"), icon: "chevron",
+                text: qsTr("Move up"), icon: "chevron-up",
                 enabled: !root.completed && !root.failed,
                 action: function() { backend.moveDownload(root.downloadId, -1) }
             },
             {
-                text: qsTr("Move down"), icon: "chevron",
+                text: qsTr("Move down"), icon: "chevron-down",
                 enabled: !root.completed && !root.failed,
                 action: function() { backend.moveDownload(root.downloadId, 1) }
             },
@@ -319,12 +319,14 @@ Item {
         cursorShape: Qt.PointingHandCursor
         propagateComposedEvents: true
         onClicked: function(mouse) {
-            backend.selectDownload(root.downloadId)
-            if (mouse.button === Qt.RightButton)
+            if (mouse.button === Qt.RightButton) {
                 rowMenu.openAt(mouse.x, mouse.y)
+                return
+            }
+            backend.selectDownload(root.downloadId)
         }
-        onDoubleClicked: {
-            if (root.completed)
+        onDoubleClicked: function(mouse) {
+            if (mouse.button === Qt.LeftButton && root.completed)
                 backend.openFile(root.downloadId)
         }
     }

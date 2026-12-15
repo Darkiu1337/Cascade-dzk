@@ -88,13 +88,22 @@ async function hello(noLaunch = true, forceSettings = false): Promise<void> {
   if (getConnection().state === 'connected') void pollQueueForBadge();
 }
 
-async function helloQuietly(): Promise<void> {
-  try {
-    await hello();
-  } catch (e) {
-    const err = e as NativeError;
-    console.debug('[cascade] hello failed:', err.code, err.message);
-  }
+let helloQuietRun: Promise<void> | null = null;
+
+function helloQuietly(): Promise<void> {
+  if (helloQuietRun) return helloQuietRun;
+  const run = (async () => {
+    try {
+      await hello();
+    } catch (e) {
+      const err = e as NativeError;
+      console.debug('[cascade] hello failed:', err.code, err.message);
+    }
+  })().finally(() => {
+    if (helloQuietRun === run) helloQuietRun = null;
+  });
+  helloQuietRun = run;
+  return run;
 }
 
 api.runtime.onInstalled.addListener(() => {
@@ -240,7 +249,7 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
         return { ok: false, error: 'control unsupported', code: 'unsupported' } satisfies ActionResult;
       }
       try {
-        await native.request({ type: 'control', action: msg.action, id: msg.id }, { timeoutMs: actionTimeout() });
+        await native.request({ type: 'control', action: msg.action, downloadId: msg.id }, { timeoutMs: actionTimeout() });
         return { ok: true } satisfies ActionResult;
       } catch (e) {
         const err = e as NativeError;

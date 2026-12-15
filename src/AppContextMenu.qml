@@ -2,13 +2,17 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Compact desktop context menu with crisp hover highlight, leading icons,
-// and Migaki's subtle top accent hairline.
+// Compact desktop context menu with crisp hover highlight and leading icons.
 Popup {
     id: menu
 
     // Array of { text, icon, enabled, danger, separator, action }
     property var items: []
+    // Menus live inside every list row; only materialize the repeater rows
+    // while the popup is actually open instead of building 13 item delegates
+    // per row at startup.
+    property bool materialized: false
+    readonly property var emptyItems: []
 
     padding: 5
     width: 198
@@ -21,7 +25,11 @@ Popup {
         NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 50 }
     }
 
+    onAboutToShow: materialized = true
+    onClosed: materialized = false
+
     function openAt(px, py) {
+        materialized = true
         x = px
         y = py
         open()
@@ -33,23 +41,13 @@ Popup {
         border.width: 1
         border.color: theme.borderStrong
         clip: true
-
-        AppTopAccent {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            radius: Math.max(0, Math.max(theme.radiusSm, Math.min(10, theme.radius)) - 1)
-            lineWidth: 1
-            opacity: 0.75
-            color: theme.accent
-        }
     }
 
     contentItem: ColumnLayout {
         spacing: 2
 
         Repeater {
-            model: menu.items
+            model: menu.materialized ? menu.items : menu.emptyItems
 
             Item {
                 id: row
@@ -109,7 +107,9 @@ Popup {
                             text: row.modelData.text || ""
                             color: row.isDanger ? theme.danger : theme.foreground
                             font.pixelSize: Math.max(11, theme.textSize - 1)
-                            font.weight: itemHover.hovered && row.isEnabled ? Font.Medium : Font.Normal
+                            // Keep font weight constant: changing it on hover
+                            // re-rasterizes text and makes menu hover stutter.
+                            font.weight: Font.Normal
                             elide: Text.ElideRight
                             verticalAlignment: Text.AlignVCenter
                         }

@@ -103,10 +103,13 @@ private:
         bool active = false;
     };
 
+    struct Job;
+
     struct Limb {
         CURL *easy = nullptr;
         struct curl_slist *headers = nullptr;
         DownloadEngine *engine = nullptr;
+        Job *job = nullptr;
         QString jobId;
         int segment = -1;
         bool probe = false;
@@ -124,6 +127,7 @@ private:
     struct Job {
         DownloadSpec spec;
         QFile file;
+        qint64 filePos = -1;
         bool fileOpen = false;
         qint64 size = -1;
         qint64 received = 0;
@@ -176,7 +180,7 @@ private:
     QString targetFor(const Job *job) const;
     bool rotateMirror(Job *job);
     QString cookiesForUrl(const Job *job, const QString &targetUrl) const;
-    void prepareFile(Job *job, bool resume);
+    bool prepareFile(Job *job, bool resume);
     void beginSegments(Job *job);
     void assignWork(Job *job);
     bool spawnLimb(Job *job, int segment);

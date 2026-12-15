@@ -38,6 +38,27 @@ export async function updateState(patch: Partial<StoredState>): Promise<StoredSt
   return cached;
 }
 
+function sameStringList(a: string[] | undefined, b: string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameSettings(a: CaptureSettings, b: CaptureSettings): boolean {
+  return (
+    a.captureEnabled === b.captureEnabled &&
+    a.minSize === b.minSize &&
+    a.bypassKey === b.bypassKey &&
+    a.showVideoButton === b.showVideoButton &&
+    a.videoButtonStyle === b.videoButtonStyle &&
+    sameStringList(a.extensions, b.extensions) &&
+    sameStringList(a.mimeTypes, b.mimeTypes) &&
+    sameStringList(a.excludedSites, b.excludedSites) &&
+    sameStringList(a.videoSites, b.videoSites)
+  );
+}
+
 /** Settings from the app's hello reply; ignored while the user has local overrides. */
 export async function applyAppSettings(
   partial: Partial<CaptureSettings> | undefined,
@@ -48,11 +69,11 @@ export async function applyAppSettings(
 ): Promise<void> {
   const cur = await getState();
   const patch: Partial<StoredState> = {};
-  if (appVersion) patch.appVersion = appVersion;
+  if (appVersion && cur.appVersion !== appVersion) patch.appVersion = appVersion;
   // An explicit capability list (even []) is authoritative; absent means an older/legacy app,
   // so keep the persisted unknown/previous state instead of replacing it with an empty denial.
   if (capabilities !== undefined) {
-    patch.capabilities = capabilities;
+    if (!sameStringList(cur.capabilities, capabilities)) patch.capabilities = capabilities;
     // An explicit list that advertises a feature again supersedes an older degradation marker.
     const unsupported = normalizeUnsupportedFeatures(cur.unsupportedFeatures);
     if (unsupported) {
@@ -61,11 +82,15 @@ export async function applyAppSettings(
     }
   }
   if (partial && (cur.settingsSource === 'app' || force)) {
-    patch.settings = normalizeSettings(partial);
-    patch.settingsSource = 'app';
+    const settings = normalizeSettings(partial);
+    if (cur.settingsSource !== 'app' || !sameSettings(cur.settings, settings)) {
+      patch.settings = settings;
+      patch.settingsSource = 'app';
+    }
   }
   const theme = normalizeTheme(rawTheme);
   if (theme && !themesEqual(cur.theme, theme)) patch.theme = theme;
+  if (!Object.keys(patch).length) return;
   await updateState(patch);
 }
 

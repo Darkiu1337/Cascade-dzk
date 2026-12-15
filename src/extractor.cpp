@@ -33,10 +33,19 @@ QString archiveError(struct archive *a, const QString &fallback) {
 bool isUnsafeEntryName(const QString &raw) {
     if (raw.trimmed().isEmpty())
         return true;
-    const QString normalized = raw;
-    if (normalized.startsWith('/') || normalized.startsWith('\\') || normalized.contains(QStringLiteral(":\\")))
+    QString normalized = raw;
+    // Many tar tools write ordinary relative entries as "./path" (or ".\\path"): strip leading
+    // "." components before validating, while still rejecting bare "." / "./" entries.
+    while (normalized.startsWith(QStringLiteral("./")) || normalized.startsWith(QStringLiteral(".\\")))
+        normalized.remove(0, 2);
+    if (normalized.isEmpty() || normalized == QStringLiteral("."))
         return true;
-    const QStringList parts = normalized.split(QRegularExpression(QStringLiteral("[/\\\\]")), Qt::SkipEmptyParts);
+    if (normalized.startsWith('/') || normalized.startsWith('\\')
+        || normalized.contains(QStringLiteral(":\\"))
+        || (normalized.size() >= 2 && normalized.at(0).isLetter() && normalized.at(1) == QLatin1Char(':')))
+        return true;
+    static const QRegularExpression separators(QStringLiteral("[/\\\\]"));
+    const QStringList parts = normalized.split(separators, Qt::SkipEmptyParts);
     if (parts.isEmpty())
         return true;
     for (const QString &part : parts) {
@@ -177,7 +186,8 @@ bool extractToDirectory(const QString &archivePath, const QString &destination, 
             break;
         }
         const auto type = archive_entry_filetype(entry);
-        if (type == AE_IFLNK || type == AE_IFSOCK || type == AE_IFIFO || type == AE_IFBLK || type == AE_IFCHR) {
+        if (archive_entry_hardlink(entry) != nullptr || type == AE_IFLNK || type == AE_IFSOCK
+            || type == AE_IFIFO || type == AE_IFBLK || type == AE_IFCHR) {
             if (error)
                 *error = QStringLiteral("Links and special files are not allowed in archives: %1").arg(rawName);
             ok = false;

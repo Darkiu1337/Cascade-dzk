@@ -18,7 +18,10 @@ function safeUrl(u: string | undefined): URL | null {
 export function filenameFromUrl(url: string): string {
   const u = safeUrl(url);
   const path = u ? u.pathname : url.split(/[?#]/)[0] ?? '';
-  const last = path.split('/').filter(Boolean).pop() ?? '';
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  const slash = path.lastIndexOf('/', end - 1);
+  const last = path.slice(slash + 1, end);
   try {
     return decodeURIComponent(last);
   } catch {
@@ -68,6 +71,12 @@ export function matchesMime(mime: string | undefined, list: string[]): boolean {
  * - `*.example.com` → subdomains only (and the bare domain)
  * - anything with `://` or `/` → glob against the full URL (`https://example.com/files/*`)
  */
+function siteMatchesHost(host: string, p: string): boolean {
+  const bare = p.replace(/^\*\./, '');
+  if (/[*?]/.test(bare)) return globToRegExp(bare).test(host);
+  return host === bare || host.endsWith(`.${bare}`);
+}
+
 export function siteMatches(url: string, pattern: string): boolean {
   const p = pattern.trim().toLowerCase();
   if (!p) return false;
@@ -77,15 +86,31 @@ export function siteMatches(url: string, pattern: string): boolean {
   }
   const u = safeUrl(url);
   if (!u) return false;
-  const host = u.hostname.toLowerCase();
-  const bare = p.replace(/^\*\./, '');
-  if (/[*?]/.test(bare)) return globToRegExp(bare).test(host);
-  return host === bare || host.endsWith(`.${bare}`);
+  return siteMatchesHost(u.hostname.toLowerCase(), p);
 }
 
 export function isExcluded(urls: Array<string | undefined>, patterns: string[]): boolean {
   if (!patterns.length) return false;
-  return urls.some((u) => !!u && patterns.some((p) => siteMatches(u, p)));
+  for (const u of urls) {
+    if (!u) continue;
+    let parsed: URL | null | undefined;
+    let host: string | undefined;
+    for (const raw of patterns) {
+      const p = raw.trim().toLowerCase();
+      if (!p) continue;
+      if (p.includes('://') || p.includes('/')) {
+        const glob = p.includes('://') ? p : `*://${p}`;
+        if (globToRegExp(glob.endsWith('*') ? glob : `${glob}*`).test(u)) return true;
+        continue;
+      }
+      if (parsed === undefined) {
+        parsed = safeUrl(u);
+        host = parsed?.hostname.toLowerCase();
+      }
+      if (host && siteMatchesHost(host, p)) return true;
+    }
+  }
+  return false;
 }
 
 /**

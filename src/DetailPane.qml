@@ -5,19 +5,150 @@ import "Format.js" as Format
 
 Item {
     id: root
-    property var item: backend.detail
+    // The backend emits the whole detail map on every progress tick, even for
+    // fields that did not change. Refresh the hidden pane's bindings not at
+    // all, and mirror the map into guarded primitives so bindings that only
+    // depend on static fields (dates, status, name, category) are not
+    // re-evaluated on every tick.
+    readonly property var emptyItem: ({})
+    readonly property var emptyList: []
+    readonly property var emptySegment: ({})
+    property var item: visible ? backend.detail : emptyItem
     signal closeRequested()
     signal deleteFileRequested(string id, string name)
 
-    readonly property var segments: item.segments ? item.segments : []
-    readonly property var history: item.speedHistory ? item.speedHistory : []
-    readonly property bool active: item.status === "downloading" || item.status === "probing"
-    readonly property color accentColor: Format.categoryColor(item.category, theme.colors)
-    readonly property bool completed: item.status === "completed"
-    readonly property bool failed: item.status === "failed"
+    property string itId: ""
+    property string itStatus: ""
+    property string itChecksumStatus: "none"
+    property int itConnections: 0
+    property string itUrl: ""
+    property real itSize: 0
+    property string itSavePath: ""
+    property string itFileName: ""
+    property string itError: ""
+    property string itCategory: ""
+    property int itActiveConnections: 0
+    property real itSpeed: 0
+    property int itPriority: 1
+    property string itPackageName: ""
+    property real itFinished: 0
+    property bool itExtracted: false
+    property real itEta: -1
+    property string itChecksumActual: ""
+    property real itSpeedLimit: 0
+    property bool itResumable: false
+    property real itReceived: 0
+    property string itKind: ""
+    property string itHost: ""
+    property bool itExtractAfter: false
+    property string itChecksumExpected: ""
+    property string itChecksumAlgo: ""
+    property bool itArchived: false
+    property real itAdded: 0
+    property var itHistory: []
+    property var itSegments: []
+
+    function sameNumbers(a, b) {
+        if (a.length !== b.length)
+            return false
+        for (let i = 0; i < a.length; ++i)
+            if (a[i] !== b[i])
+                return false
+        return true
+    }
+
+    function sameSegments(a, b) {
+        if (a.length !== b.length)
+            return false
+        for (let i = 0; i < a.length; ++i) {
+            const x = a[i]
+            const y = b[i]
+            if (!x || !y)
+                return false
+            if (x.start !== y.start || x.pos !== y.pos || x.end !== y.end
+                    || x.progress !== y.progress
+                    || Boolean(x.done) !== Boolean(y.done))
+                return false
+        }
+        return true
+    }
+
+    function syncItem() {
+        const it = item || emptyItem
+        const vId = it.id || ""
+        if (itId !== vId) itId = vId
+        const vStatus = it.status || ""
+        if (itStatus !== vStatus) itStatus = vStatus
+        const vChecksumStatus = it.checksumStatus || "none"
+        if (itChecksumStatus !== vChecksumStatus) itChecksumStatus = vChecksumStatus
+        const vConnections = it.connections !== undefined ? it.connections : 0
+        if (itConnections !== vConnections) itConnections = vConnections
+        const vUrl = it.url || ""
+        if (itUrl !== vUrl) itUrl = vUrl
+        const vSize = it.size !== undefined ? it.size : 0
+        if (itSize !== vSize) itSize = vSize
+        const vSavePath = it.savePath || ""
+        if (itSavePath !== vSavePath) itSavePath = vSavePath
+        const vFileName = it.fileName || ""
+        if (itFileName !== vFileName) itFileName = vFileName
+        const vError = it.error || ""
+        if (itError !== vError) itError = vError
+        const vCategory = it.category || ""
+        if (itCategory !== vCategory) itCategory = vCategory
+        const vActiveConnections = it.activeConnections !== undefined ? it.activeConnections : 0
+        if (itActiveConnections !== vActiveConnections) itActiveConnections = vActiveConnections
+        const vSpeed = it.speed !== undefined ? it.speed : 0
+        if (itSpeed !== vSpeed) itSpeed = vSpeed
+        const vPriority = it.priority !== undefined ? it.priority : 1
+        if (itPriority !== vPriority) itPriority = vPriority
+        const vPackageName = it.packageName || ""
+        if (itPackageName !== vPackageName) itPackageName = vPackageName
+        const vFinished = it.finished || 0
+        if (itFinished !== vFinished) itFinished = vFinished
+        const vExtracted = Boolean(it.extracted)
+        if (itExtracted !== vExtracted) itExtracted = vExtracted
+        const vEta = it.eta !== undefined ? it.eta : -1
+        if (itEta !== vEta) itEta = vEta
+        const vChecksumActual = it.checksumActual || ""
+        if (itChecksumActual !== vChecksumActual) itChecksumActual = vChecksumActual
+        const vSpeedLimit = it.speedLimit !== undefined ? it.speedLimit : 0
+        if (itSpeedLimit !== vSpeedLimit) itSpeedLimit = vSpeedLimit
+        const vResumable = Boolean(it.resumable)
+        if (itResumable !== vResumable) itResumable = vResumable
+        const vReceived = it.received !== undefined ? it.received : 0
+        if (itReceived !== vReceived) itReceived = vReceived
+        const vKind = it.kind || ""
+        if (itKind !== vKind) itKind = vKind
+        const vHost = it.host || ""
+        if (itHost !== vHost) itHost = vHost
+        const vExtractAfter = Boolean(it.extractAfter)
+        if (itExtractAfter !== vExtractAfter) itExtractAfter = vExtractAfter
+        const vChecksumExpected = it.checksumExpected || ""
+        if (itChecksumExpected !== vChecksumExpected) itChecksumExpected = vChecksumExpected
+        const vChecksumAlgo = it.checksumAlgo || ""
+        if (itChecksumAlgo !== vChecksumAlgo) itChecksumAlgo = vChecksumAlgo
+        const vArchived = Boolean(it.archived)
+        if (itArchived !== vArchived) itArchived = vArchived
+        const vAdded = it.added || 0
+        if (itAdded !== vAdded) itAdded = vAdded
+        const vHistory = it.speedHistory || emptyList
+        if (!sameNumbers(itHistory, vHistory)) itHistory = vHistory
+        const vSegments = it.segments || emptyList
+        if (!sameSegments(itSegments, vSegments)) itSegments = vSegments
+    }
+    onItemChanged: syncItem()
+    Component.onCompleted: syncItem()
+
+    readonly property var segments: itSegments
+    readonly property var history: itHistory
+    readonly property bool active: itStatus === "downloading" || itStatus === "probing"
+    readonly property color accentColor: Format.categoryColor(itCategory, theme.colors)
+    readonly property color statusColor: Format.statusColor(itStatus, theme.colors)
+    readonly property bool completed: itStatus === "completed"
+    readonly property bool failed: itStatus === "failed"
     readonly property bool hasSegments: segments.length > 0 && !completed
     readonly property bool hasGraph: history.length >= 2 && active
-    readonly property bool isArchive: /\.(zip|7z|rar|tar|gz|tgz|xz|txz|bz2|tbz2|zst)$/i.test(item.fileName || "")
+    readonly property bool isArchive: /\.(zip|7z|rar|tar|gz|tgz|xz|txz|bz2|tbz2|zst)$/i.test(itFileName)
     property string newUrl: ""
     property string currentItemId: ""
     property string renewCookies: ""
@@ -25,7 +156,8 @@ Item {
     Connections {
         target: backend
         function onDetailChanged() {
-            const id = (root.item && root.item.id) ? root.item.id : ""
+            const detail = backend.detail
+            const id = (detail && detail.id) ? detail.id : ""
             if (id !== root.currentItemId) {
                 root.currentItemId = id
                 root.newUrl = ""
@@ -72,7 +204,7 @@ Item {
                     border.width: 1
                     border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.3)
                     AppIcon {
-                        name: Format.categoryIcon(root.item.category)
+                        name: Format.categoryIcon(root.itCategory)
                         size: 20
                         color: root.accentColor
                         anchors.centerIn: parent
@@ -83,7 +215,7 @@ Item {
                     spacing: 3
                     Label {
                         Layout.fillWidth: true
-                        text: root.item.fileName || ""
+                        text: root.itFileName || ""
                         color: theme.foreground
                         font.pixelSize: theme.textSize + 1
                         font.weight: Font.DemiBold
@@ -95,29 +227,25 @@ Item {
                         Layout.fillWidth: true
                         spacing: 6
                         Label {
-                            text: root.item.host || ""
+                            text: root.itHost || ""
                             color: theme.muted
                             font.pixelSize: Math.max(10, theme.textSize - 1)
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
                         Rectangle {
-                            visible: Boolean(root.item.status)
+                            visible: Boolean(root.itStatus)
                             Layout.preferredHeight: 20
                             Layout.preferredWidth: chip.implicitWidth + 14
                             radius: 10
-                            color: Qt.rgba(Format.statusColor(root.item.status, theme.colors).r,
-                                           Format.statusColor(root.item.status, theme.colors).g,
-                                           Format.statusColor(root.item.status, theme.colors).b, 0.14)
+                            color: Qt.rgba(root.statusColor.r, root.statusColor.g, root.statusColor.b, 0.14)
                             border.width: 1
-                            border.color: Qt.rgba(Format.statusColor(root.item.status, theme.colors).r,
-                                                  Format.statusColor(root.item.status, theme.colors).g,
-                                                  Format.statusColor(root.item.status, theme.colors).b, 0.35)
+                            border.color: Qt.rgba(root.statusColor.r, root.statusColor.g, root.statusColor.b, 0.35)
                             Label {
                                 id: chip
                                 anchors.centerIn: parent
-                                text: root.item.status ? Format.statusLabel(root.item.status) : ""
-                                color: Format.statusColor(root.item.status, theme.colors)
+                                text: root.itStatus ? Format.statusLabel(root.itStatus) : ""
+                                color: root.statusColor
                                 font.pixelSize: Math.max(9, theme.textSize - 2)
                                 font.weight: Font.DemiBold
                             }
@@ -144,7 +272,7 @@ Item {
 
                 // Error banner (shown right at the top when failed)
                 Rectangle {
-                    visible: root.item.error !== undefined && root.item.error !== ""
+                    visible: root.itError !== ""
                     Layout.fillWidth: true
                     implicitHeight: errLabel.implicitHeight + 20
                     radius: theme.radiusSm
@@ -156,7 +284,7 @@ Item {
                         id: errLabel
                         anchors.fill: parent
                         anchors.margins: 10
-                        text: root.item.error || ""
+                        text: root.itError || ""
                         color: theme.danger
                         font.pixelSize: Math.max(10, theme.textSize - 1)
                         wrapMode: Text.Wrap
@@ -165,7 +293,7 @@ Item {
 
                 // Renew expired link without discarding the partial file
                 Rectangle {
-                    visible: (root.failed || root.item.status === "paused") && root.item.id !== undefined
+                    visible: (root.failed || root.itStatus === "paused") && root.itId !== ""
                     Layout.fillWidth: true
                     implicitHeight: renewCol.implicitHeight + 22
                     radius: theme.radiusSm
@@ -201,7 +329,7 @@ Item {
                                 primary: true
                                 enabled: root.newUrl.trim() !== ""
                                 onClicked: {
-                                    backend.refreshDownloadUrl(root.item.id, root.newUrl.trim())
+                                    backend.refreshDownloadUrl(root.itId, root.newUrl.trim())
                                     root.newUrl = ""
                                     renewField.text = ""
                                 }
@@ -243,10 +371,10 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             Label {
-                                text: root.item.activeConnections > 0
-                                      ? qsTr("%n active", "", root.item.activeConnections)
-                                      : qsTr("%n connection(s)", "", root.item.connections || 1)
-                                color: root.item.activeConnections > 0 ? theme.accent : theme.muted
+                                text: root.itActiveConnections > 0
+                                      ? qsTr("%n active", "", root.itActiveConnections)
+                                      : qsTr("%n connection(s)", "", root.itConnections || 1)
+                                color: root.itActiveConnections > 0 ? theme.accent : theme.muted
                                 font.pixelSize: Math.max(10, theme.textSize - 2)
                                 font.weight: Font.Medium
                             }
@@ -266,15 +394,20 @@ Item {
                                 border.color: theme.border
                             }
 
+                            // Use the segment count as the model so the Repeater
+                            // keeps its items across progress ticks and only
+                            // rebinds the values, instead of recreating every
+                            // segment rectangle at each backend update.
                             Repeater {
-                                model: root.segments
+                                model: root.segments.length
                                 Item {
-                                    required property var modelData
-                                    readonly property real total: root.item.size > 0 ? root.item.size : 1
-                                    readonly property real segStart: Math.max(0, modelData.start || 0)
-                                    readonly property real segEnd: Math.max(segStart, modelData.end || segStart)
-                                    readonly property real segPos: Math.max(segStart, Math.min(segEnd, modelData.pos || segStart))
-                                    readonly property real frac: (segEnd > segStart) ? ((segPos - segStart) / (segEnd - segStart)) : (modelData.done ? 1 : 0)
+                                    required property int index
+                                    readonly property var seg: root.segments[index] || root.emptySegment
+                                    readonly property real total: root.itSize > 0 ? root.itSize : 1
+                                    readonly property real segStart: Math.max(0, seg.start || 0)
+                                    readonly property real segEnd: Math.max(segStart, seg.end || segStart)
+                                    readonly property real segPos: Math.max(segStart, Math.min(segEnd, seg.pos || segStart))
+                                    readonly property real frac: (segEnd > segStart) ? ((segPos - segStart) / (segEnd - segStart)) : (seg.done ? 1 : 0)
                                     x: (segStart / total) * mapTrack.width + 1
                                     width: Math.max(2, ((segEnd - segStart) / total) * mapTrack.width - 2)
                                     height: mapTrack.height
@@ -288,7 +421,7 @@ Item {
                                         width: parent.width * parent.frac
                                         height: parent.height
                                         radius: 2
-                                        color: modelData.done ? theme.success : theme.accent
+                                        color: seg.done ? theme.success : theme.accent
                                     }
                                 }
                             }
@@ -360,10 +493,7 @@ Item {
 
                                 if (values.length < 2)
                                     return
-                                let max = 1
-                                for (let i = 0; i < values.length; ++i)
-                                    max = Math.max(max, values[i])
-                                const scaleMax = max * 1.12
+                                const scaleMax = Math.max(1, root.peakSpeed) * 1.12
                                 const step = w / (values.length - 1)
                                 const pts = []
                                 for (let i = 0; i < values.length; ++i)
@@ -437,43 +567,43 @@ Item {
 
                         Metric {
                             label: qsTr("Size")
-                            value: root.item.size > 0 ? Format.bytes(root.item.size) : "—"
+                            value: root.itSize > 0 ? Format.bytes(root.itSize) : "—"
                         }
                         Metric {
                             label: root.completed ? qsTr("Category") : qsTr("Downloaded")
-                            value: root.completed ? (root.item.category || "—") : Format.bytes(root.item.received)
+                            value: root.completed ? (root.itCategory || "—") : Format.bytes(root.itReceived)
                         }
                         Metric {
                             visible: root.active
                             label: qsTr("Speed")
-                            value: root.item.speed > 0 ? Format.speed(root.item.speed) : "—"
+                            value: root.itSpeed > 0 ? Format.speed(root.itSpeed) : "—"
                         }
                         Metric {
                             visible: root.active
                             label: qsTr("Time left")
-                            value: root.item.eta >= 0 ? Format.eta(root.item.eta) : "—"
+                            value: root.itEta >= 0 ? Format.eta(root.itEta) : "—"
                         }
                         Metric {
                             label: qsTr("Added")
-                            value: Format.shortDate(root.item.added)
+                            value: Format.shortDate(root.itAdded)
                         }
                         Metric {
                             label: root.completed ? qsTr("Finished") : qsTr("Resumable")
                             value: root.completed
-                                   ? (root.item.finished ? Format.shortDate(root.item.finished) : "—")
-                                   : (root.item.resumable ? qsTr("Yes") : qsTr("No"))
+                                   ? (root.itFinished ? Format.shortDate(root.itFinished) : "—")
+                                   : (root.itResumable ? qsTr("Yes") : qsTr("No"))
                         }
                         Metric {
-                            visible: (root.item.packageName || "") !== ""
+                            visible: root.itPackageName !== ""
                             label: qsTr("Package")
-                            value: root.item.packageName || "—"
+                            value: root.itPackageName || "—"
                         }
                     }
                 }
 
                 // Checksum & archive actions
                 Rectangle {
-                    visible: (root.item.checksumStatus !== undefined && root.item.checksumStatus !== "none")
+                    visible: root.itChecksumStatus !== "none"
                              || (root.completed && root.isArchive)
                     Layout.fillWidth: true
                     implicitHeight: verifyCol.implicitHeight + 22
@@ -489,42 +619,42 @@ Item {
                         spacing: 8
 
                         RowLayout {
-                            visible: root.item.checksumStatus !== undefined && root.item.checksumStatus !== "none"
+                            visible: root.itChecksumStatus !== "none"
                             Layout.fillWidth: true
                             spacing: 8
                             AppIcon {
-                                name: root.item.checksumStatus === "ok" ? "check"
-                                      : root.item.checksumStatus === "mismatch" ? "alert" : "file"
+                                name: root.itChecksumStatus === "ok" ? "check"
+                                      : root.itChecksumStatus === "mismatch" ? "alert" : "file"
                                 size: 15
-                                color: root.item.checksumStatus === "ok" ? theme.success
-                                       : root.item.checksumStatus === "mismatch" ? theme.danger
-                                       : root.item.checksumStatus === "pending" ? theme.warning : theme.muted
+                                color: root.itChecksumStatus === "ok" ? theme.success
+                                       : root.itChecksumStatus === "mismatch" ? theme.danger
+                                       : root.itChecksumStatus === "pending" ? theme.warning : theme.muted
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
                                 Label {
-                                    text: qsTr("Checksum") + " · " + (root.item.checksumAlgo || "").toUpperCase()
+                                    text: qsTr("Checksum") + " · " + (root.itChecksumAlgo || "").toUpperCase()
                                     color: theme.foreground
                                     font.pixelSize: Math.max(10, theme.textSize - 1)
                                     font.weight: Font.DemiBold
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: root.item.checksumStatus === "ok" ? qsTr("Verified")
-                                          : root.item.checksumStatus === "mismatch" ? qsTr("Mismatch")
-                                          : root.item.checksumStatus === "pending" ? qsTr("Verifying…")
-                                          : root.item.checksumStatus === "error" ? qsTr("Verification failed")
+                                    text: root.itChecksumStatus === "ok" ? qsTr("Verified")
+                                          : root.itChecksumStatus === "mismatch" ? qsTr("Mismatch")
+                                          : root.itChecksumStatus === "pending" ? qsTr("Verifying…")
+                                          : root.itChecksumStatus === "error" ? qsTr("Verification failed")
                                           : qsTr("Not verified")
-                                    color: root.item.checksumStatus === "ok" ? theme.success
-                                           : root.item.checksumStatus === "mismatch" ? theme.danger
+                                    color: root.itChecksumStatus === "ok" ? theme.success
+                                           : root.itChecksumStatus === "mismatch" ? theme.danger
                                            : theme.muted
                                     font.pixelSize: Math.max(10, theme.textSize - 2)
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    visible: (root.item.checksumActual || "") !== ""
-                                    text: (root.item.checksumActual || "").slice(0, 24) + "…"
+                                    visible: (root.itChecksumActual || "") !== ""
+                                    text: (root.itChecksumActual || "").slice(0, 24) + "…"
                                     color: theme.muted
                                     font.pixelSize: Math.max(9, theme.textSize - 2)
                                     font.family: theme.monoFont
@@ -532,11 +662,11 @@ Item {
                                 }
                             }
                             AppButton {
-                                visible: root.completed && (root.item.checksumExpected || "") !== ""
+                                visible: root.completed && (root.itChecksumExpected || "") !== ""
                                 text: qsTr("Verify again")
                                 small: true
                                 ghost: true
-                                onClicked: backend.verifyDownload(root.item.id)
+                                onClicked: backend.verifyDownload(root.itId)
                             }
                         }
 
@@ -547,16 +677,16 @@ Item {
                             AppIcon { name: "archive"; size: 15; color: theme.accent }
                             Label {
                                 Layout.fillWidth: true
-                                text: root.item.extracted ? qsTr("Archive extracted") : qsTr("Archive file")
+                                text: root.itExtracted ? qsTr("Archive extracted") : qsTr("Archive file")
                                 color: theme.foreground
                                 font.pixelSize: Math.max(10, theme.textSize - 1)
                             }
                             AppButton {
-                                visible: !Boolean(root.item.extracted)
+                                visible: !Boolean(root.itExtracted)
                                 text: qsTr("Extract")
                                 small: true
                                 primary: true
-                                onClicked: backend.extractDownload(root.item.id)
+                                onClicked: backend.extractDownload(root.itId)
                             }
                         }
                     }
@@ -564,7 +694,7 @@ Item {
 
                 // Live per-download transfer controls (connections + speed cap)
                 Rectangle {
-                    visible: !root.completed && root.item.kind === "http" && root.item.id !== undefined
+                    visible: !root.completed && root.itKind === "http" && root.itId !== ""
                     Layout.fillWidth: true
                     implicitHeight: ctrlCol.implicitHeight + 20
                     radius: theme.radiusSm
@@ -590,13 +720,13 @@ Item {
                             AppIconButton {
                                 iconName: "minus"
                                 iconSize: 13
-                                enabled: (root.item.connections || 1) > 1
-                                onClicked: backend.setDownloadConnections(root.item.id, (root.item.connections || 1) - 1)
+                                enabled: (root.itConnections || 1) > 1
+                                onClicked: backend.setDownloadConnections(root.itId, (root.itConnections || 1) - 1)
                             }
                             Label {
                                 Layout.preferredWidth: 26
                                 horizontalAlignment: Text.AlignHCenter
-                                text: root.item.connections || 1
+                                text: root.itConnections || 1
                                 color: theme.foreground
                                 font.pixelSize: theme.textSize
                                 font.weight: Font.DemiBold
@@ -604,8 +734,8 @@ Item {
                             AppIconButton {
                                 iconName: "plus"
                                 iconSize: 13
-                                enabled: (root.item.connections || 1) < 16
-                                onClicked: backend.setDownloadConnections(root.item.id, (root.item.connections || 1) + 1)
+                                enabled: (root.itConnections || 1) < 16
+                                onClicked: backend.setDownloadConnections(root.itId, (root.itConnections || 1) + 1)
                             }
                         }
 
@@ -627,12 +757,12 @@ Item {
                                 property var limits: [0, 512 * 1024, 1024 * 1024, 5 * 1024 * 1024, 10 * 1024 * 1024, 25 * 1024 * 1024]
                                 model: [qsTr("Unlimited"), "512 KiB/s", "1 MiB/s", "5 MiB/s", "10 MiB/s", "25 MiB/s"]
                                 currentIndex: {
-                                    const cur = root.item.speedLimit || 0
+                                    const cur = root.itSpeedLimit || 0
                                     const idx = limits.indexOf(cur)
                                     return idx >= 0 ? idx : 0
                                 }
                                 onActivated: function(idx) {
-                                    backend.setDownloadSpeedLimit(root.item.id, limits[idx])
+                                    backend.setDownloadSpeedLimit(root.itId, limits[idx])
                                 }
                             }
                         }
@@ -649,35 +779,34 @@ Item {
                                 font.pixelSize: Math.max(10, theme.textSize - 1)
                             }
                             AppIconButton {
-                                iconName: "chevron"
+                                iconName: "chevron-up"
                                 iconSize: 13
                                 tip: qsTr("Move up")
-                                onClicked: backend.moveDownload(root.item.id, -1)
+                                onClicked: backend.moveDownload(root.itId, -1)
                             }
                             AppComboBox {
                                 Layout.preferredWidth: 100
                                 implicitHeight: 28
                                 fontSize: Math.max(10, theme.textSize - 1)
                                 model: [qsTr("Low"), qsTr("Normal"), qsTr("High")]
-                                currentIndex: root.item.priority !== undefined ? root.item.priority : 1
+                                currentIndex: root.itPriority
                                 onActivated: function(idx) {
-                                    backend.setDownloadPriority(root.item.id, idx)
+                                    backend.setDownloadPriority(root.itId, idx)
                                 }
                             }
                             AppIconButton {
-                                iconName: "chevron"
+                                iconName: "chevron-down"
                                 iconSize: 13
-                                rotation: 180
                                 tip: qsTr("Move down")
-                                onClicked: backend.moveDownload(root.item.id, 1)
+                                onClicked: backend.moveDownload(root.itId, 1)
                             }
                         }
 
                         AppSwitch {
                             Layout.fillWidth: true
                             text: qsTr("Extract when finished")
-                            checked: root.item.extractAfter || false
-                            onToggled: backend.setDownloadExtractAfter(root.item.id, checked)
+                            checked: root.itExtractAfter
+                            onToggled: backend.setDownloadExtractAfter(root.itId, checked)
                         }
                     }
                 }
@@ -712,7 +841,7 @@ Item {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: root.item.savePath || ""
+                                    text: root.itSavePath || ""
                                     color: savePathHover.hovered ? theme.accent : theme.foreground
                                     font.pixelSize: Math.max(10, theme.textSize - 2)
                                     font.family: theme.monoFont
@@ -724,7 +853,7 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                             }
                             TapHandler {
-                                onTapped: if (root.item.savePath) backend.copyText(root.item.savePath)
+                                onTapped: if (root.itSavePath) backend.copyText(root.itSavePath)
                             }
                         }
 
@@ -745,7 +874,7 @@ Item {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: root.item.url || ""
+                                    text: root.itUrl || ""
                                     color: sourceUrlHover.hovered ? theme.accent : theme.muted
                                     font.pixelSize: Math.max(9, theme.textSize - 2)
                                     font.family: theme.monoFont
@@ -757,7 +886,7 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                             }
                             TapHandler {
-                                onTapped: if (root.item.url) backend.copyText(root.item.url)
+                                onTapped: if (root.itUrl) backend.copyText(root.itUrl)
                             }
                         }
                     }
@@ -789,50 +918,50 @@ Item {
                 primary: true
                 iconName: root.completed ? "external"
                           : root.failed ? "refresh"
-                          : root.item.status === "paused" || root.item.status === "queued" ? "play"
+                          : root.itStatus === "paused" || root.itStatus === "queued" ? "play"
                           : "pause"
                 text: root.completed ? qsTr("Open")
                       : root.failed ? qsTr("Retry")
-                      : root.item.status === "paused" || root.item.status === "queued" ? qsTr("Resume")
+                      : root.itStatus === "paused" || root.itStatus === "queued" ? qsTr("Resume")
                       : qsTr("Pause")
                 onClicked: {
                     if (root.completed)
-                        backend.openFile(root.item.id)
+                        backend.openFile(root.itId)
                     else if (root.failed)
-                        backend.resumeDownload(root.item.id)
+                        backend.resumeDownload(root.itId)
                     else
-                        backend.toggleDownload(root.item.id)
+                        backend.toggleDownload(root.itId)
                 }
             }
             Item { Layout.fillWidth: true }
             AppIconButton {
-                visible: root.failed || root.item.status === "paused"
+                visible: root.failed || root.itStatus === "paused"
                 iconName: "refresh"
                 tip: qsTr("Restart from scratch")
-                onClicked: backend.restartDownload(root.item.id)
+                onClicked: backend.restartDownload(root.itId)
             }
             AppIconButton {
                 visible: root.completed
                 iconName: "download"
                 tip: qsTr("Download again")
-                onClicked: backend.redownloadDownload(root.item.id)
+                onClicked: backend.redownloadDownload(root.itId)
             }
             AppIconButton {
                 iconName: "folder"
                 tip: qsTr("Show in folder")
-                onClicked: backend.revealFile(root.item.id)
+                onClicked: backend.revealFile(root.itId)
             }
             AppIconButton {
                 iconName: "link"
                 tip: qsTr("Copy link")
-                onClicked: backend.copyText(root.item.url)
+                onClicked: backend.copyText(root.itUrl)
             }
             AppIconButton {
                 iconName: "trash"
                 tip: qsTr("Delete file…")
                 danger: true
-                enabled: !Boolean(root.item.archived)
-                onClicked: root.deleteFileRequested(root.item.id, root.item.fileName || "")
+                enabled: !Boolean(root.itArchived)
+                onClicked: root.deleteFileRequested(root.itId, root.itFileName || "")
             }
         }
     }

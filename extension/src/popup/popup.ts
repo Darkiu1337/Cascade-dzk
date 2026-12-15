@@ -269,6 +269,7 @@ function render(): void {
       <span class="spacer"></span>
       <button class="btn ghost icon" data-act="options" title="${t('options')}" aria-label="${t('options')}">${icons.gear(16)}</button>
     </footer>`;
+  flushFollowIfPending();
 }
 
 function renderQueue(): void {
@@ -357,21 +358,52 @@ function renderMedia(): void {
   const section = document.getElementById('media-section');
   if (!state || !section) return render();
   section.innerHTML = mediaSection(state.media);
+  flushFollowIfPending();
 }
 
 /** The page found more media, or moved on: the list follows (several arrivals, one refresh). */
 let followTimer: ReturnType<typeof setTimeout> | undefined;
+let followPending = false;
+
 function follow(): void {
+  // Not while a quality list is open: it would close under the pointer. Remember the change and
+  // refresh once focus leaves the select instead of polling every 700 ms.
+  if (document.activeElement instanceof HTMLSelectElement) {
+    followPending = true;
+    return;
+  }
   clearTimeout(followTimer);
   followTimer = setTimeout(async () => {
-    // Not while a quality list is open: it would close under the pointer.
-    if (document.activeElement instanceof HTMLSelectElement) return follow();
+    followTimer = undefined;
+    if (document.activeElement instanceof HTMLSelectElement) {
+      followPending = true;
+      return;
+    }
+    followPending = false;
     const s = await sendInternal<PopupState>({ kind: 'popupState', tabId });
     if (!s || !state) return;
     state.media = s.media;
     renderMedia();
   }, 700);
 }
+
+/**
+ * Re-renders (or the quality picker's `change`) can remove the focused `<select>` from the DOM
+ * before its `focusout` fires. If a refresh was deferred for that select and it is no longer
+ * focused, run the pending follow now. Never polls: only schedules the debounced refresh once.
+ */
+function flushFollowIfPending(): void {
+  if (!followPending || document.activeElement instanceof HTMLSelectElement) return;
+  followPending = false;
+  follow();
+}
+
+document.addEventListener('focusout', () => {
+  if (!followPending) return;
+  setTimeout(() => {
+    flushFollowIfPending();
+  }, 0);
+});
 
 async function refreshStatus(forceQueueRetry = false): Promise<void> {
   const c = await sendInternal<ConnectionInfo>({ kind: 'refreshStatus' });
@@ -508,6 +540,7 @@ app.addEventListener('change', async (e) => {
   if (t instanceof HTMLSelectElement && t.dataset.fam) {
     chosen.set(t.dataset.fam, t.value);
     renderMedia();
+    flushFollowIfPending();
     return;
   }
   if (t.id === 'capture') {

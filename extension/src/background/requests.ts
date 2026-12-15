@@ -41,9 +41,54 @@ function remember(info: RequestInfo): void {
   }
 }
 
-function header(headers: chrome.webRequest.HttpHeader[] | undefined, name: string): string | undefined {
-  const h = headers?.find((x) => x.name.toLowerCase() === name);
-  return h?.value;
+function headerNameEquals(name: string, lower: string): boolean {
+  if (name.length !== lower.length) return false;
+  for (let i = 0; i < name.length; i++) {
+    let c = name.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== lower.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function pickHeaders(headers: chrome.webRequest.HttpHeader[] | undefined): {
+  referer?: string;
+  origin?: string;
+  cookie?: string;
+} {
+  const out: { referer?: string; origin?: string; cookie?: string } = {};
+  for (const h of headers ?? []) {
+    if (h.value === undefined) continue;
+    if (out.referer === undefined && headerNameEquals(h.name, 'referer')) out.referer = h.value;
+    else if (out.origin === undefined && headerNameEquals(h.name, 'origin')) out.origin = h.value;
+    else if (out.cookie === undefined && headerNameEquals(h.name, 'cookie')) out.cookie = h.value;
+  }
+  return out;
+}
+
+const DONE_KEEP_MS = 5000;
+const doneQueue: Array<{ id: string; at: number }> = [];
+let doneTimer: ReturnType<typeof setTimeout> | undefined;
+
+function sweepDone(): void {
+  doneTimer = undefined;
+  const now = Date.now();
+  let i = 0;
+  while (i < doneQueue.length && now - doneQueue[i]!.at >= DONE_KEEP_MS) {
+    byId.delete(doneQueue[i]!.id);
+    i++;
+  }
+  if (i > 0) doneQueue.splice(0, i);
+  if (doneQueue.length) {
+    const wait = Math.max(0, DONE_KEEP_MS - (now - doneQueue[0]!.at));
+    doneTimer = setTimeout(sweepDone, wait);
+  }
+}
+
+function markDone(requestId: string): void {
+  // Keep briefly: onDeterminingFilename can fire after onCompleted for tiny files.
+  doneQueue.push({ id: requestId, at: Date.now() });
+  if (doneTimer === undefined) doneTimer = setTimeout(sweepDone, DONE_KEEP_MS);
 }
 
 export function initRequestTracking(): void {
@@ -55,6 +100,7 @@ export function initRequestTracking(): void {
   api.webRequest.onSendHeaders.addListener(
     (d) => {
       const prev = byId.get(d.requestId);
+      const picked = pickHeaders(d.requestHeaders);
       const info: RequestInfo = {
         requestId: d.requestId,
         url: d.url,
@@ -62,9 +108,9 @@ export function initRequestTracking(): void {
         tabId: d.tabId,
         frameId: d.frameId,
         type: d.type,
-        referer: header(d.requestHeaders, 'referer'),
-        origin: header(d.requestHeaders, 'origin'),
-        cookie: header(d.requestHeaders, 'cookie'),
+        referer: picked.referer,
+        origin: picked.origin,
+        cookie: picked.cookie,
         ts: Date.now(),
         ...(prev ? { originalUrl: prev.originalUrl ?? prev.url } : {}),
       };
@@ -75,10 +121,7 @@ export function initRequestTracking(): void {
     spec as chrome.webRequest.OnSendHeadersOptions[],
   );
 
-  const done = (d: { requestId: string }) => {
-    // Keep it briefly: onDeterminingFilename can fire after onCompleted for tiny files.
-    setTimeout(() => byId.delete(d.requestId), 5000);
-  };
+  const done = (d: { requestId: string }) => markDone(d.requestId);
   api.webRequest.onCompleted.addListener(done, filter);
   api.webRequest.onErrorOccurred.addListener(done, filter);
 }

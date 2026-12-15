@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// Elevated modal dialog with Migaki's scrim, subtle signature top accent strip,
+// Elevated modal dialog with Migaki's scrim,
 // Escape handling, RTL mirroring, and right-aligned action footer.
 Popup {
     id: root
@@ -47,15 +47,6 @@ Popup {
         border.width: 1
         border.color: theme.borderStrong
         clip: true
-
-        AppTopAccent {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            radius: Math.max(0, theme.radiusLg - 1)
-            lineWidth: 2
-            color: theme.accent
-        }
     }
 
     contentItem: ColumnLayout {

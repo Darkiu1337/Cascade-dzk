@@ -135,11 +135,15 @@ function videoIdentity(v: HTMLVideoElement): string | undefined {
   return source ? `source:${source}` : undefined;
 }
 
+type MenuContext = { pageUrl: string; title: string; sources: ElementSource[]; postUrl?: string; key: string };
+
 export class VideoButton {
   private host: HTMLDivElement | null = null;
   private wrap!: HTMLDivElement;
   private controls!: HTMLDivElement;
   private pill!: HTMLButtonElement;
+  private pillLabel!: HTMLSpanElement;
+  private pillChev!: HTMLSpanElement;
   private menu!: HTMLDivElement;
   private videos = new Set<HTMLVideoElement>();
   /** Videos currently intersecting the viewport (only these are hit-tested). */
@@ -154,6 +158,7 @@ export class VideoButton {
   });
   private hideTimer: ReturnType<typeof setTimeout> | undefined;
   private rafPending = false;
+  private scrollRafPending = false;
   private lastX = -1;
   private lastY = -1;
   private overUi = false;
@@ -316,6 +321,8 @@ export class VideoButton {
     root.append(this.wrap);
     this.controls = this.wrap.querySelector('.controls')!;
     this.pill = this.wrap.querySelector('.pill')!;
+    this.pillLabel = this.pill.querySelector('.label')!;
+    this.pillChev = this.pill.querySelector('.chev')!;
     this.menu = this.wrap.querySelector('.menu')!;
     // Only the user's own clicks (isTrusted): the shadow root is open, and a page script must not
     // open the menu or start a download with the page's cookies through synthetic events.
@@ -363,7 +370,12 @@ export class VideoButton {
   };
 
   private onScroll = (): void => {
-    if (this.current) requestAnimationFrame(() => this.position());
+    if (!this.current || this.scrollRafPending) return;
+    this.scrollRafPending = true;
+    requestAnimationFrame(() => {
+      this.scrollRafPending = false;
+      if (this.enabled) this.position();
+    });
   };
 
   private hitTest(): void {
@@ -384,7 +396,7 @@ export class VideoButton {
       if (!t) continue;
       const r = t.getBoundingClientRect();
       if (!inside(r, x, y)) continue;
-      if (!eligible(v, v.getBoundingClientRect())) continue;
+      if (!eligible(v, t === v ? r : v.getBoundingClientRect())) continue;
       const key = videoIdentity(v);
       if (this.isDismissed(v, key)) continue;
       found = v;
@@ -478,7 +490,11 @@ export class VideoButton {
   private onContextMenu = (e: MouseEvent): void => {
     if (!e.isTrusted) return;
     const own = e.composedPath().find((n): n is HTMLVideoElement => n instanceof HTMLVideoElement);
-    const under = [...this.visible].find((v) => v.isConnected && targetOf(v) && inside(targetOf(v)!.getBoundingClientRect(), e.clientX, e.clientY));
+    const under = [...this.visible].find((v) => {
+      if (!v.isConnected) return false;
+      const t = targetOf(v);
+      return !!t && inside(t.getBoundingClientRect(), e.clientX, e.clientY);
+    });
     const v = own ?? under;
     this.contextVideo = v ? { v, at: Date.now() } : null;
   };
@@ -514,7 +530,7 @@ export class VideoButton {
 
   // ---- menu ----------------------------------------------------------------------
 
-  private context(): { pageUrl: string; title: string; sources: ElementSource[]; postUrl?: string; key: string } {
+  private context(): MenuContext {
     const v = this.current;
     const src = v?.currentSrc || v?.src || '';
     const title = (IS_YOUTUBE ? document.title.replace(/ - YouTube$/, '') : document.title) || location.hostname;
@@ -535,8 +551,7 @@ export class VideoButton {
     return { pageUrl, title, sources, ...(post ? { postUrl: post } : {}), key: `${pageUrl}|${post ?? ''}|${src}` };
   }
 
-  private options(): Promise<VideoOptionsResult | undefined> {
-    const c = this.context();
+  private options(c: MenuContext = this.context()): Promise<VideoOptionsResult | undefined> {
     const hit = this.cache.get(c.key);
     if (hit && Date.now() - hit.at < 600_000) return hit.res;
     const res = sendInternal<VideoOptionsResult>({ kind: 'videoOptions', pageUrl: c.pageUrl, title: c.title, sources: c.sources, ...(c.postUrl ? { postUrl: c.postUrl } : {}) });
@@ -589,7 +604,7 @@ export class VideoButton {
         void this.choose({ id: 'fmt:best', label: t('bestQuality'), group: 'video', formatId: 'best' }, ctx.title, ctx.key, best);
       });
     }
-    const res = await this.options();
+    const res = await this.options(ctx);
     if (session !== this.menuSession) return;
     if (ctx.key !== this.context().key) return this.closeMenu();
     this.renderMenu(ctx.title, ctx.key, res);
@@ -648,7 +663,7 @@ export class VideoButton {
     this.closeMenu();
     if (key !== ctx.key) return;
     const session = this.menuSession;
-    const label = this.pill.querySelector('.label')!;
+    const label = this.pillLabel;
     if (this.current) {
       label.textContent = t('sending');
       this.position();
@@ -658,7 +673,7 @@ export class VideoButton {
     if (r?.ok) {
       this.pill.classList.add('done');
       label.textContent = t('sentToCascade');
-      this.pill.querySelector('.chev')!.innerHTML = icons.check(14);
+      this.pillChev.innerHTML = icons.check(14);
     } else {
       this.pill.classList.add('err');
       label.textContent = r?.error ? t('cascadeUnavailable') : t('failed');
@@ -677,7 +692,7 @@ export class VideoButton {
     if (!this.host) return;
     this.pill.classList.remove('done', 'err');
     this.pill.title = t('downloadThisVideo');
-    this.pill.querySelector('.label')!.textContent = t('download');
-    this.pill.querySelector('.chev')!.innerHTML = icons.chevronDown(14);
+    this.pillLabel.textContent = t('download');
+    this.pillChev.innerHTML = icons.chevronDown(14);
   }
 }

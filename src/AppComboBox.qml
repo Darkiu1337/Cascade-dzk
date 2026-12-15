@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 // Custom desktop dropdown modeled after Migaki's AppComboBox: supports string
 // arrays as well as object arrays via textRole/valueRole, and opens a crisp
-// floating list with a subtle top accent hairline.
+// floating list.
 Item {
     id: root
 
@@ -188,16 +188,6 @@ Item {
             border.width: 1
             border.color: theme.borderStrong
             clip: true
-
-            AppTopAccent {
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                radius: Math.max(0, Math.min(10, theme.radius) - 1)
-                lineWidth: 1
-                opacity: 0.75
-                color: theme.accent
-            }
         }
 
         contentItem: ListView {

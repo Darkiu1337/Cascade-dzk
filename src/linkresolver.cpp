@@ -9,13 +9,16 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <utility>
+
 namespace {
 
 constexpr int kMaxItems = 2000;
 constexpr int kMaxDepthFolders = 200;
 
 QString cleanPathPart(QString name) {
-    name.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|\\x00-\\x1f]")), QStringLiteral("_"));
+    static const QRegularExpression unsafeChars(QStringLiteral("[/\\\\:*?\"<>|\\x00-\\x1f]"));
+    name.replace(unsafeChars, QStringLiteral("_"));
     name = name.trimmed();
     while (name.startsWith('.'))
         name.remove(0, 1);
@@ -142,12 +145,12 @@ QString LinkResolver::providerName(const QString &url) {
         && path.startsWith(QStringLiteral("/d/"))) {
         return QStringLiteral("Gofile");
     }
-    if (host == QStringLiteral("github.com")
-        && QRegularExpression(QStringLiteral("^/[^/]+/[^/]+/releases(?:/|$)")).match(path).hasMatch()) {
+    static const QRegularExpression githubReleasesRe(QStringLiteral("^/[^/]+/[^/]+/releases(?:/|$)"));
+    static const QRegularExpression archiveOrgRe(QStringLiteral("^/(?:details|download)/[^/]+"));
+    if (host == QStringLiteral("github.com") && githubReleasesRe.match(path).hasMatch())
         return QStringLiteral("GitHub");
-    }
     if ((host == QStringLiteral("archive.org") || host == QStringLiteral("www.archive.org"))
-        && QRegularExpression(QStringLiteral("^/(?:details|download)/[^/]+")).match(path).hasMatch()) {
+        && archiveOrgRe.match(path).hasMatch()) {
         return QStringLiteral("Archive.org");
     }
     if ((host == QStringLiteral("huggingface.co") || host == QStringLiteral("www.huggingface.co"))
@@ -612,15 +615,15 @@ void LinkResolver::pumpMediaFire() {
 
         bool more = false;
         if (job.contentType == QStringLiteral("files")) {
-            const QList<FileEntry> files = parseMediaFireFilesJson(root, job.subFolder, &more);
-            for (FileEntry f : files) {
+            QList<FileEntry> files = parseMediaFireFilesJson(root, job.subFolder, &more);
+            for (FileEntry &f : files) {
                 if (m_items.size() >= kMaxItems)
                     break;
                 if (!m_cookies.isEmpty())
                     f.cookies = m_cookies;
                 if (!m_seenUrls.contains(f.url)) {
                     m_seenUrls.insert(f.url);
-                    m_items.append(f);
+                    m_items.append(std::move(f));
                 }
             }
         } else {
@@ -737,13 +740,13 @@ void LinkResolver::fetchGofileContent(const QString &contentId, const QString &t
             }
         } else {
             const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
-            const QList<FileEntry> files = parseGofileContentJson(root, token, subFolder, &m_packageName);
-            for (const FileEntry &f : files) {
+            QList<FileEntry> files = parseGofileContentJson(root, token, subFolder, &m_packageName);
+            for (FileEntry &f : files) {
                 if (m_items.size() >= kMaxItems)
                     break;
                 if (!m_seenUrls.contains(f.url)) {
                     m_seenUrls.insert(f.url);
-                    m_items.append(f);
+                    m_items.append(std::move(f));
                 }
             }
             // Recurse into subfolders

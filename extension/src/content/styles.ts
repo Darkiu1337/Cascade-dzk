@@ -56,14 +56,6 @@ export const VIDEO_BUTTON_CSS = `
   display: none;
   scrollbar-width: thin; scrollbar-color: var(--border-strong, #394466) transparent;
 }
-.menu::before {
-  content: "";
-  display: block;
-  height: 2px;
-  margin: -5px 6px 5px;
-  border-radius: 1px;
-  background: var(--accent, #38bdf8);
-}
 .menu.open { display: block; animation: pop .1s ease-out; }
 .menu.up { top: auto; bottom: calc(100% + 5px); }
 @keyframes pop { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }

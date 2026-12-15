@@ -20,9 +20,9 @@ const SEGMENT_EXTS = ['TS', 'M4S', 'M4F', 'CMFV', 'CMFA'];
 
 /** Media we don't list because the page is resolved by the app instead (YouTube's chunked streams). */
 export function isIgnoredMediaUrl(url: string): boolean {
+  if (/^\s*(?:blob|data):/i.test(url)) return true;
   try {
-    const u = new URL(url);
-    return u.hostname.endsWith('googlevideo.com') || u.protocol === 'blob:' || u.protocol === 'data:';
+    return new URL(url).hostname.endsWith('googlevideo.com');
   } catch {
     return true;
   }
@@ -195,13 +195,14 @@ export function elementSources(
   const out: ElementSource[] = [];
   const add = (raw: unknown, type?: unknown) => {
     if (typeof raw !== 'string' || !raw.trim()) return;
-    let url: string;
+    let parsed: URL;
     try {
-      url = new URL(raw.trim(), baseUrl).toString();
+      parsed = new URL(raw.trim(), baseUrl);
     } catch {
       return;
     }
-    if (!/^https?:$/.test(new URL(url).protocol)) return;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    const url = parsed.toString();
     const prev = out.find((s) => s.url === url);
     if (prev) {
       if (!prev.type && typeof type === 'string' && type) prev.type = type;
@@ -292,7 +293,8 @@ export function mediaLabel(m: MediaItem): string {
  */
 export function elementMedia(sources: ElementSource[], sniffed: MediaItem[], pageUrl: string): MediaItem[] {
   const byKey = new Map(sniffed.map((m) => [m.key, m]));
-  const seen = sources.map((s) => byKey.get(mediaKey(s.url)));
+  const keys = sources.map((s) => mediaKey(s.url));
+  const seen = keys.map((k) => byKey.get(k));
   const headers = seen.find((m) => m?.headers)?.headers ?? (pageUrl ? { Referer: pageUrl } : undefined);
   const items = sources.map((s, i): MediaItem => {
     const hit = seen[i];
@@ -301,7 +303,7 @@ export function elementMedia(sources: ElementSource[], sniffed: MediaItem[], pag
     const kind = cls.kind === 'segment' ? 'video' : cls.kind;
     const quality = qualityFromUrl(s.url);
     return {
-      key: mediaKey(s.url),
+      key: keys[i]!,
       url: s.url,
       kind,
       streamKind: cls.streamKind,
@@ -312,7 +314,12 @@ export function elementMedia(sources: ElementSource[], sniffed: MediaItem[], pag
       ...(headers ? { headers } : {}),
     };
   });
-  const unique = items.filter((m, i) => items.findIndex((x) => x.key === m.key) === i);
+  const seenKeys = new Set<string>();
+  const unique = items.filter((m) => {
+    if (seenKeys.has(m.key)) return false;
+    seenKeys.add(m.key);
+    return true;
+  });
   // Stable: equal / unknown qualities keep the element's order (what it plays comes first).
   return unique.map((m, i) => ({ m, i })).sort((a, b) => qualityHeight(b.m.quality) - qualityHeight(a.m.quality) || a.i - b.i).map((x) => x.m);
 }
@@ -341,8 +348,7 @@ export interface MediaItem {
  * Returns the new list and whether it changed.
  */
 export function addMedia(list: MediaItem[], item: MediaItem, maxItems = 100): { list: MediaItem[]; changed: boolean } {
-  const hasManifest = list.some((m) => m.kind === 'hls' || m.kind === 'dash');
-  if (item.kind === 'segment' && hasManifest) return { list, changed: false };
+  if (item.kind === 'segment' && list.some((m) => m.kind === 'hls' || m.kind === 'dash')) return { list, changed: false };
   if (item.kind !== 'hls' && item.kind !== 'dash' && item.size !== undefined && item.size < MIN_DIRECT_MEDIA_BYTES) {
     return { list, changed: false };
   }
@@ -422,10 +428,6 @@ export function streamHeight(m: MediaItem): number {
   }
 }
 
-function rank(a: MediaItem, b: MediaItem): number {
-  return streamHeight(b) - streamHeight(a) || (b.size ?? 0) - (a.size ?? 0) || a.ts - b.ts;
-}
-
 /**
  * The family an item belongs to, from its URL alone (so a row keeps its key when a better rendition shows up).
  * HLS/DASH: one directory holds one stream's manifests. Files: the same directory, kind and file name without its
@@ -461,7 +463,11 @@ export function groupStreams(items: MediaItem[]): StreamFamily[] {
     }
   }
   return order.map((key) => {
-    const ordered = buckets.get(key)!.slice().sort(rank);
+    const ordered = buckets
+      .get(key)!
+      .map((m) => ({ m, height: streamHeight(m) }))
+      .sort((a, b) => b.height - a.height || (b.m.size ?? 0) - (a.m.size ?? 0) || a.m.ts - b.m.ts)
+      .map((x) => x.m);
     return { key, ordered, primary: ordered[0]! };
   });
 }
@@ -483,5 +489,10 @@ export function variantLabel(m: MediaItem): string {
 
 /** How many rows the popup shows for a tab: the number on the toolbar icon. */
 export function streamRowCount(items: MediaItem[]): number {
-  return groupStreams(visibleMedia(items)).length;
+  const keys = new Set<string>();
+  for (const m of items) {
+    if (m.kind === 'segment') continue;
+    keys.add(familyKeyOf(m) ?? `item|${m.key}`);
+  }
+  return keys.size;
 }

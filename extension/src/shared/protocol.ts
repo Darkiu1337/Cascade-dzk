@@ -216,6 +216,8 @@ export interface ProbeVideoReply extends OkReply {
   title?: string;
   thumbnail?: string;
   duration?: number;
+  /** Site's own video id (never the request correlation `id`). */
+  videoId?: string;
   formats: VideoFormat[];
 }
 
@@ -235,9 +237,15 @@ export interface ProbeStreamRequest {
 export interface StreamVariant {
   index: number;
   url: string;
+  /** Missing means `video` for compatibility with older apps. */
+  kind?: 'video' | 'audio' | 'subtitles';
   bandwidth?: number;
   width?: number;
   height?: number;
+  language?: string;
+  label?: string;
+  group?: string;
+  default?: boolean;
 }
 
 export interface ProbeStreamReply extends OkReply {
@@ -308,7 +316,8 @@ export type ControlAction = 'pause' | 'resume' | 'remove' | 'open' | 'reveal';
 export interface ControlRequest {
   type: 'control';
   action: ControlAction;
-  id: string;
+  /** Download id in the payload; `id` is reserved for the transport envelope. */
+  downloadId: string;
 }
 
 // ---- folder / package resolver -------------------------------------------
@@ -349,7 +358,8 @@ export interface DiagnosticsReply extends OkReply {
 
 export interface RefreshCookiesRequest {
   type: 'refreshCookies';
-  id: string;
+  /** Download id in the payload; `id` is reserved for the transport envelope. */
+  downloadId: string;
   cookies: string;
   finalUrlCookies?: string;
 }

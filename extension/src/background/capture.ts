@@ -185,11 +185,22 @@ export function initChromiumCapture(): boolean {
 
 /** URLs already handed off by the webRequest path (so onCreated doesn't double-handle). */
 const handedOff = new Map<string, number>();
+const HANDED_OFF_TTL_MS = 30_000;
 
 function markHandedOff(url: string): void {
   const now = Date.now();
-  for (const [k, t] of handedOff) if (now - t > 30_000) handedOff.delete(k);
+  for (const [k, t] of handedOff) if (now - t > HANDED_OFF_TTL_MS) handedOff.delete(k);
   handedOff.set(url, now);
+}
+
+function wasHandedOff(url: string): boolean {
+  const at = handedOff.get(url);
+  if (at === undefined) return false;
+  if (Date.now() - at > HANDED_OFF_TTL_MS) {
+    handedOff.delete(url);
+    return false;
+  }
+  return true;
 }
 
 export function initFirefoxCapture(): void {
@@ -228,7 +239,7 @@ export function initFirefoxCapture(): void {
 
   api.downloads.onCreated.addListener((item) => {
     void (async () => {
-      if (item.state !== 'in_progress' || handedOff.has(item.url)) return;
+      if (item.state !== 'in_progress' || wasHandedOff(item.url)) return;
       const req = requestByUrl(item.url);
       const filename = basename(item.filename) || filenameFromUrl(item.url) || undefined;
       const size = item.totalBytes > 0 ? item.totalBytes : undefined;

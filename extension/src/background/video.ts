@@ -168,8 +168,8 @@ export async function sendVideo(pageUrl: string, title: string, option: VideoOpt
 
 /** Popup "Download" on a sniffed media item. */
 export async function downloadMedia(tabId: number, key: string): Promise<void> {
-  const tab = await tabInfo(tabId);
-  const m = (await getTabMedia(tabId)).find((x) => x.key === key);
+  const [tab, media] = await Promise.all([tabInfo(tabId), getTabMedia(tabId)]);
+  const m = media.find((x) => x.key === key);
   if (!m) throw new Error(t('mediaGone'));
   await sendVideo(tab?.url ?? m.frameUrl ?? '', tab?.title ?? m.name, { id: `s:${m.key}`, label: mediaLabel(m), group: 'stream', stream: streamOf(m) }, tab);
 }

@@ -6,24 +6,47 @@ const action = api.action;
 
 let unreachableTitle: string | null = null;
 let activeCount = 0;
+let appliedKey: string | null = null;
 
 /** Applies the global badge: the error `!` wins over the active-download counter. */
 function applyBadge(): void {
+  const key =
+    unreachableTitle !== null
+      ? `error:${unreachableTitle}`
+      : activeCount > 0
+        ? `active:${activeCount > 99 ? '99+' : activeCount}`
+        : 'idle';
+  if (key === appliedKey) return;
+  appliedKey = key;
+  const fail = () => {
+    // Do not cache a failed application: the next update retries it.
+    if (appliedKey === key) appliedKey = null;
+  };
+  const run = (call: () => unknown) => {
+    try {
+      const result = call();
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        Promise.resolve(result as PromiseLike<unknown>).catch(fail);
+      }
+    } catch {
+      fail();
+    }
+  };
   if (unreachableTitle !== null) {
-    action.setBadgeText({ text: '!' }).catch(() => {});
-    action.setBadgeBackgroundColor({ color: '#e5484d' }).catch(() => {});
-    action.setTitle({ title: `Cascade — ${unreachableTitle}` }).catch(() => {});
+    run(() => action.setBadgeText({ text: '!' }));
+    run(() => action.setBadgeBackgroundColor({ color: '#e5484d' }));
+    run(() => action.setTitle({ title: `Cascade — ${unreachableTitle}` }));
     return;
   }
   if (activeCount > 0) {
     const text = activeCount > 99 ? '99+' : String(activeCount);
-    action.setBadgeText({ text }).catch(() => {});
-    action.setBadgeBackgroundColor({ color: '#0284c7' }).catch(() => {});
-    action.setTitle({ title: 'Cascade' }).catch(() => {});
+    run(() => action.setBadgeText({ text }));
+    run(() => action.setBadgeBackgroundColor({ color: '#0284c7' }));
+    run(() => action.setTitle({ title: 'Cascade' }));
     return;
   }
-  action.setBadgeText({ text: '' }).catch(() => {});
-  action.setTitle({ title: 'Cascade' }).catch(() => {});
+  run(() => action.setBadgeText({ text: '' }));
+  run(() => action.setTitle({ title: 'Cascade' }));
 }
 
 /** Keep the toolbar icon clean (no per-tab media counter badge); global queue badge stays intact. */

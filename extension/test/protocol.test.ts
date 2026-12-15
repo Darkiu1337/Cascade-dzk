@@ -63,7 +63,7 @@ describe('protocol additions', () => {
         ],
       },
     };
-    const control: ControlRequest = { type: 'control', action: 'pause', id: 'dl-1' };
+    const control: ControlRequest = { type: 'control', action: 'pause', downloadId: 'dl-1' };
     const resolve: ResolveFolderRequest = {
       type: 'resolveFolder',
       url: 'https://www.mediafire.com/folder/abc',
@@ -83,7 +83,7 @@ describe('protocol additions', () => {
     };
     const refresh: RefreshCookiesRequest = {
       type: 'refreshCookies',
-      id: 'dl-2',
+      downloadId: 'dl-2',
       cookies: 'session=2',
       finalUrlCookies: 'cdn=3',
     };
@@ -102,9 +102,9 @@ describe('protocol additions', () => {
   });
 });
 
-describe('visual theme strips', () => {
-  it('uses a flat accent strip for the in-page video menu (no gradient)', () => {
-    expect(VIDEO_BUTTON_CSS).toContain('background: var(--accent, #38bdf8);');
+describe('visual theme surfaces', () => {
+  it('has no top accent strip on the in-page video menu', () => {
+    expect(VIDEO_BUTTON_CSS).not.toContain('.menu::before');
     expect(VIDEO_BUTTON_CSS).not.toContain('linear-gradient');
   });
 });

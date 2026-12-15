@@ -42,8 +42,8 @@ QString checksumFromHash(const QString &type, const QString &hex) {
                                : algorithm == QStringLiteral("sha1") ? 40
                                : algorithm == QStringLiteral("md5") ? 32
                                                                      : 64;
-    if (normalized.size() != expectedLength
-        || !QRegularExpression(QStringLiteral("^[0-9a-f]+$")).match(normalized).hasMatch())
+    static const QRegularExpression hexRe(QStringLiteral("^[0-9a-f]+$"));
+    if (normalized.size() != expectedLength || !hexRe.match(normalized).hasMatch())
         return {};
     return algorithm + QStringLiteral(":") + normalized;
 }
@@ -129,7 +129,8 @@ bool parse(const QByteArray &xml, QList<MetalinkEntry> *entries, QString *error)
                 inFile = false;
                 if (current.fileName.isEmpty())
                     current.fileName = QStringLiteral("download");
-                current.fileName.replace(QRegularExpression(QStringLiteral("[/\\\\\\x00-\\x1f]")), QStringLiteral("_"));
+                static const QRegularExpression unsafeNameRe(QStringLiteral("[/\\\\\\x00-\\x1f]"));
+                current.fileName.replace(unsafeNameRe, QStringLiteral("_"));
                 if (!current.mirrors.isEmpty())
                     entries->append(current);
                 current = MetalinkEntry{};

@@ -22,6 +22,7 @@ export class BypassTracker {
   /** True when a recent bypass click applies to a download with these URLs. Does not consume. */
   isActive(urls: Array<string | undefined>): boolean {
     this.prune();
+    if (!this.entries.length) return false;
     const t = this.now();
     const wanted = urls.filter((u): u is string => !!u).map(normalize);
     return this.entries.some((e) => (e.url ? wanted.includes(e.url) : t - e.ts <= this.anyTtlMs));
