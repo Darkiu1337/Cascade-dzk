@@ -1225,8 +1225,14 @@ Item {
                                 tip: qsTr("Move up")
                                 onClicked: backend.moveDownload(root.itId, -1)
                             }
+                            AppIconButton {
+                                iconName: "chevron-down"
+                                iconSize: 13
+                                tip: qsTr("Move down")
+                                onClicked: backend.moveDownload(root.itId, 1)
+                            }
                             AppComboBox {
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: 126
                                 implicitHeight: 28
                                 fontSize: Math.max(10, theme.textSize - 1)
                                 model: [qsTr("Low"), qsTr("Normal"), qsTr("High")]
@@ -1234,12 +1240,6 @@ Item {
                                 onActivated: function(idx) {
                                     backend.setDownloadPriority(root.itId, idx)
                                 }
-                            }
-                            AppIconButton {
-                                iconName: "chevron-down"
-                                iconSize: 13
-                                tip: qsTr("Move down")
-                                onClicked: backend.moveDownload(root.itId, 1)
                             }
                         }
 
