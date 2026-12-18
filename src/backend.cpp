@@ -990,6 +990,8 @@ void Backend::initialize() {
                     record->torrentPrevStatus = QStringLiteral("downloading");
                     record->speed = 0;
                     record->finishedAt = 0;
+                    record->archived = false;
+                    record->retryCount = 0;
                     record->error.clear();
                     record->errorCode.clear();
                     m_torrentFileProgress.remove(id);
@@ -997,7 +999,7 @@ void Backend::initialize() {
                     persistTorrentRecord(*record, true);
                     refreshVisible();
                     emitRow(id, {StatusRole, ErrorRole, ReceivedRole, SizeRole, ProgressRole, SpeedRole,
-                                 TorrentUploadRateRole, TorrentRatioRole, TorrentUploadedRole,
+                                 ArchivedRole, TorrentUploadRateRole, TorrentRatioRole, TorrentUploadedRole,
                                  TorrentDownloadedRole, TorrentSeedSecondsRole,
                                  TorrentPayloadCompleteRole, TorrentFilesRole});
                     emit countsChanged();
@@ -1015,10 +1017,9 @@ void Backend::initialize() {
                         saveSettings();
                         emit settingsChanged();
                     } else {
+                        Q_UNUSED(error);
                         emit settingsChanged();
-                        const QString message = error.isEmpty()
-                                                    ? tr("Could not listen on port %1. Choose another port.").arg(port)
-                                                    : error;
+                        const QString message = tr("Could not listen on port %1. Choose another port.").arg(port);
                         notify(message, QStringLiteral("error"));
                         emit torrentPortChangeFailed(message);
                     }
@@ -1577,6 +1578,13 @@ void Backend::loadRecords() {
             record.category = categoryFor(record.fileName);
         if (record.status.isEmpty())
             record.status = QStringLiteral("paused");
+        if (record.kind == QStringLiteral("torrent")
+            && record.errorCode == QStringLiteral("path_conflict")
+            && record.status != QStringLiteral("failed")) {
+            record.status = QStringLiteral("failed");
+            if (record.error.isEmpty())
+                record.error = tr("A file or folder with this name already exists.");
+        }
         if (record.kind == QStringLiteral("torrent") && !TorrentEngine::available()) {
             // Keep records created by a libtorrent build hidden in builds
             // without torrent support so no dead controls are shown. They stay
@@ -2301,9 +2309,13 @@ void Backend::updateDetail() {
     const QVariantList progressList = m_torrentFileProgress.value(record->id);
     for (int i = 0; i < record->torrentFiles.size(); ++i) {
         QVariantMap entry = record->torrentFiles.at(i).toObject().toVariantMap();
+        const QVariant selectedValue = entry.value(QStringLiteral("selected"));
+        const bool selected = selectedValue.isValid() ? selectedValue.toBool() : true;
         entry.insert(QStringLiteral("index"), i);
         entry.insert(QStringLiteral("progress"),
-                     i < progressList.size() ? progressList.at(i).toDouble() : 0.0);
+                     i < progressList.size()
+                         ? progressList.at(i).toDouble()
+                         : (record->torrentPayloadComplete && selected ? 1.0 : 0.0));
         torrentFiles.append(entry);
     }
     detail.insert(QStringLiteral("torrentFiles"), torrentFiles);
@@ -2873,7 +2885,7 @@ QVariantMap Backend::checkTorrentFile(const QString &path) {
     const QString hashV2 = inspected.value(QStringLiteral("hashV2")).toString();
     for (const QString &existingId : m_order) {
         const Record *existing = record(existingId);
-        if (existing && existing->kind == QStringLiteral("torrent")
+        if (existing && !existing->archived && existing->kind == QStringLiteral("torrent")
             && hashMatchesRecord(*existing, hashV1, hashV2, hash)) {
             return QVariantMap{{QStringLiteral("ok"), false},
                                {QStringLiteral("errorCode"), QStringLiteral("duplicate_torrent")},
@@ -2909,6 +2921,11 @@ QVariantMap Backend::addTorrentDownloadChecked(const QVariantMap &fields) {
 
     QString url = fields.value(QStringLiteral("url")).toString().trimmed();
     QString filePath = fields.value(QStringLiteral("torrentFile")).toString().trimmed();
+    if (filePath.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+        const QString localPath = QUrl(filePath).toLocalFile();
+        if (!localPath.isEmpty())
+            filePath = localPath;
+    }
     bool isMagnet = false;
     if (filePath.isEmpty()) {
         if (url.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
@@ -2960,10 +2977,9 @@ QVariantMap Backend::addTorrentDownloadChecked(const QVariantMap &fields) {
 
     for (const QString &existingId : m_order) {
         const Record *existing = record(existingId);
-        if (existing && existing->kind == QStringLiteral("torrent")
+        if (existing && !existing->archived && existing->kind == QStringLiteral("torrent")
             && hashMatchesRecord(*existing, hashV1, hashV2, infoHash)) {
-            if (!existing->archived)
-                selectDownload(existing->id);
+            selectDownload(existing->id);
             return fail(QStringLiteral("duplicate_torrent"));
         }
     }
@@ -3245,6 +3261,7 @@ bool Backend::ensureTorrentStartPaths(Record &record) {
     if (record.id == m_selected)
         updateDetail();
     updateSleepInhibitor();
+    QTimer::singleShot(0, this, [this] { pumpQueue(); });
     return false;
 }
 
@@ -3314,6 +3331,8 @@ void Backend::discardTorrentAndRestart(const QString &id) {
         record->torrentPrevStatus = QStringLiteral("downloading");
         record->speed = 0;
         record->finishedAt = 0;
+        record->archived = false;
+        record->retryCount = 0;
         record->error.clear();
         record->errorCode.clear();
         m_torrentFileProgress.remove(id);
@@ -3321,7 +3340,7 @@ void Backend::discardTorrentAndRestart(const QString &id) {
         persistTorrentRecord(*record, true);
         refreshVisible();
         emitRow(id, {StatusRole, ErrorRole, ReceivedRole, SizeRole, ProgressRole, SpeedRole,
-                     TorrentUploadRateRole, TorrentRatioRole, TorrentUploadedRole,
+                     ArchivedRole, TorrentUploadRateRole, TorrentRatioRole, TorrentUploadedRole,
                      TorrentDownloadedRole, TorrentSeedSecondsRole, TorrentPayloadCompleteRole,
                      TorrentFilesRole});
         emit countsChanged();
@@ -3386,6 +3405,8 @@ bool Backend::applyTorrentCollisionResolution(const QString &id, const QString &
         record->status = QStringLiteral("paused");
         record->torrentPrevStatus = QStringLiteral("downloading");
     }
+    record->error.clear();
+    record->errorCode.clear();
     persistTorrentRecord(*record, true);
     refreshVisible();
     emitRow(id, {FileNameRole, SizeRole, StatusRole, PausedRole, TorrentFilesRole});
@@ -3419,6 +3440,8 @@ void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, 
         if (id == m_selected)
             updateDetail();
         notify(record->error, QStringLiteral("error"));
+        updateSleepInhibitor();
+        pumpQueue();
         if (m_torrentEngine) {
             QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
                 engine->removeTorrent(id);
@@ -3430,10 +3453,9 @@ void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, 
         if (existingId == id)
             continue;
         const Record *existing = this->record(existingId);
-        if (existing && existing->kind == QStringLiteral("torrent")
+        if (existing && !existing->archived && existing->kind == QStringLiteral("torrent")
             && hashMatchesRecord(*existing, hashV1, hashV2, infoHash)) {
-            if (!existing->archived)
-                selectDownload(existing->id);
+            selectDownload(existing->id);
             notify(torrentErrorMessage(QStringLiteral("duplicate_torrent")), QStringLiteral("error"));
             removeDownload(id, false);
             return;
@@ -3453,6 +3475,29 @@ void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, 
     QString mode = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString();
     if (torrentRootCollides(record->saveDir, rootName, files)) {
         if (mode == QStringLiteral("ask")) {
+            const QString source = m_torrentSources.value(id);
+            if (source == QStringLiteral("cli") || source == QStringLiteral("batch")
+                || source == QStringLiteral("import") || source == QStringLiteral("metalink")) {
+                record->status = QStringLiteral("failed");
+                record->errorCode = QStringLiteral("path_conflict");
+                record->error = torrentErrorMessage(record->errorCode);
+                persistTorrentRecord(*record, true);
+                refreshVisible();
+                emitRow(id, {StatusRole, ErrorRole});
+                emit countsChanged();
+                if (id == m_selected)
+                    updateDetail();
+                notify(record->error, QStringLiteral("error"));
+                updateSleepInhibitor();
+                pumpQueue();
+                if (m_torrentEngine) {
+                    QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+                        engine->removeTorrent(id);
+                    }, Qt::QueuedConnection);
+                }
+                return;
+            }
+            record->errorCode = QStringLiteral("path_conflict");
             QVariantMap pending;
             pending.insert(QStringLiteral("_pendingTorrentMagnet"), id);
             QVariantMap info;
@@ -3499,6 +3544,8 @@ void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, 
                 if (id == m_selected)
                     updateDetail();
                 notify(record->error, QStringLiteral("error"));
+                updateSleepInhibitor();
+                pumpQueue();
                 if (m_torrentEngine) {
                     QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
                         engine->removeTorrent(id);
@@ -4137,13 +4184,77 @@ void Backend::resumeDownloadImpl(const QString &id, bool deferred) {
         || record->status == QStringLiteral("seeding"))
         return;
     if (record->kind == QStringLiteral("torrent")) {
+        if (record->errorCode == QStringLiteral("path_conflict")
+            && !record->torrentFiles.isEmpty()) {
+            const QString mode = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString();
+            if (torrentRootCollides(record->saveDir, record->fileName, record->torrentFiles)) {
+                if (mode == QStringLiteral("overwrite")) {
+                    if (!canOverwriteTorrentRoot(record->saveDir, record->fileName,
+                                                 record->torrentFiles, record->id)) {
+                        const QString message = tr("That folder has other files. Choose another name or folder.");
+                        record->error = message;
+                        record->errorCode = QStringLiteral("path_conflict");
+                        persistTorrentRecord(*record, true);
+                        emitRow(id, {ErrorRole});
+                        if (id == m_selected)
+                            updateDetail();
+                        notify(message, QStringLiteral("error"));
+                        return;
+                    }
+                    removeTorrentManifestFiles(record->saveDir, record->torrentFiles, false);
+                } else if (mode == QStringLiteral("rename")) {
+                    const QString newRoot = uniqueTorrentRoot(record->saveDir, record->fileName, record->torrentFiles);
+                    if (newRoot != record->fileName) {
+                        record->torrentFiles = rewriteTorrentRoot(record->torrentFiles, record->fileName, newRoot);
+                        record->fileName = newRoot;
+                        qint64 selectedSize = 0;
+                        for (const QJsonValue &value : record->torrentFiles) {
+                            const QJsonObject entry = value.toObject();
+                            if (entry.value(QStringLiteral("selected")).toBool(true))
+                                selectedSize += static_cast<qint64>(entry.value(QStringLiteral("size")).toDouble());
+                        }
+                        record->size = selectedSize;
+                        refreshVisible();
+                        emitRow(id, {FileNameRole, SizeRole, TorrentFilesRole});
+                        if (id == m_selected)
+                            updateDetail();
+                    }
+                } else {
+                    const QString message = torrentErrorMessage(QStringLiteral("path_conflict"));
+                    record->error = message;
+                    record->errorCode = QStringLiteral("path_conflict");
+                    persistTorrentRecord(*record, true);
+                    emitRow(id, {ErrorRole});
+                    if (id == m_selected)
+                        updateDetail();
+                    notify(message, QStringLiteral("error"));
+                    return;
+                }
+            }
+        }
         record->error.clear();
         record->errorCode.clear();
         record->retryCount = 0;
         if (record->torrentPrevStatus == QStringLiteral("seeding")
             || (record->status == QStringLiteral("paused") && record->torrentPayloadComplete)) {
-            if (m_scheduleBlocked || m_queuePaused)
+            if (m_scheduleBlocked || m_queuePaused) {
+                if (m_scheduleBlocked)
+                    m_schedulePaused.insert(id);
+                if (m_queuePaused)
+                    m_queuePausedIds.insert(id);
+                record->status = QStringLiteral("paused");
+                record->torrentPrevStatus = QStringLiteral("seeding");
+                persistTorrentRecord(*record, true);
+                if (!deferred) {
+                    refreshVisible();
+                    emitRow(id, {StatusRole, ErrorRole, PausedRole});
+                    emit countsChanged();
+                    if (id == m_selected)
+                        updateDetail();
+                    updateSleepInhibitor();
+                }
                 return;
+            }
             record->status = QStringLiteral("seeding");
             record->torrentPrevStatus.clear();
             persistTorrentRecord(*record, true);
@@ -4979,8 +5090,13 @@ void Backend::resumeQueue() {
             rec->error.clear();
             if (rec->kind == QStringLiteral("torrent")
                 && rec->torrentPrevStatus == QStringLiteral("seeding")) {
-                if (m_scheduleBlocked || m_queuePaused)
+                if (m_scheduleBlocked || m_queuePaused) {
+                    if (m_scheduleBlocked)
+                        m_schedulePaused.insert(id);
+                    if (m_queuePaused)
+                        m_queuePausedIds.insert(id);
                     continue;
+                }
                 rec->status = QStringLiteral("seeding");
                 rec->torrentPrevStatus.clear();
                 persistTorrentRecord(*rec, true);
@@ -5638,6 +5754,8 @@ void Backend::pumpQueue() {
         if (hostCap > 0 && activeHosts.value(host) >= hostCap)
             continue;
         startRecord(*record);
+        if (record->status != QStringLiteral("downloading") && record->status != QStringLiteral("probing"))
+            continue;
         activeHosts[host] = activeHosts.value(host) + 1;
         ++activeSlots;
     }
@@ -6780,7 +6898,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
             const QString hashV2 = inspected.value(QStringLiteral("hashV2")).toString();
             for (const QString &existingId : m_order) {
                 const Record *existing = this->record(existingId);
-                if (existing && existing->kind == QStringLiteral("torrent")
+                if (existing && !existing->archived && existing->kind == QStringLiteral("torrent")
                     && hashMatchesRecord(*existing, hashV1, hashV2, hash)) {
                     answer.insert(QStringLiteral("accepted"), false);
                     answer.insert(QStringLiteral("error"),

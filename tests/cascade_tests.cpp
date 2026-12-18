@@ -21,6 +21,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QTime>
 #include <QtTest>
 
 #include "backend.h"
@@ -1904,8 +1905,33 @@ private slots:
         QCOMPARE(duplicate.value(QStringLiteral("errorCode")).toString(), QStringLiteral("duplicate_torrent"));
         QCOMPARE(backend.totalCount(), 1);
 
+        // Archived history must not block adding the same torrent again.
+        backend.clearFinished();
+        QVERIFY(backend.checkTorrentFile(fixture.torrentPath).value(QStringLiteral("ok")).toBool());
+        const QVariantMap readded = backend.addDownloadChecked({
+            {QStringLiteral("url"), fixture.torrentPath},
+            {QStringLiteral("saveDir"), data.path() + QStringLiteral("/re-added")},
+            {QStringLiteral("source"), QStringLiteral("manual")},
+            {QStringLiteral("start"), false}});
+        const QString readdedId = readded.value(QStringLiteral("id")).toString();
+        QVERIFY2(!readdedId.isEmpty(), qPrintable(readded.value(QStringLiteral("errorMessage")).toString()));
+        backend.removeDownload(readdedId, false);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowForDownload(readdedId) < 0, 5000);
+
+        // Restarting an archived torrent must unarchive and queue it (schedule blocks the start here).
+        const QString outsideWindow = QTime::currentTime().hour() < 12 ? QStringLiteral("13:00-14:00")
+                                                                       : QStringLiteral("01:00-02:00");
+        backend.setSetting(QStringLiteral("scheduleDays"), QStringLiteral("1,2,3,4,5,6,7"));
+        backend.setSetting(QStringLiteral("scheduleWindows"), outsideWindow);
+        backend.setSetting(QStringLiteral("scheduleEnabled"), true);
+        backend.restartDownload(id);
+        QTRY_COMPARE_WITH_TIMEOUT(status(), QStringLiteral("queued"), 5000);
+        QVERIFY(backend.rowForDownload(id) >= 0);
+
         backend.removeDownload(id, false);
         QTRY_VERIFY_WITH_TIMEOUT(backend.rowForDownload(id) < 0, 5000);
+        backend.setSetting(QStringLiteral("scheduleEnabled"), false);
+
         const QString magnetSave = data.path() + QStringLiteral("/magnet");
         const QVariantMap magnetFields{{QStringLiteral("url"), fixture.magnet},
                                        {QStringLiteral("saveDir"), magnetSave},
@@ -2132,6 +2158,41 @@ private slots:
         QVERIFY(QFileInfo::exists(unsafeSave + QStringLiteral("/unsafedir/foreign.txt")));
         QVERIFY(!QFileInfo::exists(unsafeSave + QStringLiteral("/unsafedir/file.txt")));
 
+        // A magnet collision from a non-interactive source must not open a duplicate prompt,
+        // and retrying a failed collision must not bypass the conflict check.
+        quint16 unsafePort = 0;
+        auto unsafeSeeder = startTorrentSeeder(unsafeFix.torrentPath, unsafeFix.seedDir, &unsafePort);
+        *trackerPort = unsafePort;
+        const QString cliMagnetSave = data.path() + QStringLiteral("/cli-magnet-save");
+        QVERIFY(QDir().mkpath(cliMagnetSave + QStringLiteral("/unsafedir")));
+        QVERIFY(write(cliMagnetSave + QStringLiteral("/unsafedir/foreign.txt"), "keep-cli"));
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("ask"));
+        QSignalSpy cliDupSpy(&backend, &Backend::duplicateDetected);
+        const QVariantMap cliMagnet = backend.addDownloadChecked({
+            {QStringLiteral("url"), unsafeFix.magnet},
+            {QStringLiteral("saveDir"), cliMagnetSave},
+            {QStringLiteral("source"), QStringLiteral("cli")}});
+        const QString cliMagnetId = cliMagnet.value(QStringLiteral("id")).toString();
+        QVERIFY(!cliMagnetId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(cliMagnetId)), Backend::StatusRole).toString(),
+            QStringLiteral("failed"), 15000);
+        QCOMPARE(cliDupSpy.count(), 0);
+        backend.selectDownload(cliMagnetId);
+        QCOMPARE(backend.detail().value(QStringLiteral("errorCode")).toString(), QStringLiteral("path_conflict"));
+        QVERIFY(QFileInfo::exists(cliMagnetSave + QStringLiteral("/unsafedir/foreign.txt")));
+        QVERIFY(!QFileInfo::exists(cliMagnetSave + QStringLiteral("/unsafedir/file.txt")));
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("overwrite"));
+        backend.resumeDownload(cliMagnetId);
+        QCOMPARE(backend.data(backend.index(backend.rowForDownload(cliMagnetId)), Backend::StatusRole).toString(),
+                 QStringLiteral("failed"));
+        QCOMPARE(backend.detail().value(QStringLiteral("errorCode")).toString(), QStringLiteral("path_conflict"));
+        QVERIFY(QFileInfo::exists(cliMagnetSave + QStringLiteral("/unsafedir/foreign.txt")));
+        QVERIFY(!QFileInfo::exists(cliMagnetSave + QStringLiteral("/unsafedir/file.txt")));
+        backend.removeDownload(cliMagnetId, false);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowForDownload(cliMagnetId) < 0, 5000);
+        Q_UNUSED(unsafeSeeder);
+
         const TorrentFixture renameFix = makeTorrentFixture(work.path(), QStringLiteral("rename.bin"),
             {{QStringLiteral("rename.bin"), QByteArray(4 * 1024, 'R')}}, announce);
         quint16 renamePort = 0;
@@ -2228,6 +2289,40 @@ private slots:
         QVERIFY(askedNew.open(QIODevice::ReadOnly));
         QCOMPARE(askedNew.readAll(), QByteArray(4 * 1024, 'Q'));
 
+        // A torrent whose paths fail validation must not keep a queue slot from the next job.
+        backend.setSetting(QStringLiteral("maxConcurrent"), 1);
+        const QString goodPath = work.path() + QStringLiteral("/queue-good.torrent");
+        const QString badPath = work.path() + QStringLiteral("/queue-bad.torrent");
+        QVERIFY(write(goodPath, makeRawTorrent(QStringLiteral("queuegood"), {QStringLiteral("file.bin")}, 4)));
+        QVERIFY(write(badPath, makeRawTorrent(QStringLiteral("queuebad"), {QStringLiteral("file.bin")}, 4)));
+        const QString badSave = data.path() + QStringLiteral("/queue-bad-save");
+        QVERIFY(QDir().mkpath(badSave));
+        const QVariantMap goodAdd = backend.addDownloadChecked({
+            {QStringLiteral("url"), goodPath},
+            {QStringLiteral("saveDir"), data.path() + QStringLiteral("/queue-good-save")},
+            {QStringLiteral("source"), QStringLiteral("manual")},
+            {QStringLiteral("start"), false},
+            {QStringLiteral("priority"), 1}});
+        const QString goodId = goodAdd.value(QStringLiteral("id")).toString();
+        QVERIFY(!goodId.isEmpty());
+        const QVariantMap badAdd = backend.addDownloadChecked({
+            {QStringLiteral("url"), badPath},
+            {QStringLiteral("saveDir"), badSave},
+            {QStringLiteral("source"), QStringLiteral("manual")},
+            {QStringLiteral("start"), false},
+            {QStringLiteral("priority"), 2}});
+        const QString badId = badAdd.value(QStringLiteral("id")).toString();
+        QVERIFY(!badId.isEmpty());
+        QVERIFY(QDir(badSave).removeRecursively());
+        QVERIFY(QFile::link(data.path(), badSave));
+        backend.resumeAll();
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(badId)), Backend::StatusRole).toString(),
+            QStringLiteral("failed"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            backend.data(backend.index(backend.rowForDownload(goodId)), Backend::StatusRole).toString()
+                != QStringLiteral("queued"), 5000);
+
         Q_UNUSED(weirdSeeder);
         Q_UNUSED(weirdPort);
         qunsetenv("CASCADE_DATA_DIR");
@@ -2317,6 +2412,29 @@ private slots:
                      QStringLiteral("seeding"));
             backend.resumeQueue();
             QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("seeding"), 8000);
+
+            // Resuming a seeding torrent while the schedule blocks must resume once the block clears.
+            const QString outsideWindow =
+                QTime::currentTime().hour() < 12 ? QStringLiteral("13:00-14:00") : QStringLiteral("01:00-02:00");
+            backend.setSetting(QStringLiteral("scheduleDays"), QStringLiteral("1,2,3,4,5,6,7"));
+            backend.setSetting(QStringLiteral("scheduleWindows"), outsideWindow);
+            backend.pauseDownload(id);
+            QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("paused"), 5000);
+            backend.setSetting(QStringLiteral("scheduleEnabled"), true);
+            backend.resumeDownload(id);
+            QCOMPARE(status(id), QStringLiteral("paused"));
+            backend.setSetting(QStringLiteral("scheduleEnabled"), false);
+            QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("seeding"), 8000);
+
+            // Resuming the queue while the schedule blocks must also resume later.
+            backend.pauseQueue();
+            QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("paused"), 5000);
+            backend.setSetting(QStringLiteral("scheduleEnabled"), true);
+            backend.resumeQueue();
+            QCOMPARE(status(id), QStringLiteral("paused"));
+            backend.setSetting(QStringLiteral("scheduleEnabled"), false);
+            QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("seeding"), 8000);
+
             backend.stopSeeding(id);
             QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("completed"), 8000);
 
@@ -2365,6 +2483,17 @@ private slots:
             reopened.setSetting(QStringLiteral("torrentListenPort"), freePort);
             QTRY_COMPARE_WITH_TIMEOUT(reopened.settings().value(QStringLiteral("torrentListenPort")).toInt(),
                                       freePort, 5000);
+        }
+        {
+            Backend reopenedCompleted;
+            const int row = reopenedCompleted.rowForDownload(restoredId);
+            QVERIFY(row >= 0);
+            QCOMPARE(reopenedCompleted.data(reopenedCompleted.index(row), Backend::StatusRole).toString(),
+                     QStringLiteral("completed"));
+            reopenedCompleted.selectDownload(restoredId);
+            const QVariantList files = reopenedCompleted.detail().value(QStringLiteral("torrentFiles")).toList();
+            QVERIFY(!files.isEmpty());
+            QCOMPARE(files.first().toMap().value(QStringLiteral("progress")).toDouble(), 1.0);
         }
         {
             QTemporaryDir data3, config3;
@@ -3084,6 +3213,78 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(toastSpy.count() >= 1, 5000);
             QVERIFY(reopened.rowForDownload(id) >= 0);
             QVERIFY(QFileInfo::exists(realDir + QStringLiteral("/probe.bin")));
+        }
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+#else
+        QSKIP("built without libtorrent-rasterbar");
+#endif
+    }
+
+    void torrentImportQueueItemResolvesFileUrl() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+        QTemporaryDir data, config, work;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        const QString torrentPath = work.path() + QStringLiteral("/import.torrent");
+        QVERIFY(write(torrentPath, makeRawTorrent(QStringLiteral("imported"), {QStringLiteral("file.bin")}, 4)));
+        Backend backend;
+        const QVariantMap imported = backend.addDownloadChecked({
+            {QStringLiteral("url"), QUrl::fromLocalFile(torrentPath).toString()},
+            {QStringLiteral("kind"), QStringLiteral("torrent")},
+            {QStringLiteral("saveDir"), data.path() + QStringLiteral("/import-save")},
+            {QStringLiteral("source"), QStringLiteral("import")},
+            {QStringLiteral("start"), false}});
+        QVERIFY2(!imported.value(QStringLiteral("id")).toString().isEmpty(),
+                 qPrintable(imported.value(QStringLiteral("errorMessage")).toString()));
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+#else
+        QSKIP("built without libtorrent-rasterbar");
+#endif
+    }
+
+    void torrentPendingCollisionRestoreDoesNotStart() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+        QTemporaryDir data, config, work;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        const QString torrentPath = work.path() + QStringLiteral("/pending.torrent");
+        QVERIFY(write(torrentPath, makeRawTorrent(QStringLiteral("pending"), {QStringLiteral("file.bin")}, 4)));
+        QString id;
+        {
+            Backend backend;
+            const QVariantMap added = backend.addDownloadChecked({
+                {QStringLiteral("url"), torrentPath},
+                {QStringLiteral("saveDir"), data.path() + QStringLiteral("/pending-save")},
+                {QStringLiteral("source"), QStringLiteral("manual")},
+                {QStringLiteral("start"), false}});
+            id = added.value(QStringLiteral("id")).toString();
+            QVERIFY2(!id.isEmpty(), qPrintable(added.value(QStringLiteral("errorMessage")).toString()));
+        }
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("pending-collision-restore"));
+            db.setDatabaseName(data.path() + QStringLiteral("/cascade.db"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            query.prepare(QStringLiteral(
+                "UPDATE downloads SET status='queued', error_code='path_conflict', error='' WHERE id=?"));
+            query.addBindValue(id);
+            QVERIFY(query.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("pending-collision-restore"));
+        {
+            Backend reopened;
+            const int row = reopened.rowForDownload(id);
+            QVERIFY(row >= 0);
+            QCOMPARE(reopened.data(reopened.index(row), Backend::StatusRole).toString(),
+                     QStringLiteral("failed"));
+            reopened.selectDownload(id);
+            QCOMPARE(reopened.detail().value(QStringLiteral("errorCode")).toString(),
+                     QStringLiteral("path_conflict"));
+            QVERIFY(!reopened.detail().value(QStringLiteral("error")).toString().isEmpty());
         }
         qunsetenv("CASCADE_DATA_DIR");
         qunsetenv("CASCADE_CONFIG_DIR");

@@ -1613,7 +1613,8 @@ void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused
         state.spec.privateTorrentPath = impl.privateTorrentPath(state);
     if (state.spec.privateResumePath.isEmpty())
         state.spec.privateResumePath = impl.privateResumePath(state);
-    if (state.spec.torrentPath.isEmpty() && QFileInfo::exists(state.spec.privateTorrentPath))
+    if (state.spec.torrentPath.isEmpty() && !state.spec.files.isEmpty()
+        && QFileInfo::exists(state.spec.privateTorrentPath))
         state.spec.torrentPath = state.spec.privateTorrentPath;
 
     const bool haveTorrent = !state.spec.torrentPath.isEmpty() && QFileInfo::exists(state.spec.torrentPath);
