@@ -885,36 +885,77 @@ AppDialog {
 
             Label { text: qsTr("Network"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 12
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 4
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    text: qsTr("Listen port")
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    text: qsTr("Upload limit (KiB/s)")
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                }
+                AppTextField {
+                    id: portField
+                    objectName: "torrentListenPortField"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    compact: true
+                    text: dialog.portDraft
+                    placeholderText: qsTr("0 picks a port automatically")
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    onTextEdited: dialog.portDraft = text
+                    onEditingFinished: {
+                        const value = dialog.parseNonNegativeInt(text)
+                        if (isNaN(value) || (value !== 0 && (value < 1024 || value > 65535))) {
+                            dialog.torrentPortError = qsTr("Use a port between 1024 and 65535, or 0 for automatic.")
+                            return
+                        }
+                        dialog.torrentPortError = ""
+                        if (value === (backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0)) {
+                            dialog.portDraft = String(value)
+                            return
+                        }
+                        backend.setSetting("torrentListenPort", value)
+                    }
+                }
+                AppTextField {
+                    id: torrentUploadField
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    compact: true
+                    text: dialog.uploadDraft
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    onTextEdited: dialog.uploadDraft = text
+                    onEditingFinished: {
+                        const value = dialog.parseNonNegativeInt(text)
+                        if (isNaN(value)) {
+                            dialog.torrentUploadError = qsTr("Enter a limit of 0 or greater.")
+                            return
+                        }
+                        dialog.torrentUploadError = ""
+                        dialog.uploadDraft = String(value)
+                        backend.setSetting("torrentUploadLimit", value * 1024)
+                    }
+                }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
-                    Label { text: qsTr("Listen port"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
-                    AppTextField {
-                        id: portField
-                        objectName: "torrentListenPortField"
-                        Layout.fillWidth: true
-                        compact: true
-                        text: dialog.portDraft
-                        placeholderText: qsTr("0 picks a port automatically")
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        onTextEdited: dialog.portDraft = text
-                        onEditingFinished: {
-                            const value = dialog.parseNonNegativeInt(text)
-                            if (isNaN(value) || (value !== 0 && (value < 1024 || value > 65535))) {
-                                dialog.torrentPortError = qsTr("Use a port between 1024 and 65535, or 0 for automatic.")
-                                return
-                            }
-                            dialog.torrentPortError = ""
-                            if (value === (backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0)) {
-                                dialog.portDraft = String(value)
-                                return
-                            }
-                            backend.setSetting("torrentListenPort", value)
-                        }
-                    }
+                    Layout.preferredWidth: 0
+                    spacing: 2
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("0 picks a port automatically")
@@ -933,26 +974,8 @@ AppDialog {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
-                    Label { text: qsTr("Upload limit (KiB/s)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
-                    AppTextField {
-                        id: torrentUploadField
-                        Layout.fillWidth: true
-                        compact: true
-                        text: dialog.uploadDraft
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        onTextEdited: dialog.uploadDraft = text
-                        onEditingFinished: {
-                            const value = dialog.parseNonNegativeInt(text)
-                            if (isNaN(value)) {
-                                dialog.torrentUploadError = qsTr("Enter a limit of 0 or greater.")
-                                return
-                            }
-                            dialog.torrentUploadError = ""
-                            dialog.uploadDraft = String(value)
-                            backend.setSetting("torrentUploadLimit", value * 1024)
-                        }
-                    }
+                    Layout.preferredWidth: 0
+                    spacing: 2
                     Label {
                         visible: dialog.torrentUploadError !== ""
                         Layout.fillWidth: true
