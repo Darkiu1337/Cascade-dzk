@@ -1,6 +1,6 @@
 {
   "name": "cascade-extension",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Cascade download manager browser integration (Chromium MV3 + Firefox MV3)",
   "license": "MIT",
