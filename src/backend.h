@@ -352,6 +352,8 @@ private:
     QString torrentErrorMessage(const QString &code, const QString &fallback = {}) const;
     bool validateTorrentSaveDir(const QString &saveDir) const;
     bool validateTorrentManifestPaths(const QString &saveDir, const QJsonArray &files) const;
+    bool torrentStartPathsValid(const Record &record) const;
+    bool ensureTorrentStartPaths(Record &record);
     bool torrentRootCollides(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
     bool hashMatchesRecord(const Record &existing, const QString &hashV1, const QString &hashV2,
                            const QString &primary) const;

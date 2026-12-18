@@ -1,19 +1,89 @@
 #include "portalfilepicker.h"
 
 #include <QCoreApplication>
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusMessage>
+#include <QDBusMetaType>
 #include <QDBusObjectPath>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QList>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 
+// The xdg-desktop-portal FileChooser expects filters with the D-Bus
+// signature a(sa(us)). A plain nested QVariantList serializes as av and the
+// portal rejects it with InvalidArgument, so model the wire structs directly.
+namespace PortalFileTypes {
+
+struct Pattern {
+    uint type = 0;
+    QString pattern;
+};
+
+struct Filter {
+    QString name;
+    QList<Pattern> patterns;
+};
+
+using FilterList = QList<Filter>;
+
+QDBusArgument &operator<<(QDBusArgument &arg, const Pattern &pattern) {
+    arg.beginStructure();
+    arg << pattern.type << pattern.pattern;
+    arg.endStructure();
+    return arg;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &arg, Pattern &pattern) {
+    arg.beginStructure();
+    arg >> pattern.type >> pattern.pattern;
+    arg.endStructure();
+    return arg;
+}
+
+QDBusArgument &operator<<(QDBusArgument &arg, const Filter &filter) {
+    arg.beginStructure();
+    arg << filter.name << filter.patterns;
+    arg.endStructure();
+    return arg;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &arg, Filter &filter) {
+    arg.beginStructure();
+    arg >> filter.name >> filter.patterns;
+    arg.endStructure();
+    return arg;
+}
+
+} // namespace PortalFileTypes
+
+Q_DECLARE_METATYPE(PortalFileTypes::Pattern)
+Q_DECLARE_METATYPE(PortalFileTypes::Filter)
+Q_DECLARE_METATYPE(PortalFileTypes::FilterList)
+
 namespace {
+
+void ensurePortalFilterTypes() {
+    static const bool registered = [] {
+        using namespace PortalFileTypes;
+        qDBusRegisterMetaType<Pattern>();
+        QDBusMetaType::registerCustomType(QMetaType::fromType<Pattern>(), "(us)");
+        qDBusRegisterMetaType<QList<Pattern>>();
+        QDBusMetaType::registerCustomType(QMetaType::fromType<QList<Pattern>>(), "a(us)");
+        qDBusRegisterMetaType<Filter>();
+        QDBusMetaType::registerCustomType(QMetaType::fromType<Filter>(), "(sa(us))");
+        qDBusRegisterMetaType<FilterList>();
+        QDBusMetaType::registerCustomType(QMetaType::fromType<FilterList>(), "a(sa(us))");
+        return true;
+    }();
+    Q_UNUSED(registered);
+}
 
 constexpr auto kPortalService = "org.freedesktop.portal.Desktop";
 constexpr auto kPortalPath = "/org/freedesktop/portal/desktop";
@@ -65,18 +135,12 @@ void PortalDirectoryPicker::closePending() {
 }
 
 QVariant PortalDirectoryPicker::torrentFileFilters() {
-    QVariantList glob;
-    glob << QVariant::fromValue(static_cast<uint>(0)) << QVariant(QStringLiteral("*.torrent"));
-    QVariantList mime;
-    mime << QVariant::fromValue(static_cast<uint>(1)) << QVariant(QStringLiteral("application/x-bittorrent"));
-    QVariantList patterns;
-    patterns.append(QVariant::fromValue(glob));
-    patterns.append(QVariant::fromValue(mime));
-    QVariantList filter;
-    filter << QVariant(QStringLiteral("Torrent files")) << QVariant::fromValue(patterns);
-    QVariantList filters;
-    filters.append(QVariant::fromValue(filter));
-    return QVariant::fromValue(filters);
+    ensurePortalFilterTypes();
+    PortalFileTypes::Filter filter{
+        QStringLiteral("Torrent files"),
+        {PortalFileTypes::Pattern{0u, QStringLiteral("*.torrent")},
+         PortalFileTypes::Pattern{1u, QStringLiteral("application/x-bittorrent")}}};
+    return QVariant::fromValue(PortalFileTypes::FilterList{filter});
 }
 
 void PortalDirectoryPicker::chooseFolder(const QString &current) {

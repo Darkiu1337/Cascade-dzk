@@ -91,6 +91,51 @@ bool safeComponent(const QString &part) {
            && !part.contains(QChar(0));
 }
 
+bool hasSymlinkBelow(const QString &base, const QString &relative) {
+    const QStringList parts = relative.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    QString current = base;
+    for (const QString &part : parts) {
+        if (!safeComponent(part))
+            return true;
+        current = QDir(current).filePath(part);
+        const QFileInfo info(current);
+        if (info.isSymLink())
+            return true;
+        if (!info.exists() && !info.isSymLink())
+            return false;
+    }
+    return false;
+}
+
+bool validTaskPaths(const TorrentTask &task) {
+    if (task.saveDir.trimmed().isEmpty())
+        return false;
+    const QFileInfo saveInfo(task.saveDir);
+    if (saveInfo.isSymLink())
+        return false;
+    if (saveInfo.exists() && !saveInfo.isDir())
+        return false;
+    if (!task.rootName.isEmpty() && !safeComponent(task.rootName))
+        return false;
+    const QString cleanSave = QDir::cleanPath(task.saveDir);
+    for (const QJsonValue &value : task.files) {
+        const QString rel = value.toObject().value(QStringLiteral("path")).toString();
+        if (rel.isEmpty())
+            return false;
+        const QStringList parts = rel.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+        for (const QString &part : parts) {
+            if (!safeComponent(part))
+                return false;
+        }
+        const QString target = QDir::cleanPath(QDir(cleanSave).filePath(rel));
+        if (!target.startsWith(cleanSave + QLatin1Char('/')))
+            return false;
+        if (hasSymlinkBelow(cleanSave, rel))
+            return false;
+    }
+    return true;
+}
+
 bool validateRawTorrentPaths(const lt::torrent_info &info, QString *errorCode) {
     if (info.metadata_size() <= 0 || info.metadata_size() > kTorrentFileLimit) {
         if (errorCode)
@@ -206,7 +251,6 @@ bool validateRawTorrentPaths(const lt::torrent_info &info, QString *errorCode) {
         }
         return true;
     }
-    int rawRealCount = 0;
     if (files.list_size() > kMaxTorrentFiles) {
         if (errorCode)
             *errorCode = QStringLiteral("too_many_files");
@@ -1197,6 +1241,10 @@ void TorrentEngine::addTorrent(const TorrentTask &task) {
     auto &impl = *m_impl;
     if (!impl.session || task.id.isEmpty())
         return;
+    if (!validTaskPaths(task)) {
+        emit failed(task.id, QStringLiteral("invalid_torrent_path"), QString());
+        return;
+    }
     if (impl.tasks.contains(task.id)) {
         auto &existing = impl.tasks[task.id];
         if (existing.paused && existing.handle.is_valid()) {
@@ -1528,6 +1576,10 @@ void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused
     auto &impl = *m_impl;
     if (!impl.session)
         return;
+    if (!validTaskPaths(task)) {
+        emit failed(task.id, QStringLiteral("invalid_torrent_path"), QString());
+        return;
+    }
     Impl::Task state;
     state.spec = task;
     state.files = task.files;

@@ -322,7 +322,7 @@ AppDialog {
             id: nameField
             Layout.fillWidth: true
             placeholderText: qsTr("Leave empty to use the server's name")
-            onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); dialog.close() }
+            onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); if (dialog.formError === "") dialog.close() }
         }
     }
 

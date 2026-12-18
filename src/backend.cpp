@@ -1570,6 +1570,13 @@ void Backend::loadRecords() {
             record.category = categoryFor(record.fileName);
         if (record.status.isEmpty())
             record.status = QStringLiteral("paused");
+        if (record.kind == QStringLiteral("torrent") && !TorrentEngine::available()) {
+            // Keep records created by a libtorrent build hidden in builds
+            // without torrent support so no dead controls are shown. They stay
+            // in the database and return when a capable build opens it again.
+            m_nextPosition = qMax(m_nextPosition, record.position + 1);
+            continue;
+        }
         m_records.insert(record.id, record);
         m_order.append(record.id);
         m_nextPosition = qMax(m_nextPosition, record.position + 1);
@@ -3184,8 +3191,36 @@ void Backend::confirmTorrentRemoval(const QString &id, bool removeFiles) {
     pumpQueue();
 }
 
+bool Backend::torrentStartPathsValid(const Record &record) const {
+    if (!record.fileName.isEmpty() && !safeTorrentComponent(record.fileName))
+        return false;
+    return validateTorrentSaveDir(record.saveDir)
+           && validateTorrentManifestPaths(record.saveDir, record.torrentFiles);
+}
+
+bool Backend::ensureTorrentStartPaths(Record &record) {
+    if (torrentStartPathsValid(record))
+        return true;
+    record.status = QStringLiteral("failed");
+    record.errorCode = QStringLiteral("invalid_torrent_path");
+    record.error = torrentErrorMessage(record.errorCode);
+    record.speed = 0;
+    record.activeConnections = 0;
+    persistTorrentRecord(record, true);
+    refreshVisible();
+    emitRow(record.id, {StatusRole, ErrorRole, SpeedRole, PausedRole});
+    emit countsChanged();
+    notify(record.error, QStringLiteral("error"));
+    if (record.id == m_selected)
+        updateDetail();
+    updateSleepInhibitor();
+    return false;
+}
+
 void Backend::dispatchTorrentStart(Record &record) {
     if (!m_torrentEngine || record.kind != QStringLiteral("torrent"))
+        return;
+    if (!ensureTorrentStartPaths(record))
         return;
     TorrentTask task;
     task.id = record.id;
@@ -3279,6 +3314,8 @@ bool Backend::applyTorrentCollisionResolution(const QString &id, const QString &
     Record *record = this->record(id);
     if (!record || record->kind != QStringLiteral("torrent"))
         return false;
+    if (!ensureTorrentStartPaths(*record))
+        return false;
     const QString rootName = record->fileName;
     if (action == QStringLiteral("overwrite")) {
         if (!canOverwriteTorrentRoot(record->saveDir, rootName, record->torrentFiles, id)) {
@@ -3301,6 +3338,10 @@ bool Backend::applyTorrentCollisionResolution(const QString &id, const QString &
         }
         record->torrentFiles = rewritten;
         record->fileName = newRoot;
+    }
+    if (!torrentStartPathsValid(*record)) {
+        notify(torrentErrorMessage(QStringLiteral("invalid_torrent_path")), QStringLiteral("error"));
+        return false;
     }
     record->size = 0;
     for (const QJsonValue &value : record->torrentFiles) {
@@ -3767,18 +3808,11 @@ QString Backend::resolveDuplicate(const QString &action, const QString &customNa
                     removeDownload(magnetId, false);
                 return {};
             }
-            if (action == QStringLiteral("overwrite")) {
-                const bool ok = applyTorrentCollisionResolution(magnetId, QStringLiteral("overwrite"), {});
-                if (!ok && this->record(magnetId)) {
-                    m_pendingDuplicateFields = fields;
-                    m_pendingDuplicateInfo = info;
-                    emit duplicateDetected(info);
-                }
-                return ok ? magnetId : QString();
-            }
-            if (action == QStringLiteral("rename")) {
-                const bool ok = applyTorrentCollisionResolution(magnetId, QStringLiteral("rename"), customName);
-                if (!ok && this->record(magnetId)) {
+            if (action == QStringLiteral("overwrite") || action == QStringLiteral("rename")) {
+                const bool ok = applyTorrentCollisionResolution(
+                    magnetId, action, action == QStringLiteral("rename") ? customName : QString());
+                Record *retryRecord = this->record(magnetId);
+                if (!ok && retryRecord && retryRecord->status != QStringLiteral("failed")) {
                     m_pendingDuplicateFields = fields;
                     m_pendingDuplicateInfo = info;
                     emit duplicateDetected(info);
@@ -6711,10 +6745,12 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                 return;
             }
             const QString hash = inspected.value(QStringLiteral("infoHash")).toString();
+            const QString hashV1 = inspected.value(QStringLiteral("hashV1")).toString();
+            const QString hashV2 = inspected.value(QStringLiteral("hashV2")).toString();
             for (const QString &existingId : m_order) {
                 const Record *existing = this->record(existingId);
                 if (existing && existing->kind == QStringLiteral("torrent")
-                    && existing->torrentInfoHash.compare(hash, Qt::CaseInsensitive) == 0) {
+                    && hashMatchesRecord(*existing, hashV1, hashV2, hash)) {
                     answer.insert(QStringLiteral("accepted"), false);
                     answer.insert(QStringLiteral("error"),
                                   QJsonObject{{QStringLiteral("code"), QStringLiteral("duplicate_torrent")},

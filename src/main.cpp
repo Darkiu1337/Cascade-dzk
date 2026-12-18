@@ -23,6 +23,7 @@
 #include <memory>
 
 #include "backend.h"
+#include "clivalidation.h"
 #include "theme.h"
 #include "translator.h"
 #include "tray.h"
@@ -166,66 +167,27 @@ int main(int argc, char *argv[]) {
                                                    out << v.toString();
                                                return out;
                                            }();
-            if (urls.join(QString()).trimmed().isEmpty()) {
-                validationError = QStringLiteral("No links were provided.");
-            } else {
-                QJsonArray errors;
-                bool hasValid = false;
-                for (const QString &rawUrl : urls) {
-                    const QString url = rawUrl.trimmed();
-                    const QUrl parsed(url);
-                    const QString scheme = parsed.scheme().toLower();
-                    const bool httpLike = (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")
-                                           || scheme == QStringLiteral("ftp") || scheme == QStringLiteral("ftps"))
-                                          && !parsed.host().isEmpty();
-                    const bool magnet = scheme == QStringLiteral("magnet");
-                    const bool localTorrent = (scheme == QStringLiteral("file")
-                                               && parsed.toLocalFile().endsWith(QStringLiteral(".torrent"),
-                                                                                Qt::CaseInsensitive))
-                                              || (scheme.isEmpty()
-                                                  && (url.endsWith(QStringLiteral(".torrent"),
-                                                                   Qt::CaseInsensitive)
-                                                      || QFileInfo(url).exists()));
-                    if (!httpLike && !magnet && !localTorrent) {
-                        errors.append(QJsonObject{{QStringLiteral("input"), rawUrl},
-                                                  {QStringLiteral("code"), QStringLiteral("invalid_link")},
-                                                  {QStringLiteral("message"), QStringLiteral("That is not a downloadable link.")}});
-                        continue;
-                    }
-                    if (magnet && !TorrentEngine::available()) {
-                        errors.append(QJsonObject{{QStringLiteral("input"), rawUrl},
-                                                  {QStringLiteral("code"), QStringLiteral("unsupported")},
-                                                  {QStringLiteral("message"),
-                                                   QStringLiteral("Torrent support isn't available in this build.")}});
-                        continue;
-                    }
-                    hasValid = true;
-                }
-                if (!hasValid && !errors.isEmpty()) {
-                    QJsonObject out{{QStringLiteral("ok"), false},
-                                    {QStringLiteral("error"),
-                                     errors.first().toObject().value(QStringLiteral("message")).toString()},
-                                    {QStringLiteral("count"), 0},
-                                    {QStringLiteral("ids"), QJsonArray()},
-                                    {QStringLiteral("errors"), errors}};
-                    QTextStream(stdout) << QJsonDocument(out).toJson(QJsonDocument::Compact) << "\n";
-                    return 1;
-                }
+            const CliValidation::Result result = CliValidation::validateAddUrls(urls);
+            if (!result.ok) {
+                QJsonObject out{{QStringLiteral("ok"), false},
+                                {QStringLiteral("error"), result.error},
+                                {QStringLiteral("count"), 0},
+                                {QStringLiteral("ids"), QJsonArray()},
+                                {QStringLiteral("errors"), result.errors}};
+                QTextStream(stdout) << QJsonDocument(out).toJson(QJsonDocument::Compact) << "\n";
+                return 1;
             }
         } else if (cliCommand == QStringLiteral("batch")) {
-            const QString text = cliArgs.value(QStringLiteral("text")).toString().trimmed();
-            if (text.isEmpty()) {
-                validationError = QStringLiteral("No links were provided.");
-            } else {
-                for (const QString &token : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
-                    const QString lower = token.toLower();
-                    if (!lower.startsWith(QStringLiteral("http://")) && !lower.startsWith(QStringLiteral("https://"))
-                        && !lower.startsWith(QStringLiteral("ftp://")) && !lower.startsWith(QStringLiteral("ftps://"))
-                        && !lower.startsWith(QStringLiteral("magnet:"))) {
-                        validationError = QStringLiteral("That is not a downloadable link.");
-                        break;
-                    }
-                }
+            const QString text = cliArgs.value(QStringLiteral("text")).toString();
+            const CliValidation::Result result = CliValidation::validateBatchText(text);
+            if (!result.ok) {
+                QJsonObject out{{QStringLiteral("ok"), false},
+                                {QStringLiteral("error"), result.error},
+                                {QStringLiteral("count"), 0},
+                                {QStringLiteral("ids"), QJsonArray()},
+                                {QStringLiteral("errors"), result.errors}};
+                QTextStream(stdout) << QJsonDocument(out).toJson(QJsonDocument::Compact) << "\n";
+                return 1;
             }
         } else if ((cliCommand == QStringLiteral("pause") || cliCommand == QStringLiteral("resume")
                     || cliCommand == QStringLiteral("remove") || cliCommand == QStringLiteral("open")
