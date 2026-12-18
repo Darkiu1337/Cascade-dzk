@@ -17,7 +17,7 @@ _cascade() {
     case "$cmd" in
         add|batch)
             opts="--paused --no-start --dir --connections --show --json --help -h"
-            # URLs, magnet links and local .torrent paths are accepted
+            # add accepts URLs, magnet links and local .torrent paths; batch accepts URLs/magnets
             ;;
         list|status)
             opts="--json --help -h"

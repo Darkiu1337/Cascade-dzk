@@ -5,6 +5,7 @@
 import { api } from '../shared/api';
 import type { BatchItem, BatchKind, BatchRequest } from '../shared/protocol';
 import { filenameFromUrl, isExplicitTorrentHandoff } from '../shared/rules';
+import { t } from '../shared/i18n';
 import { capabilityDenied } from '../shared/capabilities';
 import { getState } from './state';
 import { actionTimeout, cookieCache, tabInfo, userAgent } from './context';
@@ -36,7 +37,7 @@ export function collectInPage(mode: BatchKind): CollectResult {
     } catch {
       return;
     }
-    if (!/^(https?|ftp):/i.test(abs) && !isExplicitTorrentHandoff(abs)) return;
+    if (!/^(https?|ftp):/i.test(abs) && !/^magnet:/i.test(abs)) return;
     abs = abs.replace(/#.*$/, '');
     if (seen.has(abs)) return;
     seen.add(abs);
@@ -139,7 +140,19 @@ export async function collectAndSend(tabId: number, mode: BatchKind, frameId?: n
   if (mode === 'links' || mode === 'selection') {
     const st = await getState();
     if (capabilityDenied(st.capabilities, 'torrents', st.unsupportedFeatures)) {
+      const before = res.items.length;
       res.items = res.items.filter((it) => !isExplicitTorrentHandoff(it.url));
+      if (res.items.length < before) {
+        try {
+          await api.tabs.sendMessage(
+            tabId,
+            { kind: 'toast', text: t('torrentsUnsupported') },
+            frameId !== undefined ? { frameId } : undefined,
+          );
+        } catch {
+          /* page has no content script */
+        }
+      }
       if (!res.items.length) return 0;
     }
   }

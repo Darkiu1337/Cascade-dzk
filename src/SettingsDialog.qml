@@ -17,6 +17,10 @@ AppDialog {
     property string torrentMinutesError: ""
     property string torrentUploadError: ""
     property string torrentPortError: ""
+    property string ratioDraft: "1"
+    property string minutesDraft: "60"
+    property string uploadDraft: "0"
+    property string portDraft: "0"
     readonly property var pageTabs: [
         { label: qsTr("General"), torrent: false },
         { label: qsTr("Downloads"), torrent: false },
@@ -34,6 +38,29 @@ AppDialog {
     Shortcut { sequence: "6"; enabled: dialog.visible; onActivated: dialog.tab = 5 }
     onTabChanged: if (tab === 3 && !backend.torrentsAvailable) tab = 0
 
+    function parsePositiveDecimal(raw) {
+        const text = String(raw).trim().replace(",", ".")
+        if (!/^[0-9]+([.][0-9]+)?$/.test(text))
+            return NaN
+        const value = Number(text)
+        return isFinite(value) && value > 0 ? value : NaN
+    }
+
+    function parseNonNegativeInt(raw) {
+        const text = String(raw).trim()
+        if (!/^[0-9]+$/.test(text))
+            return NaN
+        const value = Number(text)
+        return Number.isSafeInteger(value) && value >= 0 ? value : NaN
+    }
+
+    function resetTorrentDrafts() {
+        ratioDraft = String(backend.settings.torrentSeedRatio !== undefined ? backend.settings.torrentSeedRatio : 1.0)
+        minutesDraft = String(backend.settings.torrentSeedMinutes !== undefined ? backend.settings.torrentSeedMinutes : 60)
+        uploadDraft = String(Math.round((backend.settings.torrentUploadLimit || 0) / 1024))
+        portDraft = String(backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0)
+    }
+
     function openPage(page) {
         if (page === "browserIntegration")
             tab = 4
@@ -46,6 +73,7 @@ AppDialog {
         torrentMinutesError = ""
         torrentUploadError = ""
         torrentPortError = ""
+        resetTorrentDrafts()
         open()
     }
 
@@ -84,14 +112,22 @@ AppDialog {
                 backend.showToast(message, "error")
         }
         function onSettingsChanged() {
-            if (dialog.visible && !portField.activeFocus)
-                portField.text = backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0
+            if (!dialog.visible)
+                return
+            if (!ratioField.activeFocus && dialog.torrentRatioError === "")
+                dialog.ratioDraft = String(backend.settings.torrentSeedRatio !== undefined ? backend.settings.torrentSeedRatio : 1.0)
+            if (!minutesField.activeFocus && dialog.torrentMinutesError === "")
+                dialog.minutesDraft = String(backend.settings.torrentSeedMinutes !== undefined ? backend.settings.torrentSeedMinutes : 60)
+            if (!torrentUploadField.activeFocus && dialog.torrentUploadError === "")
+                dialog.uploadDraft = String(Math.round((backend.settings.torrentUploadLimit || 0) / 1024))
+            if (!portField.activeFocus && dialog.torrentPortError === "")
+                dialog.portDraft = String(backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0)
         }
         function onTorrentPortChangeFailed(message) {
             if (!dialog.visible)
                 return
             dialog.torrentPortError = message
-            portField.text = backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0
+            dialog.portDraft = String(backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0)
         }
     }
 
@@ -754,10 +790,11 @@ AppDialog {
             objectName: "torrentPage"
             spacing: 14
 
+            Label { text: qsTr("Seeding"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
+
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Label { text: qsTr("Seeding"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
                 AppComboBox {
                     Layout.fillWidth: true
                     property var modes: ["off", "ratio", "time", "manual"]
@@ -787,15 +824,17 @@ AppDialog {
                         Layout.fillWidth: true
                         compact: true
                         enabled: (backend.settings.torrentSeedMode || "off") === "ratio"
-                        text: backend.settings.torrentSeedRatio !== undefined ? backend.settings.torrentSeedRatio : 1.0
+                        text: dialog.ratioDraft
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
+                        onTextEdited: dialog.ratioDraft = text
                         onEditingFinished: {
-                            const value = parseFloat(text)
-                            if (!isFinite(value) || value <= 0) {
+                            const value = dialog.parsePositiveDecimal(text)
+                            if (isNaN(value)) {
                                 dialog.torrentRatioError = qsTr("Enter a ratio greater than 0.")
                                 return
                             }
                             dialog.torrentRatioError = ""
+                            dialog.ratioDraft = String(value)
                             backend.setSetting("torrentSeedRatio", value)
                         }
                     }
@@ -811,21 +850,23 @@ AppDialog {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    Label { text: qsTr("Minutes to seed"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    Label { text: qsTr("Seed time (minutes)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
                     AppTextField {
                         id: minutesField
                         Layout.fillWidth: true
                         compact: true
                         enabled: (backend.settings.torrentSeedMode || "off") === "time"
-                        text: backend.settings.torrentSeedMinutes !== undefined ? backend.settings.torrentSeedMinutes : 60
+                        text: dialog.minutesDraft
                         inputMethodHints: Qt.ImhDigitsOnly
+                        onTextEdited: dialog.minutesDraft = text
                         onEditingFinished: {
-                            const value = parseInt(text, 10)
-                            if (String(value) !== text.trim() || !isFinite(value) || value < 1) {
-                                dialog.torrentMinutesError = qsTr("Enter a whole number of minutes (1 or more).")
+                            const value = dialog.parseNonNegativeInt(text)
+                            if (isNaN(value) || value < 1) {
+                                dialog.torrentMinutesError = qsTr("Enter at least 1 minute.")
                                 return
                             }
                             dialog.torrentMinutesError = ""
+                            dialog.minutesDraft = String(value)
                             backend.setSetting("torrentSeedMinutes", value)
                         }
                     }
@@ -842,6 +883,8 @@ AppDialog {
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
+            Label { text: qsTr("Network"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
@@ -854,19 +897,30 @@ AppDialog {
                         objectName: "torrentListenPortField"
                         Layout.fillWidth: true
                         compact: true
-                        text: backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0
-                        placeholderText: qsTr("0 = automatic")
+                        text: dialog.portDraft
+                        placeholderText: qsTr("0 picks a port automatically")
                         inputMethodHints: Qt.ImhDigitsOnly
+                        onTextEdited: dialog.portDraft = text
                         onEditingFinished: {
-                            const raw = text.trim()
-                            const value = Number(raw)
-                            if (raw === "" || !Number.isInteger(value) || (value !== 0 && (value < 1024 || value > 65535))) {
+                            const value = dialog.parseNonNegativeInt(text)
+                            if (isNaN(value) || (value !== 0 && (value < 1024 || value > 65535))) {
                                 dialog.torrentPortError = qsTr("Use a port between 1024 and 65535, or 0 for automatic.")
                                 return
                             }
                             dialog.torrentPortError = ""
+                            if (value === (backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0)) {
+                                dialog.portDraft = String(value)
+                                return
+                            }
                             backend.setSetting("torrentListenPort", value)
                         }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("0 picks a port automatically")
+                        color: theme.muted
+                        font.pixelSize: Math.max(9, theme.textSize - 3)
+                        wrapMode: Text.Wrap
                     }
                     Label {
                         visible: dialog.torrentPortError !== ""
@@ -885,16 +939,17 @@ AppDialog {
                         id: torrentUploadField
                         Layout.fillWidth: true
                         compact: true
-                        text: Math.round((backend.settings.torrentUploadLimit || 0) / 1024)
+                        text: dialog.uploadDraft
                         inputMethodHints: Qt.ImhDigitsOnly
+                        onTextEdited: dialog.uploadDraft = text
                         onEditingFinished: {
-                            const raw = text.trim()
-                            const value = Number(raw)
-                            if (raw === "" || !Number.isInteger(value) || value < 0) {
-                                dialog.torrentUploadError = qsTr("Enter an upload limit of 0 or more KiB/s.")
+                            const value = dialog.parseNonNegativeInt(text)
+                            if (isNaN(value)) {
+                                dialog.torrentUploadError = qsTr("Enter a limit of 0 or greater.")
                                 return
                             }
                             dialog.torrentUploadError = ""
+                            dialog.uploadDraft = String(value)
                             backend.setSetting("torrentUploadLimit", value * 1024)
                         }
                     }
@@ -931,13 +986,13 @@ AppDialog {
             }
             AppSwitch {
                 Layout.fillWidth: true
-                text: qsTr("UPnP port mapping")
+                text: qsTr("UPnP")
                 checked: backend.settings.torrentUpnp || false
                 onToggled: backend.setSetting("torrentUpnp", checked)
             }
             AppSwitch {
                 Layout.fillWidth: true
-                text: qsTr("NAT-PMP port mapping")
+                text: qsTr("NAT-PMP")
                 checked: backend.settings.torrentNatPmp || false
                 onToggled: backend.setSetting("torrentNatPmp", checked)
             }

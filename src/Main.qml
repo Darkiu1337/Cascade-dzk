@@ -425,7 +425,7 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.leftMargin: 20
                                     anchors.rightMargin: 16
-                                    spacing: 12
+                                    spacing: 10
                                     Item { Layout.preferredWidth: 36; Layout.preferredHeight: 1 }
                                     Label {
                                         Layout.fillWidth: true; Layout.preferredWidth: 0
@@ -436,7 +436,7 @@ ApplicationWindow {
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
-                                        Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight
+                                        Layout.preferredWidth: 62; horizontalAlignment: Text.AlignRight
                                         text: qsTr("SIZE") + (backend.sortKey === "size" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "size" ? theme.accent : theme.muted
                                         font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
@@ -444,7 +444,7 @@ ApplicationWindow {
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
-                                        Layout.preferredWidth: 148
+                                        Layout.preferredWidth: 128
                                         text: qsTr("PROGRESS") + (backend.sortKey === "progress" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "progress" ? theme.accent : theme.muted
                                         font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
@@ -452,14 +452,14 @@ ApplicationWindow {
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
-                                        Layout.preferredWidth: 76; horizontalAlignment: Text.AlignRight
+                                        Layout.preferredWidth: 86; horizontalAlignment: Text.AlignRight
                                         text: qsTr("SPEED") + (backend.sortKey === "speed" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "speed" ? theme.accent : theme.muted
                                         font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
                                         TapHandler { onTapped: win.sortBy("speed") }
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
-                                    Item { Layout.preferredWidth: 68; Layout.preferredHeight: 1 }
+                                    Item { Layout.preferredWidth: 62; Layout.preferredHeight: 1 }
                                 }
                             }
 
@@ -715,7 +715,15 @@ ApplicationWindow {
                 const urls = []
                 for (let i = 0; i < drop.urls.length; ++i)
                     urls.push(drop.urls[i].toString())
-                backend.addUrls(urls)
+                if (urls.length === 0 && drop.hasText) {
+                    const text = String(drop.text || "").trim()
+                    for (const token of text.split(/\s+/)) {
+                        if (/^(https?:|ftp:|magnet:)/i.test(token))
+                            urls.push(token)
+                    }
+                }
+                if (urls.length > 0)
+                    backend.addUrls(urls)
             }
         }
 

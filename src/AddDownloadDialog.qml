@@ -23,7 +23,7 @@ AppDialog {
     property string torrentFileName: ""
     property string torrentError: ""
     readonly property bool isMagnet: !browserMode && urlField.text.trim().toLowerCase().startsWith("magnet:")
-    readonly property bool isTorrent: isMagnet || (urlField.text.trim() === "" && torrentFile !== "")
+    readonly property bool isTorrent: isMagnet || torrentFile !== ""
     readonly property bool looksLikeVideo: !browserMode && urlField.text.trim() !== "" && !isMagnet && backend.isVideoSiteUrl(urlField.text)
     readonly property bool looksLikeFolder: !browserMode && urlField.text.trim() !== "" && !isMagnet && backend.isFolderUrl(urlField.text)
     property var categories: [
@@ -105,6 +105,8 @@ AppDialog {
             const path = decodeURIComponent(String(url).replace("file://", ""))
             const info = backend.checkTorrentFile(path)
             if (!info.ok) {
+                dialog.torrentFile = ""
+                dialog.torrentFileName = ""
                 dialog.torrentError = info.errorMessage || qsTr("Could not read this torrent file. Try another file.")
                 return
             }
@@ -132,7 +134,16 @@ AppDialog {
             iconName: "link"
             showClear: !dialog.browserMode
             readOnly: dialog.browserMode
-            onTextChanged: if (text.trim() !== "") dialog.formError = ""
+            onTextChanged: {
+                if (text.trim() !== "") {
+                    dialog.formError = ""
+                    if (dialog.torrentFile !== "") {
+                        dialog.torrentFile = ""
+                        dialog.torrentFileName = ""
+                        dialog.torrentError = ""
+                    }
+                }
+            }
             onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); if (dialog.formError === "") dialog.close() }
         }
         RowLayout {
@@ -540,7 +551,7 @@ AppDialog {
             dialog.openVideoRequested(rawUrl)
             return
         }
-        if (dialog.isTorrent || dialog.torrentFile !== "") {
+        if (dialog.isTorrent) {
             if (!backend.torrentsAvailable) {
                 dialog.formError = qsTr("Torrent support isn't available in this build.")
                 return

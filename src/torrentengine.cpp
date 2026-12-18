@@ -10,6 +10,8 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QHostAddress>
+#include <QTcpServer>
 #include <QTimer>
 
 #include <algorithm>
@@ -58,12 +60,29 @@ QVariantMap errorMap(const QString &code) {
 
 #ifdef CASCADE_HAVE_LIBTORRENT
 
+QString hashV1Hex(const lt::info_hash_t &hashes) {
+    return hashes.has_v1() ? QString::fromLatin1(QByteArray(hashes.v1.data(), 20).toHex()) : QString();
+}
+
+QString hashV2Hex(const lt::info_hash_t &hashes) {
+    return hashes.has_v2() ? QString::fromLatin1(QByteArray(hashes.v2.data(), 32).toHex()) : QString();
+}
+
 QString hashHex(const lt::info_hash_t &hashes) {
     if (hashes.has_v1())
-        return QString::fromLatin1(QByteArray(hashes.v1.data(), 20).toHex());
+        return hashV1Hex(hashes);
     if (hashes.has_v2())
-        return QString::fromLatin1(QByteArray(hashes.v2.data(), 32).toHex());
+        return hashV2Hex(hashes);
     return {};
+}
+
+QStringList hashKeyList(const lt::info_hash_t &hashes) {
+    QStringList keys;
+    if (hashes.has_v1())
+        keys << hashV1Hex(hashes);
+    if (hashes.has_v2())
+        keys << hashV2Hex(hashes);
+    return keys;
 }
 
 bool safeComponent(const QString &part) {
@@ -123,6 +142,10 @@ bool validateRawTorrentPaths(const lt::torrent_info &info, QString *errorCode) {
                             invalid = true;
                             return;
                         }
+                        if (++rawRealCount > kMaxTorrentFiles) {
+                            invalid = true;
+                            return;
+                        }
                         const auto attr = leaf.dict_find_string("attr");
                         if (attr && attr.string_length() > 0) {
                             const std::string attrStr(attr.string_ptr(),
@@ -162,10 +185,6 @@ bool validateRawTorrentPaths(const lt::torrent_info &info, QString *errorCode) {
                             invalid = true;
                             return;
                         }
-                        if (++rawRealCount > kMaxTorrentFiles) {
-                            invalid = true;
-                            return;
-                        }
                         paths.insert(normalized);
                     } else {
                         if (!safeComponent(key) || pair.second.type() != lt::bdecode_node::dict_t) {
@@ -188,6 +207,11 @@ bool validateRawTorrentPaths(const lt::torrent_info &info, QString *errorCode) {
         return true;
     }
     int rawRealCount = 0;
+    if (files.list_size() > kMaxTorrentFiles) {
+        if (errorCode)
+            *errorCode = QStringLiteral("too_many_files");
+        return false;
+    }
     QSet<QString> paths;
     QSet<QString> directoryPrefixes;
     for (int i = 0; i < files.list_size(); ++i) {
@@ -246,11 +270,6 @@ bool validateRawTorrentPaths(const lt::torrent_info &info, QString *errorCode) {
                 *errorCode = QStringLiteral("invalid_torrent_path");
             return false;
         }
-        if (++rawRealCount > kMaxTorrentFiles) {
-            if (errorCode)
-                *errorCode = QStringLiteral("too_many_files");
-            return false;
-        }
         paths.insert(normalized);
     }
     return true;
@@ -262,6 +281,11 @@ bool validateTorrentInfo(const lt::torrent_info &info, QJsonArray *filesOut, QSt
     if (count <= 0) {
         if (errorCode)
             *errorCode = QStringLiteral("unreadable_torrent");
+        return false;
+    }
+    if (count > kMaxTorrentFiles) {
+        if (errorCode)
+            *errorCode = QStringLiteral("too_many_files");
         return false;
     }
     const QString root = QString::fromStdString(info.name());
@@ -279,11 +303,7 @@ bool validateTorrentInfo(const lt::torrent_info &info, QJsonArray *filesOut, QSt
         const lt::file_index_t index{i};
         if (info.files().pad_file_at(index))
             continue;
-        if (++realCount > kMaxTorrentFiles) {
-            if (errorCode)
-                *errorCode = QStringLiteral("too_many_files");
-            return false;
-        }
+        ++realCount;
         if (!info.files().symlink(index).empty()) {
             if (errorCode)
                 *errorCode = QStringLiteral("invalid_torrent_path");
@@ -432,6 +452,7 @@ struct TorrentEngine::Impl {
         TorrentTask spec;
         lt::torrent_handle handle;
         QJsonArray files;
+        QStringList hashKeys;
         bool metadataReceived = false;
         bool awaitingConfirm = false;
         bool paused = false;
@@ -479,6 +500,13 @@ struct TorrentEngine::Impl {
     QHash<QString, QString> hashToId;
     QHash<QString, QString> pendingRemovals;
     QHash<QString, qint64> pendingRemovalAt;
+    QHash<QString, QString> pendingDiscards;
+    QHash<QString, qint64> pendingDiscardAt;
+
+    void forgetHashKeys(const QStringList &keys) {
+        for (const QString &key : keys)
+            hashToId.remove(key);
+    }
     bool dht = true;
     bool pex = true;
     bool lsd = false;
@@ -538,6 +566,8 @@ QVariantMap TorrentEngine::inspectMagnet(const QString &uri) {
         return errorMap(QStringLiteral("invalid_magnet"));
     QVariantMap out{{QStringLiteral("ok"), true},
                     {QStringLiteral("infoHash"), hash},
+                    {QStringLiteral("hashV1"), hashV1Hex(params.info_hashes)},
+                    {QStringLiteral("hashV2"), hashV2Hex(params.info_hashes)},
                     {QStringLiteral("rootName"), QString::fromStdString(params.name)}};
     return out;
 #else
@@ -569,6 +599,8 @@ QVariantMap TorrentEngine::inspectTorrentFile(const QString &path) {
         return errorMap(errorCode);
     QVariantMap out{{QStringLiteral("ok"), true},
                     {QStringLiteral("infoHash"), hashHex(parsed->info_hashes())},
+                    {QStringLiteral("hashV1"), hashV1Hex(parsed->info_hashes())},
+                    {QStringLiteral("hashV2"), hashV2Hex(parsed->info_hashes())},
                     {QStringLiteral("rootName"), root},
                     {QStringLiteral("files"), files.toVariantList()},
                     {QStringLiteral("size"), static_cast<double>(total)},
@@ -614,17 +646,36 @@ void TorrentEngine::start() {
         impl.session->pop_alerts(&alerts);
         for (lt::alert *alert : alerts) {
             if (auto *removedAlert = lt::alert_cast<lt::torrent_removed_alert>(alert)) {
-                const QString hash = hashHex(removedAlert->info_hashes);
-                if (impl.pendingRemovals.contains(hash)) {
-                    const QString id = impl.pendingRemovals.take(hash);
-                    impl.pendingRemovalAt.remove(hash);
+                const QStringList keys = hashKeyList(removedAlert->info_hashes);
+                QString matchedKey;
+                for (const QString &key : keys) {
+                    if (impl.pendingRemovals.contains(key) || impl.pendingDiscards.contains(key)) {
+                        matchedKey = key;
+                        break;
+                    }
+                }
+                if (!matchedKey.isEmpty() && impl.pendingRemovals.contains(matchedKey)) {
+                    const QString id = impl.pendingRemovals.take(matchedKey);
+                    impl.pendingRemovalAt.remove(matchedKey);
                     emit removed(id, true, QString());
+                }
+                if (!matchedKey.isEmpty() && impl.pendingDiscards.contains(matchedKey)) {
+                    const QString id = impl.pendingDiscards.take(matchedKey);
+                    impl.pendingDiscardAt.remove(matchedKey);
+                    emit discarded(id, true, QString());
                 }
                 continue;
             }
             if (auto *meta = lt::alert_cast<lt::metadata_received_alert>(alert)) {
+                const QStringList alertKeys = hashKeyList(meta->handle.info_hashes());
                 const QString hash = hashHex(meta->handle.info_hashes());
-                const QString id = impl.hashToId.value(hash);
+                QString id;
+                for (const QString &key : alertKeys) {
+                    if (impl.hashToId.contains(key)) {
+                        id = impl.hashToId.value(key);
+                        break;
+                    }
+                }
                 if (id.isEmpty() || !impl.tasks.contains(id))
                     continue;
                 auto &task = impl.tasks[id];
@@ -643,16 +694,40 @@ void TorrentEngine::start() {
                         impl.session->remove_torrent(meta->handle);
                     } catch (...) {
                     }
+                    impl.forgetHashKeys(task.hashKeys);
                     impl.tasks.remove(id);
-                    impl.hashToId.remove(hash);
                     emit failed(id, errorCode, QString());
                     continue;
+                }
+                bool hashConflict = false;
+                for (const QString &key : alertKeys) {
+                    if (impl.hashToId.contains(key) && impl.hashToId.value(key) != id) {
+                        hashConflict = true;
+                        break;
+                    }
+                }
+                if (hashConflict) {
+                    try {
+                        impl.session->remove_torrent(meta->handle);
+                    } catch (...) {
+                    }
+                    impl.forgetHashKeys(task.hashKeys);
+                    impl.tasks.remove(id);
+                    emit failed(id, QStringLiteral("duplicate_torrent"), QString());
+                    continue;
+                }
+                for (const QString &key : alertKeys) {
+                    if (!key.isEmpty() && !task.hashKeys.contains(key)) {
+                        task.hashKeys << key;
+                        impl.hashToId.insert(key, id);
+                    }
                 }
                 task.metadataReceived = true;
                 task.awaitingConfirm = true;
                 task.files = files;
                 task.spec.rootName = root;
-                task.spec.infoHash = hash;
+                if (!hash.isEmpty())
+                    task.spec.infoHash = hash;
                 task.spec.files = files;
                 try {
                     task.handle.pause();
@@ -672,12 +747,20 @@ void TorrentEngine::start() {
                 }
                 if (wrote)
                     task.spec.torrentPath = torrentPath;
-                emit metadataReady(id, hash, root, files, total, wrote ? torrentPath : QString());
+                emit metadataReady(id, task.spec.infoHash, hashV1Hex(meta->handle.info_hashes()),
+                                   hashV2Hex(meta->handle.info_hashes()), root, files, total,
+                                   wrote ? torrentPath : QString());
                 continue;
             }
             if (auto *err = lt::alert_cast<lt::torrent_error_alert>(alert)) {
-                const QString hash = hashHex(err->handle.info_hashes());
-                const QString id = impl.hashToId.value(hash);
+                const QStringList keys = hashKeyList(err->handle.info_hashes());
+                QString id;
+                for (const QString &key : keys) {
+                    if (impl.hashToId.contains(key)) {
+                        id = impl.hashToId.value(key);
+                        break;
+                    }
+                }
                 if (id.isEmpty() || !impl.tasks.contains(id))
                     continue;
                 auto &task = impl.tasks[id];
@@ -688,14 +771,20 @@ void TorrentEngine::start() {
                     impl.session->remove_torrent(task.handle);
                 } catch (...) {
                 }
+                impl.forgetHashKeys(task.hashKeys);
                 impl.tasks.remove(id);
-                impl.hashToId.remove(hash);
                 emit failed(id, QStringLiteral("torrent_error"), QString::fromStdString(err->error.message()));
                 continue;
             }
             if (auto *fileErr = lt::alert_cast<lt::file_error_alert>(alert)) {
-                const QString hash = hashHex(fileErr->handle.info_hashes());
-                const QString id = impl.hashToId.value(hash);
+                const QStringList keys = hashKeyList(fileErr->handle.info_hashes());
+                QString id;
+                for (const QString &key : keys) {
+                    if (impl.hashToId.contains(key)) {
+                        id = impl.hashToId.value(key);
+                        break;
+                    }
+                }
                 if (id.isEmpty() || !impl.tasks.contains(id))
                     continue;
                 auto &task = impl.tasks[id];
@@ -706,8 +795,8 @@ void TorrentEngine::start() {
                     impl.session->remove_torrent(task.handle);
                 } catch (...) {
                 }
+                impl.forgetHashKeys(task.hashKeys);
                 impl.tasks.remove(id);
-                impl.hashToId.remove(hash);
                 emit failed(id, QStringLiteral("file_error"), QString::fromStdString(fileErr->error.message()));
                 continue;
             }
@@ -722,6 +811,7 @@ void TorrentEngine::start() {
             if (task.terminal)
                 continue;
             if (!task.handle.is_valid()) {
+                impl.forgetHashKeys(task.hashKeys);
                 emit failed(id, QStringLiteral("torrent_error"), QString());
                 impl.tasks.erase(it);
                 continue;
@@ -733,7 +823,7 @@ void TorrentEngine::start() {
                         impl.session->remove_torrent(task.handle);
                     } catch (...) {
                     }
-                    impl.hashToId.remove(task.spec.infoHash);
+                    impl.forgetHashKeys(task.hashKeys);
                     impl.tasks.erase(it);
                     emit failed(id, QStringLiteral("metadata_timeout"), QString());
                     continue;
@@ -789,16 +879,20 @@ void TorrentEngine::start() {
                     auto emitCompleted = [&]() {
                         const qint64 finalSize = task.size > 0 ? task.size : received;
                         const QString doneId = task.spec.id;
+                        const qint64 finalReceived = task.received;
+                        const qint64 finalUploaded = task.uploaded;
+                        const qint64 finalDownloaded = task.downloaded;
+                        const qint64 finalSeedSeconds = task.seedSeconds;
+                        const QStringList keys = task.hashKeys;
                         saveResume(doneId);
                         try {
                             impl.session->remove_torrent(task.handle);
                         } catch (...) {
                         }
-                        const QString hash = task.spec.infoHash;
+                        impl.forgetHashKeys(keys);
                         impl.tasks.remove(doneId);
-                        impl.hashToId.remove(hash);
-                        emit completed(doneId, task.received, finalSize, task.uploaded, task.downloaded,
-                                       task.seedSeconds);
+                        emit completed(doneId, finalReceived, finalSize, finalUploaded, finalDownloaded,
+                                       finalSeedSeconds);
                     };
                     emitCompleted();
                     continue;
@@ -821,7 +915,7 @@ void TorrentEngine::start() {
             }
             if (task.reportedState == QStringLiteral("seeding") && !finished)
                 task.reportedState.clear();
-            if (now - task.lastEmitMs >= kProgressMs || task.seeding) {
+            if (now - task.lastEmitMs >= kProgressMs) {
                 task.lastEmitMs = now;
                 QVariantMap stats;
                 stats.insert(QStringLiteral("state"), task.reportedState);
@@ -882,7 +976,15 @@ void TorrentEngine::start() {
             if (now - impl.pendingRemovalAt.value(hash) > 4000) {
                 const QString id = impl.pendingRemovals.take(hash);
                 impl.pendingRemovalAt.remove(hash);
-                emit removed(id, true, QString());
+                emit removed(id, false, QString());
+            }
+        }
+        const QStringList discardHashes = impl.pendingDiscards.keys();
+        for (const QString &hash : discardHashes) {
+            if (now - impl.pendingDiscardAt.value(hash) > 4000) {
+                const QString id = impl.pendingDiscards.take(hash);
+                impl.pendingDiscardAt.remove(hash);
+                emit discarded(id, false, QString());
             }
         }
     });
@@ -913,6 +1015,8 @@ void TorrentEngine::shutdown() {
     impl.hashToId.clear();
     impl.pendingRemovals.clear();
     impl.pendingRemovalAt.clear();
+    impl.pendingDiscards.clear();
+    impl.pendingDiscardAt.clear();
     impl.session.reset();
 #endif
 }
@@ -965,6 +1069,7 @@ void TorrentEngine::setProxy(const QVariantMap &proxy) {
         return;
     lt::settings_pack pack;
     applyProxyToPack(pack, impl.proxy);
+    pack.set_str(lt::settings_pack::listen_interfaces, impl.listenInterfaces.toStdString());
     impl.session->apply_settings(pack);
 #else
     Q_UNUSED(proxy);
@@ -1046,18 +1151,27 @@ void TorrentEngine::changeListenPort(int port, int requestId) {
     }
     const QVariantMap proxyMap = impl.proxy;
     const bool proxyActive = proxyMap.value(QStringLiteral("type")).toString() != QStringLiteral("none");
-    if (proxyActive) {
-        // libtorrent overrides listen_interfaces when a proxy is configured; keep
-        // the requested setting and report success for the effective configuration.
-        impl.requestedListenPort = port;
-        impl.listenInterfaces = port > 0 ? QStringLiteral("0.0.0.0:%1,[::]:%1").arg(port)
-                                        : QStringLiteral("0.0.0.0:0,[::]:0");
-        emit listenPortResult(requestId, port, true, QString());
-        return;
-    }
     const QString oldInterfaces = impl.listenInterfaces;
     const QString wanted = port > 0 ? QStringLiteral("0.0.0.0:%1,[::]:%1").arg(port)
                                     : QStringLiteral("0.0.0.0:0,[::]:0");
+    if (proxyActive) {
+        if (port > 0) {
+            QTcpServer probe;
+            if (!probe.listen(QHostAddress::AnyIPv4, static_cast<quint16>(port))) {
+                emit listenPortResult(requestId, port, false,
+                                      QStringLiteral("Could not listen on port %1. Choose another port.").arg(port));
+                return;
+            }
+            probe.close();
+        }
+        lt::settings_pack pack;
+        pack.set_str(lt::settings_pack::listen_interfaces, wanted.toStdString());
+        impl.session->apply_settings(pack);
+        impl.requestedListenPort = port;
+        impl.listenInterfaces = wanted;
+        emit listenPortResult(requestId, port, true, QString());
+        return;
+    }
     lt::settings_pack pack;
     pack.set_str(lt::settings_pack::listen_interfaces, wanted.toStdString());
     impl.session->apply_settings(pack);
@@ -1094,6 +1208,15 @@ void TorrentEngine::addTorrent(const TorrentTask &task) {
             existing.reportedState.clear();
             existing.addedMs = QDateTime::currentMSecsSinceEpoch();
             existing.seedStartedMs = 0;
+            if (existing.handle.is_valid()) {
+                try {
+                    existing.handle.set_download_limit(task.speedLimit > 0
+                                                           ? static_cast<int>(qMin<qint64>(task.speedLimit, 2000000000LL))
+                                                           : -1);
+                } catch (...) {
+                }
+            }
+            existing.spec = task;
         }
         return;
     }
@@ -1117,24 +1240,25 @@ void TorrentEngine::confirmTorrent(const QString &id, const QJsonArray &files, b
             spec.torrentPath = privatePath;
     }
     if (spec.torrentPath.isEmpty() || !QFileInfo::exists(spec.torrentPath)) {
-        const QString hash = it.value().spec.infoHash;
+        const QStringList keys = it.value().hashKeys;
         try {
             if (it.value().handle.is_valid())
                 impl.session->remove_torrent(it.value().handle);
         } catch (...) {
         }
         impl.tasks.remove(id);
-        impl.hashToId.remove(hash);
+        impl.forgetHashKeys(keys);
         emit failed(id, QStringLiteral("unreadable_torrent"), QString());
         return;
     }
+    const QStringList keys = it.value().hashKeys;
     try {
         if (it.value().handle.is_valid())
             impl.session->remove_torrent(it.value().handle);
     } catch (...) {
     }
-    impl.hashToId.remove(it.value().spec.infoHash);
     impl.tasks.remove(id);
+    impl.forgetHashKeys(keys);
     addTorrentInternal(spec, !start);
 #else
     Q_UNUSED(id); Q_UNUSED(files); Q_UNUSED(start);
@@ -1207,23 +1331,29 @@ void TorrentEngine::removeTorrent(const QString &id) {
         emit removed(id, true, QString());
         return;
     }
-    auto &task = it.value();
-    const QString hash = task.spec.infoHash;
+    const Impl::Task task = it.value();
+    const bool handleValid = task.handle.is_valid();
     try {
-        if (task.handle.is_valid()) {
+        if (handleValid) {
             task.handle.pause();
             impl.session->remove_torrent(task.handle);
         }
+    } catch (const std::exception &e) {
+        emit removed(id, false, QString::fromUtf8(e.what()));
+        return;
     } catch (...) {
+        emit removed(id, false, QString());
+        return;
     }
+    impl.forgetHashKeys(task.hashKeys);
     impl.tasks.remove(id);
-    impl.hashToId.remove(hash);
-    if (!hash.isEmpty()) {
-        if (task.handle.is_valid()) {
-            impl.pendingRemovals.insert(hash, id);
-            impl.pendingRemovalAt.insert(hash, QDateTime::currentMSecsSinceEpoch());
-        } else
+    if (!task.spec.infoHash.isEmpty()) {
+        if (handleValid) {
+            impl.pendingRemovals.insert(task.spec.infoHash, id);
+            impl.pendingRemovalAt.insert(task.spec.infoHash, QDateTime::currentMSecsSinceEpoch());
+        } else {
             emit removed(id, true, QString());
+        }
     } else {
         emit removed(id, true, QString());
     }
@@ -1236,19 +1366,32 @@ void TorrentEngine::discardTorrent(const QString &id) {
 #ifdef CASCADE_HAVE_LIBTORRENT
     auto &impl = *m_impl;
     auto it = impl.tasks.find(id);
-    if (it != impl.tasks.end() && impl.session) {
-        const QString hash = it.value().spec.infoHash;
-        try {
-            if (it.value().handle.is_valid()) {
-                it.value().handle.pause();
-                impl.session->remove_torrent(it.value().handle);
-            }
-        } catch (...) {
-        }
-        impl.tasks.remove(id);
-        impl.hashToId.remove(hash);
+    if (it == impl.tasks.end() || !impl.session) {
+        emit discarded(id, true, QString());
+        return;
     }
-    emit discarded(id);
+    const Impl::Task task = it.value();
+    const bool handleValid = task.handle.is_valid();
+    try {
+        if (handleValid) {
+            task.handle.pause();
+            impl.session->remove_torrent(task.handle);
+        }
+    } catch (const std::exception &e) {
+        emit discarded(id, false, QString::fromUtf8(e.what()));
+        return;
+    } catch (...) {
+        emit discarded(id, false, QString());
+        return;
+    }
+    impl.forgetHashKeys(task.hashKeys);
+    impl.tasks.remove(id);
+    if (!task.spec.infoHash.isEmpty() && handleValid) {
+        impl.pendingDiscards.insert(task.spec.infoHash, id);
+        impl.pendingDiscardAt.insert(task.spec.infoHash, QDateTime::currentMSecsSinceEpoch());
+    } else {
+        emit discarded(id, true, QString());
+    }
 #else
     Q_UNUSED(id);
 #endif
@@ -1318,6 +1461,16 @@ void TorrentEngine::stopSeeding(const QString &id) {
     auto &impl = *m_impl;
     auto it = impl.tasks.find(id);
     if (it == impl.tasks.end())
+        return;
+    bool canStop = it.value().seeding;
+    if (!canStop && it.value().handle.is_valid()) {
+        try {
+            const auto status = it.value().handle.status();
+            canStop = status.is_finished || status.is_seeding;
+        } catch (...) {
+        }
+    }
+    if (!canStop)
         return;
     completeTask(id);
 #else
@@ -1503,10 +1656,28 @@ void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused
         return;
     }
     state.paused = (startPaused || state.spec.startPaused);
-    const QString hash = state.spec.infoHash.isEmpty() ? hashHex(state.handle.info_hashes()) : state.spec.infoHash;
-    state.spec.infoHash = hash;
-    if (!hash.isEmpty())
-        impl.hashToId.insert(hash, task.id);
+    const QStringList keys = hashKeyList(state.handle.info_hashes());
+    state.hashKeys = keys;
+    QString hash = hashHex(state.handle.info_hashes());
+    if (hash.isEmpty())
+        hash = state.spec.infoHash;
+    if (!hash.isEmpty()) {
+        state.spec.infoHash = hash;
+        if (!state.hashKeys.contains(hash))
+            state.hashKeys << hash;
+    }
+    for (const QString &key : state.hashKeys) {
+        if (impl.hashToId.contains(key) && impl.hashToId.value(key) != task.id) {
+            try {
+                impl.session->remove_torrent(state.handle);
+            } catch (...) {
+            }
+            emit failed(task.id, QStringLiteral("duplicate_torrent"), QString());
+            return;
+        }
+    }
+    for (const QString &key : state.hashKeys)
+        impl.hashToId.insert(key, task.id);
     impl.tasks.insert(task.id, state);
 }
 
@@ -1565,7 +1736,7 @@ void TorrentEngine::completeTask(const QString &id) {
         }
     }
     impl.tasks.remove(id);
-    impl.hashToId.remove(task.spec.infoHash);
+    impl.forgetHashKeys(task.hashKeys);
     emit completed(id, received, size > 0 ? size : received, uploaded, downloaded, seedSeconds);
 }
 

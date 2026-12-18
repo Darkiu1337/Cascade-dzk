@@ -121,7 +121,7 @@ is given). Prints a JSON result with
 and per-item
 .B errors
 (``code`` and ``message``) when a reply is available. Torrent failures use
-codes such as ``unsupported``, ``invalid_magnet``, ``unreadable_torrent``,
+codes such as ``unsupported``, ``invalid_link``, ``invalid_magnet``, ``unreadable_torrent``,
 ``torrent_too_large``, ``too_many_files``, ``invalid_torrent_path``,
 ``path_conflict`` and ``duplicate_torrent``.
 .TP
@@ -192,7 +192,7 @@ downloads, and shown in the window.
 .SH DESKTOP INTEGRATION
 The installed desktop entry declares
 \fBapplication/x-bittorrent\fR and \fBx-scheme-handler/magnet\fR so
-.torrent files and magnet links can open in Cascade. Installers refresh the
+\&.torrent files and magnet links can open in Cascade. Installers refresh the
 desktop database with
 .BR update-desktop-database (1)
 when available. The main launcher entry and four actions are:

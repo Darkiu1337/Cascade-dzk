@@ -114,6 +114,7 @@ extension only when the browser doesn't update it by itself (not for `normal` / 
 Reply:
 ```json
 { "ok": true, "app": { "name": "Cascade", "version": "1.0.0" }, "protocol": 1,
+  "capabilities": ["queue", "control", "resolveFolder", "diagnostics", "refreshCookies", "torrents"],
   "settings": {
     "captureEnabled": true,
     "extensions": ["ZIP", "ISO", "R0*", "…"],
@@ -124,7 +125,9 @@ Reply:
     "showVideoButton": true,
     "videoSites": ["youtube.com", "vimeo.com", "…"] } }
 ```
-All `settings` fields are optional (missing → extension defaults, see `src/shared/settings.ts`).
+`capabilities` lists optional app features; `torrents` appears only when Cascade
+was built with BitTorrent support. All `settings` fields are optional (missing →
+extension defaults, see `src/shared/settings.ts`).
 `extensions`: upper-case, no dot, `*`/`?` wildcards. `mimeTypes`: entries ending in `/`, `-` or
 `*` are prefixes, others exact. `minSize`: bytes, 0 = none. `excludedSites`: `host` (incl.
 subdomains), `*.host`, or a URL glob. `bypassKey`: `alt|shift|ctrl|meta|none`. The extension
@@ -150,7 +153,9 @@ to the app's).
   "source": "capture" }                     // "capture" (intercepted) | "contextMenu" (Download with Cascade)
 ```
 Reply: `{ "ok": true, "accepted": true, "downloadId": "…" }`. `accepted: false` → for
-`capture` the browser keeps the download itself. Any error → also fail-open.
+`capture` the browser keeps the download itself. Any error → also fail-open. When
+`accepted` is false, an optional `error: { code, message }` explains the refusal
+(for example `unsupported` for a magnet on a build without torrent support).
 
 ### `batch`
 "Download all links / images / videos / selection links" (context menu or popup).
@@ -162,8 +167,11 @@ Reply: `{ "ok": true, "accepted": true, "downloadId": "…" }`. `accepted: false
                "text": "link text / alt text", "cookies": "session=abc" } ],
   "userAgent": "…", "incognito": false }
 ```
-Items are de-duplicated, http(s)/ftp only, collected from all frames (`selection`: only the
-clicked frame; includes plain-text URLs in the selection). `filename`/`text` are optional.
+Items are de-duplicated and collected from all frames (`selection`: only the
+clicked frame; includes plain-text URLs in the selection). Links and selection
+include explicit `magnet:` links only when the app reports the `torrents`
+capability; otherwise they are filtered out and a toast explains why. Everywhere
+else only http(s)/ftp URLs are kept. `filename`/`text` are optional.
 Expected UX: a selection dialog with filters. Reply: `{ "ok": true, "accepted": true, "count": 12 }`.
 
 ### `probeVideo`
@@ -254,7 +262,9 @@ This extension is adapted from the Prism download manager browser extension,
 <https://github.com/FortoGraphy/prism-download-manager>, MIT licensed. The original license is
 kept verbatim in [`LICENSE.prism`](LICENSE.prism). Cascade-specific changes are the branding,
 native host name (`dev.cascade.host`), Gecko id, storage key, keys/ID, build artifact names, and
-removal of the Playwright e2e harness. The v1 wire protocol is unchanged.
+removal of the Playwright e2e harness. The v1 wire protocol stays backward
+compatible: `capabilities` lists optional features such as `torrents`, and a
+declined `download` reply may carry an optional `error` object.
 
 ## Limitations
 
@@ -268,7 +278,8 @@ removal of the Playwright e2e harness. The v1 wire protocol is unchanged.
 ## Torrent handoff
 
 When the app reports the `torrents` capability, "Download with Cascade" also
-accepts explicit `magnet:` links from the context menu and link collection.
-Automatic download capture never takes over magnets; if the capability is
-denied, the extension shows "Torrent support isn't available in this build."
-without calling the app.
+accepts explicit `magnet:` links from the context menu and link collection
+(including selection links and dropped text via context-menu handoff). Automatic
+download capture never takes over magnets. If the capability is denied, the
+extension filters magnets from links/selection, shows "Torrent support isn't
+available in this build." and does not send them to the app.

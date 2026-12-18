@@ -303,6 +303,8 @@ private:
         QString pageUrl;
         QString archiveId;
         QString torrentInfoHash;
+        QString torrentHashV1;
+        QString torrentHashV2;
         QString torrentPath;
         QJsonArray torrentFiles;
         qint64 torrentUploaded = 0;
@@ -351,14 +353,18 @@ private:
     bool validateTorrentSaveDir(const QString &saveDir) const;
     bool validateTorrentManifestPaths(const QString &saveDir, const QJsonArray &files) const;
     bool torrentRootCollides(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
-    bool canOverwriteTorrentRoot(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
+    bool hashMatchesRecord(const Record &existing, const QString &hashV1, const QString &hashV2,
+                           const QString &primary) const;
+    bool canOverwriteTorrentRoot(const QString &saveDir, const QString &rootName, const QJsonArray &files,
+                                 const QString &ignoreId = {}) const;
     QJsonArray rewriteTorrentRoot(const QJsonArray &files, const QString &oldRoot, const QString &newRoot) const;
     QString uniqueTorrentRoot(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
     void removeTorrentManifestFiles(const QString &saveDir, const QJsonArray &files, bool pruneDirectories) const;
     void removeTorrentPrivateFiles(const QString &id, const QString &torrentPath) const;
     void confirmTorrentRemoval(const QString &id, bool removeFiles);
-    void handleTorrentMetadata(const QString &id, const QString &infoHash, const QString &rootName,
-                               const QJsonArray &files, qint64 totalSize, const QString &torrentPath);
+    void handleTorrentMetadata(const QString &id, const QString &infoHash, const QString &hashV1,
+                               const QString &hashV2, const QString &rootName, const QJsonArray &files,
+                               qint64 totalSize, const QString &torrentPath);
     bool applyTorrentCollisionResolution(const QString &id, const QString &action, const QString &customName);
     void dispatchTorrentStart(Record &record);
     void dispatchTorrentRestore(const QString &id);

@@ -64,6 +64,21 @@ void PortalDirectoryPicker::closePending() {
         QString::fromLatin1(kRequestIface), QStringLiteral("Close")));
 }
 
+QVariant PortalDirectoryPicker::torrentFileFilters() {
+    QVariantList glob;
+    glob << QVariant::fromValue(static_cast<uint>(0)) << QVariant(QStringLiteral("*.torrent"));
+    QVariantList mime;
+    mime << QVariant::fromValue(static_cast<uint>(1)) << QVariant(QStringLiteral("application/x-bittorrent"));
+    QVariantList patterns;
+    patterns.append(QVariant::fromValue(glob));
+    patterns.append(QVariant::fromValue(mime));
+    QVariantList filter;
+    filter << QVariant(QStringLiteral("Torrent files")) << QVariant::fromValue(patterns);
+    QVariantList filters;
+    filters.append(QVariant::fromValue(filter));
+    return QVariant::fromValue(filters);
+}
+
 void PortalDirectoryPicker::chooseFolder(const QString &current) {
     openChooser(true, tr("Choose folder"), tr("Choose download folder"), current, false);
 }
@@ -121,15 +136,7 @@ void PortalDirectoryPicker::openChooser(bool directory, const QString &acceptLab
         if (base.isEmpty() || !QDir(base).exists())
             base = QDir::homePath();
         options.insert(QStringLiteral("current_folder"), portalPathBytes(base));
-        QVariantList patterns;
-        patterns.append(QVariantList{0u, QStringLiteral("*.torrent")});
-        patterns.append(QVariantList{1u, QStringLiteral("application/x-bittorrent")});
-        QVariantList filter;
-        filter.append(QStringLiteral("Torrent files"));
-        filter.append(QVariantList{patterns});
-        QVariantList filters;
-        filters.append(QVariantList{filter});
-        options.insert(QStringLiteral("filters"), filters);
+        options.insert(QStringLiteral("filters"), torrentFileFilters());
     }
 
     QDBusInterface portal(QString::fromLatin1(kPortalService), QString::fromLatin1(kPortalPath),

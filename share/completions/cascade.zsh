@@ -41,7 +41,7 @@ _cascade() {
             ;;
         args)
             case "$words[1]" in
-                add|batch)
+                add)
                     _arguments \
                         '--paused[Add the new downloads paused]' \
                         '--no-start[Add the new downloads paused]' \
@@ -52,6 +52,18 @@ _cascade() {
                         '--help[Show help]' \
                         '-h[Show help]' \
                         '*:url, magnet or .torrent:_files'
+                    ;;
+                batch)
+                    _arguments \
+                        '--paused[Add the new downloads paused]' \
+                        '--no-start[Add the new downloads paused]' \
+                        '--dir=[Destination directory]:directory:_files -/' \
+                        '--connections=[Number of connections]:connections:' \
+                        '--show[Show the window after adding]' \
+                        '--json[Print JSON output]' \
+                        '--help[Show help]' \
+                        '-h[Show help]' \
+                        '*:url or magnet:'
                     ;;
                 list|status)
                     _arguments \

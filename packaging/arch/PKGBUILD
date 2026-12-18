@@ -21,6 +21,10 @@ post_upgrade() {
   update-desktop-database -q usr/share/applications 2>/dev/null || true
 }
 
+post_remove() {
+  update-desktop-database -q usr/share/applications 2>/dev/null || true
+}
+
 # Place a release archive with a top-level cascade-$pkgver/ directory next to
 # this PKGBUILD (see packaging/README.md). Replace the checksum with the
 # output of `sha256sum cascade-$pkgver.tar.gz`, or run `updpkgsums`.

@@ -214,6 +214,11 @@ if [ "$mode" = "uninstall" ]; then
     remove_file "$share_root/fish/vendor_completions.d/cascade.fish"
   done
   remove_file "$autostart_file"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    for share_root in "${share_roots[@]}"; do
+      update-desktop-database "$share_root/applications" >/dev/null 2>&1 || true
+    done
+  fi
 
   if [ -d "$extension_dir" ] || [ -L "$extension_dir" ]; then
     case "$extension_dir" in

@@ -62,7 +62,9 @@ Item {
     property bool itFilesSelectable: false
     property bool itRemoving: false
     property var itTorrentFiles: []
+    property var itTorrentFileProgress: []
     property string fileSelectionError: ""
+    property int selectionSyncTick: 0
 
     function sameNumbers(a, b) {
         if (a.length !== b.length)
@@ -82,8 +84,7 @@ Item {
             if (!x || !y)
                 return false
             if (x.index !== y.index || x.path !== y.path || x.size !== y.size
-                    || Boolean(x.selected) !== Boolean(y.selected)
-                    || Math.abs((x.progress || 0) - (y.progress || 0)) > 0.0001)
+                    || Boolean(x.selected) !== Boolean(y.selected))
                 return false
         }
         return true
@@ -197,6 +198,11 @@ Item {
         if (itRemoving !== vRemoving) itRemoving = vRemoving
         const vTorrentFiles = it.torrentFiles || emptyList
         if (!sameTorrentFiles(itTorrentFiles, vTorrentFiles)) itTorrentFiles = vTorrentFiles
+        const vFileProgress = []
+        for (let i = 0; i < vTorrentFiles.length; ++i)
+            vFileProgress.push(vTorrentFiles[i] && vTorrentFiles[i].progress !== undefined
+                               ? vTorrentFiles[i].progress : 0)
+        if (!sameNumbers(itTorrentFileProgress, vFileProgress)) itTorrentFileProgress = vFileProgress
     }
     onItemChanged: syncItem()
     Component.onCompleted: syncItem()
@@ -237,6 +243,7 @@ Item {
         }
         if (next.length === 0) {
             fileSelectionError = qsTr("Keep at least one file selected.")
+            selectionSyncTick++
             return
         }
         fileSelectionError = ""
@@ -252,6 +259,7 @@ Item {
         }
         if (next.length === 0) {
             fileSelectionError = qsTr("Keep at least one file selected.")
+            selectionSyncTick++
             return
         }
         fileSelectionError = ""
@@ -412,6 +420,7 @@ Item {
                         }
                         AppButton {
                             visible: root.failed
+                            enabled: !root.itRemoving
                             text: qsTr("Try again")
                             small: true
                             primary: true
@@ -848,7 +857,7 @@ Item {
                                 CheckBox {
                                     id: masterBox
                                     tristate: true
-                                    checkState: root.masterFileCheckState
+                                    checkState: { root.selectionSyncTick; return root.masterFileCheckState }
                                     enabled: root.itFilesSelectable
                                     padding: 0
                                     activeFocusOnTab: true
@@ -909,7 +918,7 @@ Item {
                                             spacing: 4
 
                                             CheckBox {
-                                                checked: Boolean(fileRow.modelData.selected)
+                                                checked: { root.selectionSyncTick; return Boolean(fileRow.modelData.selected) }
                                                 enabled: root.itFilesSelectable
                                                 padding: 0
                                                 activeFocusOnTab: true
@@ -939,13 +948,13 @@ Item {
                                                     AppProgressBar {
                                                         Layout.fillWidth: true
                                                         Layout.preferredHeight: 4
-                                                        value: fileRow.modelData.progress || 0
+                                                        value: root.itTorrentFileProgress[fileRow.index] || 0
                                                         barColor: fileRow.modelData.selected ? theme.accent : theme.muted
                                                     }
                                                     Label {
                                                         Layout.preferredWidth: 34
                                                         horizontalAlignment: Text.AlignRight
-                                                        text: Format.percent(fileRow.modelData.progress || 0)
+                                                        text: Format.percent(root.itTorrentFileProgress[fileRow.index] || 0)
                                                         color: theme.muted
                                                         font.pixelSize: Math.max(9, theme.textSize - 3)
                                                     }
@@ -1112,6 +1121,7 @@ Item {
                             }
                             AppButton {
                                 visible: !Boolean(root.itExtracted)
+                                enabled: !root.itRemoving
                                 text: qsTr("Extract")
                                 small: true
                                 primary: true

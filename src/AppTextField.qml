@@ -36,6 +36,7 @@ TextField {
     // TextField clips its text to its own content rect; clipping the item too
     // would cut the background border on fractional-pixel layouts.
     clip: false
+    opacity: enabled ? 1.0 : 0.55
     focusPolicy: Qt.StrongFocus
     activeFocusOnTab: true
 

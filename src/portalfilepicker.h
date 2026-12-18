@@ -2,6 +2,7 @@
 
 #include <QDBusServiceWatcher>
 #include <QObject>
+#include <QVariant>
 #include <QUrl>
 
 // The folder chooser through xdg-desktop-portal (FileChooser.OpenFile with
@@ -15,6 +16,7 @@ public:
 
     Q_INVOKABLE void chooseFolder(const QString &current = {});
     Q_INVOKABLE void chooseTorrentFile(const QString &current = {});
+    static QVariant torrentFileFilters();
 
 signals:
     void folderChosen(const QUrl &folder);

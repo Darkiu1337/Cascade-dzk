@@ -31,6 +31,7 @@ vi.mock('../src/background/state', () => ({
 (globalThis as unknown as { browser?: unknown }).browser = undefined;
 
 const { handleMenuClick } = await import('../src/background/menus');
+const { collectInPage } = await import('../src/background/collect');
 const { decideCapture, isExplicitTorrentHandoff, isHandoffUrl } = await import('../src/shared/rules');
 const { DEFAULT_SETTINGS } = await import('../src/shared/settings');
 
@@ -59,6 +60,37 @@ describe('explicit torrent handoff', () => {
         bypass: false,
       }).capture,
     ).toBe(false);
+  });
+
+  it('keeps collectInPage self-contained when injected into the page', () => {
+    const anchors = [
+      { href: 'https://example.com/file.zip', textContent: 'zip', getAttribute: () => null },
+      { href: magnet, textContent: 'magnet', getAttribute: () => null },
+    ];
+    const oldDoc = (globalThis as { document?: unknown }).document;
+    const oldWin = (globalThis as { window?: unknown }).window;
+    const oldLoc = (globalThis as { location?: unknown }).location;
+    (globalThis as { document?: unknown }).document = {
+      baseURI: 'https://example.com/page',
+      querySelectorAll: (selector: string) =>
+        selector.includes('a[href]') ? anchors : [],
+    };
+    (globalThis as { window?: unknown }).window = { getSelection: () => null };
+    (globalThis as { location?: unknown }).location = { href: 'https://example.com/page' };
+    try {
+      const fn = new Function('return (' + collectInPage.toString() + ')')() as (mode: string) => {
+        pageUrl: string;
+        items: Array<{ url: string; kind: string }>;
+      };
+      const result = fn('links');
+      const urls = result.items.map((item) => item.url);
+      expect(urls).toContain('https://example.com/file.zip');
+      expect(urls).toContain(magnet);
+    } finally {
+      (globalThis as { document?: unknown }).document = oldDoc;
+      (globalThis as { window?: unknown }).window = oldWin;
+      (globalThis as { location?: unknown }).location = oldLoc;
+    }
   });
 
   it('shows the unified message without calling the app when the capability is denied', async () => {

@@ -7,7 +7,9 @@
 #include <QLocalSocket>
 #include <QProcess>
 #include <QSqlDatabase>
+#include <QtMath>
 #include <QSqlQuery>
+#include <QSqlError>
 #include <QUrl>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -269,7 +271,10 @@ struct TorrentFixture {
     QString seedDir;
     QString torrentPath;
     QString infoHash;
+    QString hashV1;
+    QString hashV2;
     QString magnet;
+    QString magnetV2;
 };
 
 QString v1Hex(const lt::info_hash_t &hashes) {
@@ -304,10 +309,20 @@ TorrentFixture makeTorrentFixture(const QString &workDir, const QString &rootNam
         torrentFile.close();
     }
     lt::torrent_info info(fixture.torrentPath.toStdString());
-    fixture.infoHash = v1Hex(info.info_hashes());
+    fixture.hashV1 = v1Hex(info.info_hashes());
+    fixture.hashV2 = info.info_hashes().has_v2()
+                         ? QString::fromLatin1(QByteArray(info.info_hashes().v2.data(), 32).toHex())
+                         : QString();
+    fixture.infoHash = fixture.hashV1;
     fixture.magnet = QStringLiteral("magnet:?xt=urn:btih:%1&dn=%2&tr=%3")
                          .arg(fixture.infoHash, QString::fromLatin1(QUrl::toPercentEncoding(rootName)),
                               QString::fromLatin1(QUrl::toPercentEncoding(announceUrl)));
+    if (!fixture.hashV2.isEmpty()) {
+        fixture.magnetV2 = QStringLiteral("magnet:?xt=urn:btmh:1220%1&dn=%2&tr=%3")
+                               .arg(fixture.hashV2,
+                                    QString::fromLatin1(QUrl::toPercentEncoding(rootName)),
+                                    QString::fromLatin1(QUrl::toPercentEncoding(announceUrl)));
+    }
     return fixture;
 }
 
@@ -1281,6 +1296,22 @@ private slots:
         QMetaObject::invokeMethod(prompt, "dismiss");
         QTRY_VERIFY(!prompt->isVisible());
 
+        const QVariantList filterList = PortalDirectoryPicker::torrentFileFilters().toList();
+        QCOMPARE(filterList.size(), 1);
+        const QVariantList filter = filterList.at(0).toList();
+        QCOMPARE(filter.size(), 2);
+        QCOMPARE(filter.at(0).toString(), QStringLiteral("Torrent files"));
+        const QVariantList patterns = filter.at(1).toList();
+        QCOMPARE(patterns.size(), 2);
+        const QVariantList glob = patterns.at(0).toList();
+        QCOMPARE(glob.size(), 2);
+        QCOMPARE(glob.at(0).toUInt(), 0u);
+        QCOMPARE(glob.at(1).toString(), QStringLiteral("*.torrent"));
+        const QVariantList mime = patterns.at(1).toList();
+        QCOMPARE(mime.size(), 2);
+        QCOMPARE(mime.at(0).toUInt(), 1u);
+        QCOMPARE(mime.at(1).toString(), QStringLiteral("application/x-bittorrent"));
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
         qunsetenv("CASCADE_DATA_DIR");
@@ -1416,6 +1447,22 @@ private slots:
         QCOMPARE(prompt->property("canOverwriteTorrent").toBool(), false);
         QMetaObject::invokeMethod(prompt, "chooseIgnore");
         QTRY_VERIFY(!prompt->isVisible());
+
+        const QVariantList filterList = PortalDirectoryPicker::torrentFileFilters().toList();
+        QCOMPARE(filterList.size(), 1);
+        const QVariantList filter = filterList.at(0).toList();
+        QCOMPARE(filter.size(), 2);
+        QCOMPARE(filter.at(0).toString(), QStringLiteral("Torrent files"));
+        const QVariantList patterns = filter.at(1).toList();
+        QCOMPARE(patterns.size(), 2);
+        const QVariantList glob = patterns.at(0).toList();
+        QCOMPARE(glob.size(), 2);
+        QCOMPARE(glob.at(0).toUInt(), 0u);
+        QCOMPARE(glob.at(1).toString(), QStringLiteral("*.torrent"));
+        const QVariantList mime = patterns.at(1).toList();
+        QCOMPARE(mime.size(), 2);
+        QCOMPARE(mime.at(0).toUInt(), 1u);
+        QCOMPARE(mime.at(1).toString(), QStringLiteral("application/x-bittorrent"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
@@ -1896,6 +1943,25 @@ private slots:
         QCOMPARE(magnetA.readAll(), payloadA);
         QVERIFY(QFileInfo::exists(TorrentEngine::privateDirectory() + QLatin1Char('/') + magnetId
                                   + QStringLiteral(".torrent")));
+        backend.removeDownload(magnetId, false);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowForDownload(magnetId) < 0, 5000);
+        if (!fixture.magnetV2.isEmpty()) {
+            const QString v2Save = data.path() + QStringLiteral("/magnet-v2");
+            const QVariantMap v2Fields{{QStringLiteral("url"), fixture.magnetV2},
+                                       {QStringLiteral("saveDir"), v2Save},
+                                       {QStringLiteral("source"), QStringLiteral("manual")}};
+            const QVariantMap v2Added = backend.addDownloadChecked(v2Fields);
+            const QString v2Id = v2Added.value(QStringLiteral("id")).toString();
+            QVERIFY2(!v2Id.isEmpty(), qPrintable(v2Added.value(QStringLiteral("errorMessage")).toString()));
+            auto v2Status = [&] {
+                const int r = backend.rowForDownload(v2Id);
+                return r < 0 ? QString() : backend.data(backend.index(r), Backend::StatusRole).toString();
+            };
+            QTRY_COMPARE_WITH_TIMEOUT(v2Status(), QStringLiteral("completed"), 15000);
+            QFile v2File(v2Save + QStringLiteral("/bundle/a.bin"));
+            QVERIFY(v2File.open(QIODevice::ReadOnly));
+            QCOMPARE(v2File.readAll(), payloadA);
+        }
         qunsetenv("CASCADE_DATA_DIR");
         qunsetenv("CASCADE_CONFIG_DIR");
 #else
@@ -2112,6 +2178,29 @@ private slots:
         QVERIFY(renamedNew.open(QIODevice::ReadOnly));
         QCOMPARE(renamedNew.readAll(), QByteArray(4 * 1024, 'R'));
 
+        const TorrentFixture recordFix = makeTorrentFixture(work.path(), QStringLiteral("recorddir"),
+            {{QStringLiteral("recorddir/one.txt"), QByteArray(2 * 1024, '1')},
+             {QStringLiteral("recorddir/two.txt"), QByteArray(2 * 1024, '2')}}, announce);
+        const QString recordSave = data.path() + QStringLiteral("/record-save");
+        QVERIFY(QDir().mkpath(recordSave + QStringLiteral("/recorddir")));
+        QVERIFY(write(recordSave + QStringLiteral("/recorddir/one.txt"), "old-one"));
+        const QString existingHttp = backend.addDownload({
+            {QStringLiteral("url"), QStringLiteral("https://example.com/one.txt")},
+            {QStringLiteral("saveDir"), recordSave + QStringLiteral("/recorddir")},
+            {QStringLiteral("fileName"), QStringLiteral("one.txt")},
+            {QStringLiteral("source"), QStringLiteral("batch")},
+            {QStringLiteral("start"), false}});
+        QVERIFY(!existingHttp.isEmpty());
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("overwrite"));
+        const QVariantMap relatedAdd = backend.addDownloadChecked({
+            {QStringLiteral("url"), recordFix.torrentPath},
+            {QStringLiteral("saveDir"), recordSave},
+            {QStringLiteral("source"), QStringLiteral("manual")}});
+        QCOMPARE(relatedAdd.value(QStringLiteral("errorCode")).toString(), QStringLiteral("path_conflict"));
+        QFile relatedFile(recordSave + QStringLiteral("/recorddir/one.txt"));
+        QVERIFY(relatedFile.open(QIODevice::ReadOnly));
+        QCOMPARE(relatedFile.readAll(), QByteArray("old-one"));
+
         const TorrentFixture skipFix = makeTorrentFixture(work.path(), QStringLiteral("skip.bin"),
             {{QStringLiteral("skip.bin"), QByteArray(4 * 1024, 'S')}}, announce);
         const QString skipSave = data.path() + QStringLiteral("/skip-save");
@@ -2207,6 +2296,14 @@ private slots:
             QCOMPARE(defaults.value(QStringLiteral("torrentUpnp")).toBool(), false);
             QCOMPARE(defaults.value(QStringLiteral("torrentNatPmp")).toBool(), false);
             QCOMPARE(defaults.value(QStringLiteral("torrentUploadLimit")).toLongLong(), 0);
+            backend.setSetting(QStringLiteral("torrentSeedRatio"), -5.0);
+            QCOMPARE(backend.settings().value(QStringLiteral("torrentSeedRatio")).toDouble(), 1.0);
+            backend.setSetting(QStringLiteral("torrentSeedMinutes"), 0);
+            QCOMPARE(backend.settings().value(QStringLiteral("torrentSeedMinutes")).toInt(), 60);
+            backend.setSetting(QStringLiteral("torrentUploadLimit"), -100);
+            QCOMPARE(backend.settings().value(QStringLiteral("torrentUploadLimit")).toLongLong(), 0);
+            backend.setSetting(QStringLiteral("torrentSeedMode"), QStringLiteral("bogus"));
+            QCOMPARE(backend.settings().value(QStringLiteral("torrentSeedMode")).toString(), QStringLiteral("off"));
             backend.setSetting(QStringLiteral("proxyMode"), QStringLiteral("none"));
             backend.setSetting(QStringLiteral("torrentDht"), false);
             backend.setSetting(QStringLiteral("torrentPeX"), false);
@@ -2226,6 +2323,12 @@ private slots:
             QCOMPARE(backend.detail().value(QStringLiteral("torrentPayloadComplete")).toBool(), true);
             QCOMPARE(backend.detail().value(QStringLiteral("torrentFilesSelectable")).toBool(), false);
             QVERIFY(!backend.setTorrentFileSelection(id, QVariantList{0}));
+            backend.toggleDownload(id);
+            QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("paused"), 5000);
+            QCOMPARE(backend.detail().value(QStringLiteral("torrentPrevStatus")).toString(),
+                     QStringLiteral("seeding"));
+            backend.toggleDownload(id);
+            QTRY_COMPARE_WITH_TIMEOUT(status(id), QStringLiteral("seeding"), 8000);
             QVERIFY(QFileInfo::exists(TorrentEngine::privateDirectory() + QLatin1Char('/') + id
                                       + QStringLiteral(".torrent")));
             backend.pauseQueue();
@@ -2434,6 +2537,28 @@ private slots:
         QCOMPARE(httpSnap.value(QStringLiteral("proxyType")).toInt(),
                  static_cast<int>(lt::settings_pack::http));
         QCOMPARE(httpSnap.value(QStringLiteral("proxyHost")).toString(), QStringLiteral("proxy.local"));
+        QTcpServer freeProbe;
+        QVERIFY(freeProbe.listen(QHostAddress::LocalHost, 0));
+        const int freePort = freeProbe.serverPort();
+        freeProbe.close();
+        QSignalSpy portSpy(&engine, &TorrentEngine::listenPortResult);
+        engine.changeListenPort(freePort, 11);
+        QCOMPARE(portSpy.count(), 1);
+        QCOMPARE(portSpy.at(0).at(2).toBool(), true);
+        QVERIFY(engine.sessionSnapshot().value(QStringLiteral("listenInterfaces")).toString()
+                    .contains(QString::number(freePort)));
+        QTcpServer occupied;
+        QVERIFY(occupied.listen(QHostAddress::LocalHost, 0));
+        const int occupiedPort = occupied.serverPort();
+        engine.changeListenPort(occupiedPort, 12);
+        QCOMPARE(portSpy.count(), 2);
+        QCOMPARE(portSpy.at(1).at(2).toBool(), false);
+        QVERIFY(engine.sessionSnapshot().value(QStringLiteral("listenInterfaces")).toString()
+                    .contains(QString::number(freePort)));
+        occupied.close();
+        engine.setProxy(QVariantMap{{QStringLiteral("type"), QStringLiteral("none")}});
+        QVERIFY(engine.sessionSnapshot().value(QStringLiteral("listenInterfaces")).toString()
+                    .contains(QString::number(freePort)));
         engine.setGlobalDownloadLimit(0);
         engine.setUploadLimit(0);
         QCOMPARE(engine.sessionSnapshot().value(QStringLiteral("sessionDownloadLimit")).toInt(), 0);
@@ -2616,6 +2741,24 @@ private slots:
         if (backend.torrentsAvailable()) {
             QObject *torrentPage = settings->findChild<QObject *>("torrentPage");
             QVERIFY(torrentPage != nullptr);
+            QVariant parsed;
+            QVERIFY(QMetaObject::invokeMethod(settings, "parsePositiveDecimal",
+                                              Q_RETURN_ARG(QVariant, parsed), Q_ARG(QVariant, QStringLiteral("1,5"))));
+            QCOMPARE(parsed.toDouble(), 1.5);
+            QVERIFY(QMetaObject::invokeMethod(settings, "parsePositiveDecimal",
+                                              Q_RETURN_ARG(QVariant, parsed), Q_ARG(QVariant, QStringLiteral("1abc"))));
+            QVERIFY(qIsNaN(parsed.toDouble()));
+            QVERIFY(QMetaObject::invokeMethod(settings, "parseNonNegativeInt",
+                                              Q_RETURN_ARG(QVariant, parsed), Q_ARG(QVariant, QStringLiteral("0"))));
+            QCOMPARE(parsed.toInt(), 0);
+            QVERIFY(QMetaObject::invokeMethod(settings, "parseNonNegativeInt",
+                                              Q_RETURN_ARG(QVariant, parsed), Q_ARG(QVariant, QStringLiteral("-1"))));
+            QVERIFY(qIsNaN(parsed.toDouble()));
+            settings->setProperty("torrentRatioError", QStringLiteral("stale"));
+            settings->setProperty("ratioDraft", QStringLiteral("bad"));
+            QMetaObject::invokeMethod(settings, "openPage", Q_ARG(QVariant, QStringLiteral("settings")));
+            QTRY_COMPARE(settings->property("torrentRatioError").toString(), QString());
+            QCOMPARE(settings->property("ratioDraft").toString(), QStringLiteral("1"));
         }
         QMetaObject::invokeMethod(settings, "close");
 
@@ -2632,8 +2775,144 @@ private slots:
         QMetaObject::invokeMethod(add, "close");
         QTRY_VERIFY(!add->property("visible").toBool());
 
+        const QVariantList filterList = PortalDirectoryPicker::torrentFileFilters().toList();
+        QCOMPARE(filterList.size(), 1);
+        const QVariantList filter = filterList.at(0).toList();
+        QCOMPARE(filter.size(), 2);
+        QCOMPARE(filter.at(0).toString(), QStringLiteral("Torrent files"));
+        const QVariantList patterns = filter.at(1).toList();
+        QCOMPARE(patterns.size(), 2);
+        const QVariantList glob = patterns.at(0).toList();
+        QCOMPARE(glob.size(), 2);
+        QCOMPARE(glob.at(0).toUInt(), 0u);
+        QCOMPARE(glob.at(1).toString(), QStringLiteral("*.torrent"));
+        const QVariantList mime = patterns.at(1).toList();
+        QCOMPARE(mime.size(), 2);
+        QCOMPARE(mime.at(0).toUInt(), 1u);
+        QCOMPARE(mime.at(1).toString(), QStringLiteral("application/x-bittorrent"));
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+    }
+
+    void torrentMagnetCollisionSkipPreservesExisting() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+        QTemporaryDir data, config, work;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        QTcpServer tracker;
+        auto trackerPort = startLocalTracker(&tracker);
+        QVERIFY(trackerPort);
+        const QString announce = QStringLiteral("http://127.0.0.1:%1/announce").arg(tracker.serverPort());
+        const TorrentFixture fixture = makeTorrentFixture(work.path(), QStringLiteral("collide.bin"),
+            {{QStringLiteral("collide.bin"), QByteArray(4 * 1024, 'K')}}, announce);
+        quint16 seederPort = 0;
+        auto seeder = startTorrentSeeder(fixture.torrentPath, fixture.seedDir, &seederPort);
+        *trackerPort = seederPort;
+        Backend backend;
+        backend.setSetting(QStringLiteral("proxyMode"), QStringLiteral("none"));
+        backend.setSetting(QStringLiteral("torrentDht"), false);
+        backend.setSetting(QStringLiteral("torrentPeX"), false);
+        const QString saveDir = data.path() + QStringLiteral("/collide-save");
+        QVERIFY(QDir().mkpath(saveDir));
+        QVERIFY(write(saveDir + QStringLiteral("/collide.bin"), "keep-me"));
+        const QVariantMap fields{{QStringLiteral("url"), fixture.magnet},
+                                 {QStringLiteral("saveDir"), saveDir},
+                                 {QStringLiteral("source"), QStringLiteral("manual")}};
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("skip"));
+        const QVariantMap first = backend.addDownloadChecked(fields);
+        const QString firstId = first.value(QStringLiteral("id")).toString();
+        QVERIFY(!firstId.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowForDownload(firstId) < 0, 8000);
+        QCOMPARE(backend.totalCount(), 0);
+        QFile kept(saveDir + QStringLiteral("/collide.bin"));
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("keep-me"));
+
+        backend.setSetting(QStringLiteral("duplicateAction"), QStringLiteral("ask"));
+        QSignalSpy dupSpy(&backend, &Backend::duplicateDetected);
+        const QVariantMap second = backend.addDownloadChecked(fields);
+        const QString secondId = second.value(QStringLiteral("id")).toString();
+        QVERIFY(!secondId.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(dupSpy.count(), 1, 12000);
+        QVERIFY(backend.resolveDuplicate(QStringLiteral("skip"), {}).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowForDownload(secondId) < 0, 8000);
+        QCOMPARE(backend.totalCount(), 0);
+        QFile keptAgain(saveDir + QStringLiteral("/collide.bin"));
+        QVERIFY(keptAgain.open(QIODevice::ReadOnly));
+        QCOMPARE(keptAgain.readAll(), QByteArray("keep-me"));
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+#else
+        QSKIP("built without libtorrent-rasterbar");
+#endif
+    }
+
+    void torrentSchemaMigrationFromV2() {
+        QTemporaryDir data, config;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        const QString recordId = QStringLiteral("migration-record");
+        {
+            Backend backend;
+            const QString id = backend.addDownload({
+                {QStringLiteral("url"), QStringLiteral("https://example.com/legacy.zip")},
+                {QStringLiteral("saveDir"), data.path()},
+                {QStringLiteral("fileName"), QStringLiteral("legacy.zip")},
+                {QStringLiteral("source"), QStringLiteral("batch")},
+                {QStringLiteral("start"), false}});
+            QVERIFY(!id.isEmpty());
+        }
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("migration-v2"));
+            db.setDatabaseName(data.path() + QStringLiteral("/cascade.db"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            for (const QString &column : {QStringLiteral("info_hash"), QStringLiteral("torrent_path"),
+                                          QStringLiteral("torrent_files"), QStringLiteral("torrent_uploaded"),
+                                          QStringLiteral("torrent_downloaded"), QStringLiteral("torrent_seed_seconds"),
+                                          QStringLiteral("torrent_prev_status"),
+                                          QStringLiteral("torrent_payload_complete"),
+                                          QStringLiteral("info_hash_v1"), QStringLiteral("info_hash_v2")}) {
+                QVERIFY2(query.exec(QStringLiteral("ALTER TABLE downloads DROP COLUMN %1").arg(column)),
+                         qPrintable(query.lastError().text()));
+            }
+            QVERIFY(query.exec(QStringLiteral("PRAGMA user_version = 2")));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("migration-v2"));
+        {
+            Backend reopened;
+            QCOMPARE(reopened.totalCount(), 1);
+            const int row = reopened.rowForDownload(reopened.idAtRow(0));
+            QVERIFY(row >= 0);
+            QCOMPARE(reopened.data(reopened.index(row), Backend::FileNameRole).toString(), QStringLiteral("legacy.zip"));
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("migration-check"));
+            db.setDatabaseName(data.path() + QStringLiteral("/cascade.db"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY(query.exec(QStringLiteral("PRAGMA user_version")));
+            QVERIFY(query.next());
+            QCOMPARE(query.value(0).toInt(), 3);
+            QStringList columns;
+            QVERIFY(query.exec(QStringLiteral("PRAGMA table_info(downloads)")));
+            while (query.next())
+                columns << query.value(1).toString();
+            QVERIFY(columns.contains(QStringLiteral("info_hash")));
+            QVERIFY(columns.contains(QStringLiteral("torrent_hash_v1")) || columns.contains(QStringLiteral("info_hash_v1")));
+            QVERIFY(columns.contains(QStringLiteral("torrent_payload_complete")));
+            db.close();
+            Q_UNUSED(recordId);
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("migration-check"));
+        {
+            Backend reopenedAgain;
+            QCOMPARE(reopenedAgain.totalCount(), 1);
+        }
         qunsetenv("CASCADE_DATA_DIR");
         qunsetenv("CASCADE_CONFIG_DIR");
     }
@@ -2679,6 +2958,22 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        const QVariantList filterList = PortalDirectoryPicker::torrentFileFilters().toList();
+        QCOMPARE(filterList.size(), 1);
+        const QVariantList filter = filterList.at(0).toList();
+        QCOMPARE(filter.size(), 2);
+        QCOMPARE(filter.at(0).toString(), QStringLiteral("Torrent files"));
+        const QVariantList patterns = filter.at(1).toList();
+        QCOMPARE(patterns.size(), 2);
+        const QVariantList glob = patterns.at(0).toList();
+        QCOMPARE(glob.size(), 2);
+        QCOMPARE(glob.at(0).toUInt(), 0u);
+        QCOMPARE(glob.at(1).toString(), QStringLiteral("*.torrent"));
+        const QVariantList mime = patterns.at(1).toList();
+        QCOMPARE(mime.size(), 2);
+        QCOMPARE(mime.at(0).toUInt(), 1u);
+        QCOMPARE(mime.at(1).toString(), QStringLiteral("application/x-bittorrent"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

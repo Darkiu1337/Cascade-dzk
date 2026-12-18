@@ -84,7 +84,7 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 20
         anchors.rightMargin: 16
-        spacing: 12
+        spacing: 10
 
         Rectangle {
             Layout.preferredWidth: 36
@@ -105,7 +105,7 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredWidth: 0
-            Layout.minimumWidth: 96
+            Layout.minimumWidth: 72
             Layout.alignment: Qt.AlignVCenter
             spacing: 3
             Label {
@@ -136,10 +136,11 @@ Item {
                     text: root.removing ? qsTr("Removing…") : (root.failed ? root.error : Format.statusLabel(root.status, root.kind))
                     color: root.failed ? theme.danger
                          : root.active ? Format.statusColor(root.status, theme.colors)
+                         : root.seeding ? theme.success
                          : root.completed ? theme.success
                          : theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 1)
-                    font.weight: (root.active || root.failed) ? Font.Medium : Font.Normal
+                    font.weight: (root.active || root.seeding || root.failed) ? Font.Medium : Font.Normal
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
@@ -162,7 +163,7 @@ Item {
         }
 
         Label {
-            Layout.preferredWidth: 68
+            Layout.preferredWidth: 62
             Layout.alignment: Qt.AlignVCenter
             horizontalAlignment: Text.AlignRight
             text: root.size > 0 ? Format.bytes(root.size) : "—"
@@ -172,7 +173,7 @@ Item {
 
         ColumnLayout {
             Layout.fillWidth: false
-            Layout.preferredWidth: 148
+            Layout.preferredWidth: 128
             Layout.alignment: Qt.AlignVCenter
             spacing: 5
             AppProgressBar {
@@ -206,7 +207,7 @@ Item {
 
         // Speed / ETA / Completed checkmark — perfectly vertically centered
         Item {
-            Layout.preferredWidth: 88
+            Layout.preferredWidth: 86
             Layout.preferredHeight: 32
             Layout.alignment: Qt.AlignVCenter
 
@@ -261,7 +262,7 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignRight
-                    text: "Ratio " + Number(root.torrentRatio || 0).toFixed(2)
+                    text: qsTr("Ratio") + " " + Number(root.torrentRatio || 0).toFixed(2)
                     color: theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 2)
                 }
@@ -270,7 +271,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: false
-            Layout.preferredWidth: 68
+            Layout.preferredWidth: 62
             Layout.alignment: Qt.AlignVCenter
             spacing: 4
             AppIconButton {

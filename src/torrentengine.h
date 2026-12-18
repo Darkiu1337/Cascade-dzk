@@ -64,8 +64,9 @@ public slots:
     QVariantMap sessionSnapshot() const;
 
 signals:
-    void metadataReady(const QString &id, const QString &infoHash, const QString &rootName,
-                       const QJsonArray &files, qint64 totalSize, const QString &torrentPath);
+    void metadataReady(const QString &id, const QString &infoHash, const QString &hashV1,
+                       const QString &hashV2, const QString &rootName, const QJsonArray &files,
+                       qint64 totalSize, const QString &torrentPath);
     void progress(const QString &id, const QVariantMap &stats);
     void stateChanged(const QString &id, const QString &state, const QString &errorCode,
                       const QString &errorMessage);
@@ -73,7 +74,7 @@ signals:
                    qint64 downloaded, qint64 seedSeconds);
     void failed(const QString &id, const QString &errorCode, const QString &errorMessage);
     void removed(const QString &id, bool ok, const QString &error);
-    void discarded(const QString &id);
+    void discarded(const QString &id, bool ok, const QString &error);
     void listenPortResult(int requestId, int port, bool ok, const QString &error);
 
 private:
