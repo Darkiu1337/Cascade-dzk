@@ -108,13 +108,16 @@ Installed files:
 - `/usr/share/man/man1/cascade.1`
 - bash, zsh, and fish completions
 - `/usr/share/licenses/cascade/LICENSE`
-- `/usr/share/cascade/extension/{chromium,firefox}` when npm is available
+- `/usr/share/cascade/extension/{chromium,firefox}` when npm is available,
+  plus `cascade-firefox-signed.xpi` from `extension/signed/`
 
 The native messaging host manifests are written per user at runtime by
 `cascade`'s *Settings → Browser → Repair* action, or at install time by
-`install.sh`. The package does not write into a user's home directory; load
-the packaged extension unpacked from `/usr/share/cascade/extension/chromium`
-or `/usr/share/cascade/extension/firefox/manifest.json`.
+`install.sh`. `install.sh` also enables the unpacked extension in detected
+Chromium-family browsers via their `*-flags.conf` and installs the signed
+Firefox XPI into detected Firefox profiles. The package itself does not write
+into a user's home directory; load the packaged extension unpacked from
+`/usr/share/cascade/extension/chromium` or `/usr/share/cascade/extension/firefox/manifest.json`.
 
 ## Validation
 

@@ -62,5 +62,9 @@ package() {
     install -d "$pkgdir/usr/share/cascade/extension"
     cp -r extension/build/chromium "$pkgdir/usr/share/cascade/extension/chromium"
     cp -r extension/build/firefox "$pkgdir/usr/share/cascade/extension/firefox"
+    if compgen -G "extension/signed/cascade-firefox-*.xpi" >/dev/null; then
+      install -Dm644 "$(printf '%s\n' extension/signed/cascade-firefox-*.xpi | sort -V | tail -n1)" \
+        "$pkgdir/usr/share/cascade/extension/cascade-firefox-signed.xpi"
+    fi
   fi
 }

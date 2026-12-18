@@ -273,7 +273,18 @@ owner-only permissions by the running app and removed on clean exit. Keep
 this file private.
 .TP
 .I $XDG_DATA_HOME/cascade/extension
-Installed copy of the unpacked browser extension.
+Installed copy of the unpacked browser extension and the signed Firefox XPI.
+.TP
+.I $XDG_CONFIG_HOME/<browser>-flags.conf
+Chromium-family browser flags where
+.B install.sh
+appends
+.BR \-\-load\-extension
+so the unpacked extension loads automatically.
+.TP
+.I <firefox-profile>/extensions/cascade@cascade.local.xpi
+Signed Firefox extension copied into each profile listed in
+.IR profiles.ini .
 .TP
 .I $XDG_CONFIG_HOME/<browser>/NativeMessagingHosts/dev.cascade.host.json
 Native messaging manifest for Chromium-family browsers.

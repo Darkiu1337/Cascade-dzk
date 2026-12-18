@@ -69,10 +69,12 @@ Then:
 It installs to `~/.local` (or `PREFIX`), registers the native messaging host
 for Chrome, Chromium, Brave, Edge, Vivaldi and Opera (plus existing Firefox
 profiles), copies the unpacked extension to `~/.local/share/cascade/extension`,
-and adds the launcher entry, icon, AppStream metadata, man page (`man cascade`)
-and bash/zsh/fish shell completions. The CMake install places all of these
-package files; `install.sh` also builds/copies the extension if npm is
-available and writes the browser host manifests.
+enables the extension in detected Chromium-family browsers (through their
+`--load-extension` flags file) and installs the signed Firefox XPI into detected
+Firefox profiles, and adds the launcher entry, icon, AppStream metadata, man
+page (`man cascade`) and bash/zsh/fish shell completions. The CMake install
+places all of these package files; `install.sh` also builds/copies the extension
+if npm is available and writes the browser host manifests.
 
 Installer options:
 
@@ -81,24 +83,40 @@ Installer options:
 | `./install.sh` | Build and install for the current user; does not create an autostart entry (use `--no-autostart` to remove an existing one) |
 | `./install.sh --autostart` | Also create `~/.config/autostart/cascade.desktop` running `<PREFIX>/bin/cascade --background` |
 | `./install.sh --no-autostart` | Remove any existing Cascade autostart entry |
-| `./install.sh --uninstall` | Remove binaries, desktop entry, icon, license, AppStream metadata, man page, completions, extension copy, browser native host manifests and autostart entry. Keeps settings, history and downloads. |
+| `./install.sh --uninstall` | Remove binaries, desktop entry, icon, license, AppStream metadata, man page, completions, extension copy, auto-installed browser extensions, browser native host manifests and autostart entry. Keeps settings, history and downloads. |
 | `./install.sh --uninstall --purge` | Same as `--uninstall`, and also removes `~/.local/share/cascade` and `~/.config/cascade` (history, settings, extension data). Never removes your downloads or download folder. |
 | `./install.sh --help` | Show usage and environment variables |
 
 `PREFIX` controls the installation prefix for binaries and packaged share files
 (desktop entry, icon, man page, completions); the default is `~/.local`.
 `XDG_DATA_HOME` and `XDG_CONFIG_HOME` select the user data/config directories
-for the extension copy, history, settings and browser manifests. Missing
+for the extension copy, history, settings and browser manifests.
+`CASCADE_FIREFOX_XPI` overrides which signed Firefox XPI is installed; by
+default `install.sh` uses the latest file in `extension/signed/`. Missing
 build dependencies are reported with the matching Arch/Omarchy package names.
 
-For the browser extension:
+For the browser extension, `install.sh` configures what it can find:
 
-1. **Chrome / Brave / Edge / Vivaldi / Opera** — open `chrome://extensions`,
-   enable Developer mode, choose *Load unpacked*, and select
-   `~/.local/share/cascade/extension/chromium`.
-2. **Firefox** — open `about:debugging#/runtime/this-firefox`, choose
-   *Load Temporary Add-on*, and select
-   `~/.local/share/cascade/extension/firefox/manifest.json`.
+1. **Chromium-family browsers (Chromium, Brave/Brave Origin, Edge, Vivaldi,
+   Helium, Thorium)** — it appends `--load-extension=<extension_dir>/chromium`
+   to the browser's `~/.config/<browser>-flags.conf`, which is honored by
+   the Arch/Omarchy browser wrappers. Restart the browser to load it.
+2. **Firefox and Firefox-based forks** — it copies the Mozilla-signed XPI
+   `cascade-firefox-signed.xpi` into each profile's `extensions/` directory
+   listed in `profiles.ini` (including profiles under `~/.config/mozilla/firefox`
+   and existing fork roots). Restart Firefox to load it.
+
+Manual fallback if a browser was not detected (for example Google Chrome,
+which ignores `--load-extension`):
+
+- **Chromium / Brave / Edge / Vivaldi / Opera** — open `chrome://extensions`,
+  enable Developer mode, choose *Load unpacked*, and select
+  `~/.local/share/cascade/extension/chromium`.
+- **Firefox** — open `about:debugging#/runtime/this-firefox`, choose
+  *Load Temporary Add-on*, and select
+  `~/.local/share/cascade/extension/firefox/manifest.json`, or open the
+  signed XPI `~/.local/share/cascade/extension/cascade-firefox-signed.xpi` to
+  install it permanently.
 
 Restart the browser once if it was open during installation. *Settings →
 Browser → Repair* rewrites the host manifest if the connection is ever lost.
@@ -179,8 +197,10 @@ The Arch recipe expects a local release archive named
 tagged upstream release tarball URL exists; see `packaging/README.md` for the
 `git archive` command, checksum step and `makepkg -si` instructions. The
 package installs the browser extension under `/usr/share/cascade/extension`
-when built with npm; *Load unpacked* from that folder. `install.sh` remains
-the option that writes native messaging manifests into your home directory.
+when built with npm, including the signed Firefox XPI; *Load unpacked* from that
+folder for Chromium or open the signed XPI for Firefox. `install.sh` remains
+the option that writes native messaging manifests and installs the browser
+extensions into your home directory.
 
 ## Keys
 

@@ -27,9 +27,15 @@ and allows the extension ID above. This repository does not create host registra
 Install for development:
 
 1. Install/start the Cascade app once so the host is registered.
-2. Chromium-family: `chrome://extensions` → Developer mode → *Load unpacked* → `extension/build/chromium`.
-   Firefox: `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on* → `extension/build/firefox/manifest.json`
-   (or install `cascade-firefox.zip` in Developer Edition/Nightly with signing disabled).
+2. Run `./install.sh` from the repository root: it copies the extension to
+   `~/.local/share/cascade/extension`, enables the unpacked Chromium build in
+   detected Chromium-family browsers via their `*-flags.conf`, and copies the
+   signed XPI in `signed/` into detected Firefox profiles.
+3. Manual fallback: Chromium-family `chrome://extensions` → Developer mode →
+   *Load unpacked* → `extension/build/chromium`; Firefox
+   `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on* →
+   `extension/build/firefox/manifest.json` (or open the signed XPI in
+   `signed/` for a permanent install).
 
 Note: other download-manager extensions (IDM, FDM…) also hook `onDeterminingFilename`; only one
 of them can win, so disable them while using Cascade.

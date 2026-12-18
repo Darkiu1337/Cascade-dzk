@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs or removes Cascade for the current user: binaries, icon, desktop
 # entry, AppStream metadata, man page, shell completions, the browser's native
-# messaging host, the unpacked extension, and an optional XDG autostart entry.
+# messaging host, browser extensions, and an optional XDG autostart entry.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -26,8 +26,9 @@ Options:
   --no-autostart  Remove any Cascade autostart entry instead of creating one
   --uninstall     Remove Cascade application files: binaries, desktop entry,
                   icon, license, AppStream metadata, man page, completions,
-                  extension copy, browser native host manifests, and autostart
-                  entry. Settings, history and downloads are kept.
+                  extension copy, installed browser extensions, browser native
+                  host manifests, and autostart entry. Settings, history and
+                  downloads are kept.
   --purge         With --uninstall, also remove the Cascade data/config
                   directories (history, settings, extension data). Never
                   removes your downloads or the download folder.
@@ -37,6 +38,8 @@ Environment:
   PREFIX           Installation prefix for binaries and share files (default: ~/.local)
   XDG_DATA_HOME    XDG data directory for app data/extension copy (default: ~/.local/share)
   XDG_CONFIG_HOME  XDG config directory for settings/manifests (default: ~/.config)
+  CASCADE_FIREFOX_XPI
+                   Signed Firefox XPI to install (default: latest in extension/signed/)
 EOF
 }
 
@@ -246,6 +249,144 @@ if [ "$mode" = "uninstall" ]; then
   fi
 
   if command -v python3 >/dev/null 2>&1; then
+    removed_browser_extensions="$(python3 - "$config_home" "$HOME" "$extension_dir/chromium" <<'PY'
+import configparser
+import os
+import re
+import sys
+
+config_home, home, chromium_ext = sys.argv[1], sys.argv[2], sys.argv[3]
+
+flag_re = re.compile(r'(?<!\S)--load-extension=([^\s]*)')
+comment_re = re.compile(r'(^|\s)#')
+
+def active_end(line):
+    body = line.rstrip("\r\n")
+    match = comment_re.search(body)
+    return match.start() if match else len(body)
+
+def remove_load_extension(path, ext_path):
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines(keepends=True)
+    except OSError:
+        return False
+    out = []
+    changed = False
+    for line in lines:
+        end = active_end(line)
+        pieces = []
+        last = 0
+        replaced = False
+        for match in flag_re.finditer(line[:end]):
+            values = [value for value in match.group(1).split(",") if value]
+            if ext_path not in values:
+                continue
+            values = [value for value in values if value != ext_path]
+            pieces.append(line[last:match.start()])
+            pieces.append("--load-extension=" + ",".join(values) if values else "")
+            last = match.end()
+            replaced = True
+            changed = True
+        if replaced:
+            line = "".join(pieces) + line[last:]
+            if line[:active_end(line)].strip() == "":
+                if "#" in line:
+                    line = line[line.find("#"):]
+                else:
+                    line = ""
+        out.append(line)
+    if not changed:
+        return False
+    try:
+        text = "".join(out)
+        if text.strip() == "":
+            os.remove(path)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+    except OSError:
+        return False
+    return True
+
+flags_files = [
+    "chromium-flags.conf",
+    "brave-flags.conf",
+    "brave-origin-flags.conf",
+    "microsoft-edge-stable-flags.conf",
+    "vivaldi-flags.conf",
+    "helium-flags.conf",
+    "thorium-flags.conf",
+]
+for name in flags_files:
+    path = os.path.join(config_home, name)
+    if remove_load_extension(path, chromium_ext):
+        print(path)
+
+roots = [
+    os.path.join(home, ".mozilla", "firefox"),
+    os.path.join(config_home, "mozilla", "firefox"),
+    os.path.join(home, ".librewolf"),
+    os.path.join(config_home, "librewolf"),
+    os.path.join(home, ".zen"),
+    os.path.join(config_home, "zen"),
+    os.path.join(home, ".floorp"),
+    os.path.join(config_home, "floorp"),
+    os.path.join(home, ".waterfox"),
+    os.path.join(config_home, "waterfox"),
+]
+seen_roots = set()
+seen_profiles = set()
+for base in roots:
+    base = os.path.normpath(base)
+    if base in seen_roots:
+        continue
+    seen_roots.add(base)
+    ini = os.path.join(base, "profiles.ini")
+    if not os.path.isfile(ini):
+        continue
+    parser = configparser.RawConfigParser(strict=False)
+    try:
+        parser.read(ini, encoding="utf-8")
+    except Exception:
+        continue
+    for section in parser.sections():
+        if not section.startswith("Profile") or not parser.has_option(section, "Path"):
+            continue
+        raw = parser.get(section, "Path").strip()
+        if not raw:
+            continue
+        try:
+            relative = parser.getboolean(section, "IsRelative", fallback=True)
+        except ValueError:
+            relative = True
+        profile = os.path.normpath(os.path.join(base, raw) if relative else os.path.expanduser(raw))
+        if profile in seen_profiles or not os.path.isdir(profile):
+            continue
+        seen_profiles.add(profile)
+        xpi = os.path.join(profile, "extensions", "cascade@cascade.local.xpi")
+        if os.path.lexists(xpi):
+            try:
+                os.remove(xpi)
+                print(xpi)
+            except OSError as error:
+                print(f"warning: could not remove {xpi}: {error}", file=sys.stderr)
+PY
+)"
+    if [ -n "$removed_browser_extensions" ]; then
+      while IFS= read -r extension_path; do
+        [ -n "$extension_path" ] || continue
+        say "Removed Cascade extension from $extension_path"
+        removed=$((removed + 1))
+      done <<< "$removed_browser_extensions"
+    fi
+  else
+    warn "python3 not found; browser extension entries were not removed."
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
     removed_manifests="$(python3 - "$config_home" "$HOME" <<'PY'
 import os
 import sys
@@ -422,6 +563,187 @@ if [ -d "$root/extension/build/chromium" ]; then
   mkdir -p "$extension_dir"
   cp -r "$root/extension/build/chromium" "$extension_dir/chromium"
   cp -r "$root/extension/build/firefox" "$extension_dir/firefox"
+
+  firefox_signed_xpi="${CASCADE_FIREFOX_XPI:-}"
+  if [ -z "$firefox_signed_xpi" ] && [ -d "$root/extension/signed" ]; then
+    firefox_signed_xpi="$(find "$root/extension/signed" -maxdepth 1 -type f -name '*.xpi' -print 2>/dev/null | sort -V | tail -n 1 || true)"
+  fi
+  if [ -n "$firefox_signed_xpi" ] && [ -f "$firefox_signed_xpi" ]; then
+    firefox_signed_xpi="$(realpath -- "$firefox_signed_xpi" 2>/dev/null || printf '%s' "$firefox_signed_xpi")"
+    cp "$firefox_signed_xpi" "$extension_dir/cascade-firefox-signed.xpi"
+  else
+    firefox_signed_xpi=""
+  fi
+
+  say "Installing extensions in browsers"
+  python3 - "$extension_dir" "$config_home" "$HOME" "$firefox_signed_xpi" <<'PY'
+import configparser
+import filecmp
+import os
+import re
+import shutil
+import sys
+
+extension_dir, config_home, home, firefox_xpi = sys.argv[1:5]
+chromium_ext = os.path.join(extension_dir, "chromium")
+firefox_xpi_installed = os.path.join(extension_dir, "cascade-firefox-signed.xpi")
+
+flag_re = re.compile(r'(?<!\S)--load-extension=([^\s]*)')
+comment_re = re.compile(r'(^|\s)#')
+
+def active_end(line):
+    body = line.rstrip("\r\n")
+    match = comment_re.search(body)
+    return match.start() if match else len(body)
+
+def add_load_extension(path, ext_path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines(keepends=True)
+    except FileNotFoundError:
+        lines = []
+    matches = []
+    for index, line in enumerate(lines):
+        end = active_end(line)
+        for match in flag_re.finditer(line[:end]):
+            matches.append((index, match))
+    if matches:
+        index, match = matches[-1]
+        values = [value for value in match.group(1).split(",") if value]
+        if ext_path in values:
+            return False
+        values.append(ext_path)
+        line = lines[index]
+        token = "--load-extension=" + ",".join(values)
+        lines[index] = line[:match.start()] + token + line[match.end():]
+    else:
+        if lines and not lines[-1].endswith(("\n", "\r")):
+            lines[-1] += "\n"
+        lines.append(f"--load-extension={ext_path}\n")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+    return True
+
+def atomic_copy(src, dest):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False):
+        return
+    tmp = f"{dest}.tmp.{os.getpid()}"
+    try:
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+chromium_targets = [
+    ("chromium-flags.conf", ("chromium", "chromium-dev", "ungoogled-chromium"), ("chromium", "chromium-browser")),
+    ("brave-flags.conf", ("BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser-Beta", "BraveSoftware/Brave-Browser-Nightly"), ("brave", "brave-browser")),
+    ("brave-origin-flags.conf", ("BraveSoftware/Brave-Origin", "BraveSoftware/Brave-Origin-Beta", "BraveSoftware/Brave-Origin-Nightly"), ("brave-origin",)),
+    ("microsoft-edge-stable-flags.conf", ("microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev"), ("microsoft-edge", "microsoft-edge-stable")),
+    ("vivaldi-flags.conf", ("vivaldi", "vivaldi-snapshot"), ("vivaldi", "vivaldi-stable")),
+    ("helium-flags.conf", ("helium",), ("helium",)),
+    ("thorium-flags.conf", ("thorium",), ("thorium",)),
+]
+configured = []
+for flags_name, dirs, commands in chromium_targets:
+    flags_path = os.path.join(config_home, flags_name)
+    present = (
+        os.path.exists(flags_path)
+        or any(os.path.isdir(os.path.join(config_home, directory)) for directory in dirs)
+        or any(shutil.which(command) for command in commands)
+    )
+    if not present:
+        continue
+    try:
+        changed = add_load_extension(flags_path, chromium_ext)
+    except OSError as error:
+        print(f"  warning: could not update {flags_path}: {error}", file=sys.stderr)
+        continue
+    configured.append((flags_path, changed))
+for path, changed in configured:
+    if changed:
+        print(f"  Enabled Chromium extension in {path}")
+    else:
+        print(f"  Chromium extension already enabled in {path}")
+if not configured:
+    print("  No Chromium-family browser detected; load it manually if needed.")
+
+chrome_present = (
+    any(shutil.which(command) for command in ("google-chrome", "google-chrome-stable"))
+    or os.path.exists("/opt/google/chrome/chrome")
+    or os.path.exists("/opt/google/chrome/google-chrome")
+)
+if chrome_present:
+    print("  Google Chrome ignores --load-extension; load it manually from:")
+    print(f"    {chromium_ext}")
+
+roots = [
+    os.path.join(home, ".mozilla", "firefox"),
+    os.path.join(config_home, "mozilla", "firefox"),
+    os.path.join(home, ".librewolf"),
+    os.path.join(config_home, "librewolf"),
+    os.path.join(home, ".zen"),
+    os.path.join(config_home, "zen"),
+    os.path.join(home, ".floorp"),
+    os.path.join(config_home, "floorp"),
+    os.path.join(home, ".waterfox"),
+    os.path.join(config_home, "waterfox"),
+]
+firefox_destinations = []
+seen_roots = set()
+seen_profiles = set()
+for base in roots:
+    base = os.path.normpath(base)
+    if base in seen_roots:
+        continue
+    seen_roots.add(base)
+    ini = os.path.join(base, "profiles.ini")
+    if not os.path.isfile(ini):
+        continue
+    parser = configparser.RawConfigParser(strict=False)
+    try:
+        parser.read(ini, encoding="utf-8")
+    except Exception:
+        continue
+    for section in parser.sections():
+        if not section.startswith("Profile") or not parser.has_option(section, "Path"):
+            continue
+        raw = parser.get(section, "Path").strip()
+        if not raw:
+            continue
+        try:
+            relative = parser.getboolean(section, "IsRelative", fallback=True)
+        except ValueError:
+            relative = True
+        profile = os.path.normpath(os.path.join(base, raw) if relative else os.path.expanduser(raw))
+        if profile in seen_profiles or not os.path.isdir(profile):
+            continue
+        seen_profiles.add(profile)
+        firefox_destinations.append(os.path.join(profile, "extensions", "cascade@cascade.local.xpi"))
+
+if firefox_xpi and os.path.isfile(firefox_xpi):
+    installed = []
+    for destination in firefox_destinations:
+        try:
+            atomic_copy(firefox_xpi, destination)
+            installed.append(destination)
+        except OSError as error:
+            print(f"  warning: could not install {destination}: {error}", file=sys.stderr)
+    if installed:
+        for destination in installed:
+            print(f"  Firefox extension installed in {destination}")
+    else:
+        print("  No Firefox profile found; open Firefox once or install manually:")
+        print(f"    {firefox_xpi_installed}")
+else:
+    print("  Firefox extension not installed: signed XPI is missing (set CASCADE_FIREFOX_XPI).")
+PY
 fi
 
 host_bin="$prefix/bin/cascade-native-host"
@@ -577,15 +899,16 @@ Cascade is installed.
     ./install.sh --uninstall          remove app files, keep settings and downloads
     ./install.sh --uninstall --purge  also remove history and settings
 
-  Browser extension:
-    Chrome / Brave (including Brave Origin) / Edge / Vivaldi / Opera / Helium:
-      chrome://extensions -> Developer mode -> Load unpacked
-      -> $extension_dir/chromium
-    Firefox:
-      about:debugging#/runtime/this-firefox -> Load Temporary Add-on
-      -> $extension_dir/firefox/manifest.json
-
-  If the browser was open while installing, reload the extension (or restart
-  the browser once) so it picks up the native host manifest.
-  Settings -> Browser -> Repair rewrites it at any time.
+  Browser extensions:
+    Detected Chromium-family browsers and Firefox profiles were configured
+    automatically. Restart any open browser to load the extension and native
+    host manifest. If your browser was not detected, install manually:
+      Chromium / Brave / Edge / Vivaldi / Helium (Load unpacked):
+        $extension_dir/chromium
+      Google Chrome (ignores --load-extension):
+        chrome://extensions -> Developer mode -> Load unpacked
+        -> $extension_dir/chromium
+      Firefox (signed XPI):
+        $extension_dir/cascade-firefox-signed.xpi
+  Settings -> Browser -> Repair rewrites the native host manifest at any time.
 EOF
