@@ -24,6 +24,7 @@
 #include "portalfilepicker.h"
 
 class QProcess;
+class TorrentEngine;
 
 class Backend : public QAbstractListModel {
     Q_OBJECT
@@ -60,6 +61,7 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY countsChanged)
     Q_PROPERTY(bool caronaMode READ caronaMode NOTIFY settingsChanged)
     Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY settingsChanged)
+    Q_PROPERTY(bool torrentsAvailable READ torrentsAvailable CONSTANT)
 
 public:
     enum Roles {
@@ -88,7 +90,20 @@ public:
         PackageRole,
         ChecksumStatusRole,
         ArchivedRole,
-        ExtractedRole
+        ExtractedRole,
+        TorrentUploadRateRole,
+        TorrentRatioRole,
+        TorrentPeersRole,
+        TorrentSeedsRole,
+        TorrentUploadedRole,
+        TorrentDownloadedRole,
+        TorrentSeedSecondsRole,
+        TorrentInfoHashRole,
+        TorrentTrackerRole,
+        TorrentMetadataRole,
+        TorrentPayloadCompleteRole,
+        TorrentFilesRole,
+        RemovingRole
     };
 
     explicit Backend(QObject *parent = nullptr);
@@ -127,6 +142,7 @@ public:
     QVariantMap stats() const;
     bool caronaMode() const;
     bool reducedMotion() const;
+    bool torrentsAvailable() const;
 
     // QAbstractListModel
     int rowCount(const QModelIndex &parent = {}) const override;
@@ -134,6 +150,12 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     Q_INVOKABLE QString addDownload(const QVariantMap &fields);
+    Q_INVOKABLE QVariantMap addDownloadChecked(const QVariantMap &fields);
+    Q_INVOKABLE QVariantMap checkTorrentFile(const QString &path);
+    Q_INVOKABLE void chooseTorrentFile();
+    Q_INVOKABLE bool setTorrentFileSelection(const QString &id, const QVariantList &selectedIndices);
+    Q_INVOKABLE void stopSeeding(const QString &id);
+    Q_INVOKABLE QString kindForDownload(const QString &id) const;
     Q_INVOKABLE int addBatchText(const QString &text, const QString &saveDir = {},
                                  bool start = true, int connections = 0);
     Q_INVOKABLE int addBatchItems(const QVariantList &items);
@@ -232,6 +254,8 @@ signals:
     void openPage(const QString &page);
     void folderChosen(const QUrl &folder);
     void folderChoiceFailed(const QString &message);
+    void torrentFileChosen(const QUrl &file);
+    void torrentPortChangeFailed(const QString &message);
 
 private:
     struct Record {
@@ -278,6 +302,21 @@ private:
         QString playlistItems;
         QString pageUrl;
         QString archiveId;
+        QString torrentInfoHash;
+        QString torrentPath;
+        QJsonArray torrentFiles;
+        qint64 torrentUploaded = 0;
+        qint64 torrentDownloaded = 0;
+        qint64 torrentSeedSeconds = 0;
+        double torrentUploadRate = 0;
+        double torrentRatio = 0;
+        int torrentPeers = 0;
+        int torrentSeeds = 0;
+        QString torrentTracker;
+        int torrentTrackerCount = 0;
+        QString torrentPrevStatus;
+        bool torrentPayloadComplete = false;
+        qint64 torrentLastSave = 0;
         QJsonArray segments;
         double speed = 0;
         qint64 eta = -1;
@@ -306,6 +345,27 @@ private:
     void emitRow(const QString &id, const QVector<int> &roles);
     void pumpQueue();
     void startRecord(Record &record);
+    QString addHttpDownload(const QVariantMap &fields);
+    QVariantMap addTorrentDownloadChecked(const QVariantMap &fields);
+    QString torrentErrorMessage(const QString &code, const QString &fallback = {}) const;
+    bool validateTorrentSaveDir(const QString &saveDir) const;
+    bool validateTorrentManifestPaths(const QString &saveDir, const QJsonArray &files) const;
+    bool torrentRootCollides(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
+    bool canOverwriteTorrentRoot(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
+    QJsonArray rewriteTorrentRoot(const QJsonArray &files, const QString &oldRoot, const QString &newRoot) const;
+    QString uniqueTorrentRoot(const QString &saveDir, const QString &rootName, const QJsonArray &files) const;
+    void removeTorrentManifestFiles(const QString &saveDir, const QJsonArray &files, bool pruneDirectories) const;
+    void removeTorrentPrivateFiles(const QString &id, const QString &torrentPath) const;
+    void confirmTorrentRemoval(const QString &id, bool removeFiles);
+    void handleTorrentMetadata(const QString &id, const QString &infoHash, const QString &rootName,
+                               const QJsonArray &files, qint64 totalSize, const QString &torrentPath);
+    bool applyTorrentCollisionResolution(const QString &id, const QString &action, const QString &customName);
+    void dispatchTorrentStart(Record &record);
+    void dispatchTorrentRestore(const QString &id);
+    void discardTorrentAndRestart(const QString &id);
+    QVariantMap torrentProxyConfig() const;
+    void configureTorrentEngine();
+    void persistTorrentRecord(Record &record, bool force = false);
     DownloadSpec specFor(const Record &record) const;
     DownloadSpec specFromJson(const QJsonObject &object) const;
     QJsonObject specJson(const Record &record) const;
@@ -394,6 +454,14 @@ private:
 
     DownloadEngine *m_engine = nullptr;
     QThread m_engineThread;
+    TorrentEngine *m_torrentEngine = nullptr;
+    QThread m_torrentThread;
+    QSet<QString> m_removingIds;
+    QHash<QString, bool> m_removingDeleteFiles;
+    QHash<QString, QVariantList> m_torrentFileProgress;
+    QHash<QString, QString> m_torrentSources;
+    int m_torrentPortRequest = 0;
+    int m_pendingListenPort = -1;
     IpcServer m_ipc;
     PortalDirectoryPicker m_picker;
     QLocalServer m_instance;

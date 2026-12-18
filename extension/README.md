@@ -264,3 +264,11 @@ removal of the Playwright e2e harness. The v1 wire protocol is unchanged.
 * Opera/Vivaldi/Brave use Chrome's registration; Opera's Linux/macOS directories are unverified.
 * Partitioned (CHIPS) cookies are only included when the browser sent them on the captured request.
 * Downloads started by `<a download>` on `blob:`/`data:` URLs, and POST form downloads, always stay in the browser.
+
+## Torrent handoff
+
+When the app reports the `torrents` capability, "Download with Cascade" also
+accepts explicit `magnet:` links from the context menu and link collection.
+Automatic download capture never takes over magnets; if the capability is
+denied, the extension shows "Torrent support isn't available in this build."
+without calling the app.

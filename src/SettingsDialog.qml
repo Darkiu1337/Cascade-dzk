@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 AppDialog {
     id: dialog
+    objectName: "settingsDialog"
     dialogWidth: 660
     title: qsTr("Settings")
     acceptText: qsTr("Done")
@@ -12,19 +13,39 @@ AppDialog {
 
     property int tab: 0
     property int globalLimitKb: Math.round((backend.settings.globalSpeedLimit || 0) / 1024)
+    property string torrentRatioError: ""
+    property string torrentMinutesError: ""
+    property string torrentUploadError: ""
+    property string torrentPortError: ""
+    readonly property var pageTabs: [
+        { label: qsTr("General"), torrent: false },
+        { label: qsTr("Downloads"), torrent: false },
+        { label: qsTr("Video"), torrent: false },
+        { label: qsTr("Torrent"), torrent: true },
+        { label: qsTr("Browser"), torrent: false },
+        { label: qsTr("About"), torrent: false }
+    ]
 
     Shortcut { sequence: "1"; enabled: dialog.visible; onActivated: dialog.tab = 0 }
     Shortcut { sequence: "2"; enabled: dialog.visible; onActivated: dialog.tab = 1 }
     Shortcut { sequence: "3"; enabled: dialog.visible; onActivated: dialog.tab = 2 }
-    Shortcut { sequence: "4"; enabled: dialog.visible; onActivated: dialog.tab = 3 }
+    Shortcut { sequence: "4"; enabled: dialog.visible && backend.torrentsAvailable; onActivated: dialog.tab = 3 }
     Shortcut { sequence: "5"; enabled: dialog.visible; onActivated: dialog.tab = 4 }
+    Shortcut { sequence: "6"; enabled: dialog.visible; onActivated: dialog.tab = 5 }
+    onTabChanged: if (tab === 3 && !backend.torrentsAvailable) tab = 0
 
     function openPage(page) {
         if (page === "browserIntegration")
-            tab = 3
+            tab = 4
         else if (page === "settings")
             tab = 0
+        if (tab === 3 && !backend.torrentsAvailable)
+            tab = 0
         globalLimitKb = Math.round((backend.settings.globalSpeedLimit || 0) / 1024)
+        torrentRatioError = ""
+        torrentMinutesError = ""
+        torrentUploadError = ""
+        torrentPortError = ""
         open()
     }
 
@@ -62,9 +83,19 @@ AppDialog {
             if (dialog.visible)
                 backend.showToast(message, "error")
         }
+        function onSettingsChanged() {
+            if (dialog.visible && !portField.activeFocus)
+                portField.text = backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0
+        }
+        function onTorrentPortChangeFailed(message) {
+            if (!dialog.visible)
+                return
+            dialog.torrentPortError = message
+            portField.text = backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0
+        }
     }
 
-    // Segmented tab bar (5 tabs)
+    // Segmented tab bar (6 stable indices, Torrent hidden without support)
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 38
@@ -78,12 +109,13 @@ AppDialog {
             anchors.margins: 3
             spacing: 3
             Repeater {
-                model: [qsTr("General"), qsTr("Downloads"), qsTr("Video"), qsTr("Browser"), qsTr("About")]
+                model: dialog.pageTabs
                 AppButton {
-                    required property string modelData
+                    required property var modelData
                     required property int index
                     Layout.fillWidth: true
-                    text: modelData
+                    visible: !modelData.torrent || backend.torrentsAvailable
+                    text: modelData.label
                     small: true
                     primary: dialog.tab === index
                     ghost: dialog.tab !== index
@@ -98,7 +130,8 @@ AppDialog {
         Layout.preferredHeight: Math.max(380, currentIndex === 0 ? generalPage.implicitHeight
                                             : currentIndex === 1 ? downloadsPage.implicitHeight
                                             : currentIndex === 2 ? videoPage.implicitHeight
-                                            : currentIndex === 3 ? browserPage.implicitHeight
+                                            : currentIndex === 3 ? torrentPage.implicitHeight
+                                            : currentIndex === 4 ? browserPage.implicitHeight
                                             : aboutPage.implicitHeight)
         currentIndex: dialog.tab
 
@@ -711,6 +744,202 @@ AppDialog {
                 text: qsTr("Embed subtitles when available")
                 checked: backend.settings.embedSubtitles || false
                 onToggled: backend.setSetting("embedSubtitles", checked)
+            }
+            Item { Layout.fillHeight: true }
+        }
+
+        // 3 — Torrent
+        ColumnLayout {
+            id: torrentPage
+            objectName: "torrentPage"
+            spacing: 14
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label { text: qsTr("Seeding"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                AppComboBox {
+                    Layout.fillWidth: true
+                    property var modes: ["off", "ratio", "time", "manual"]
+                    model: [
+                        qsTr("Stop when download completes"),
+                        qsTr("Stop at ratio"),
+                        qsTr("Stop after time"),
+                        qsTr("Seed until stopped manually")
+                    ]
+                    currentIndex: {
+                        const idx = modes.indexOf(backend.settings.torrentSeedMode || "off")
+                        return idx >= 0 ? idx : 0
+                    }
+                    onActivated: function(idx) { backend.setSetting("torrentSeedMode", modes[idx]) }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Ratio target"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        id: ratioField
+                        Layout.fillWidth: true
+                        compact: true
+                        enabled: (backend.settings.torrentSeedMode || "off") === "ratio"
+                        text: backend.settings.torrentSeedRatio !== undefined ? backend.settings.torrentSeedRatio : 1.0
+                        inputMethodHints: Qt.ImhFormattedNumbersOnly
+                        onEditingFinished: {
+                            const value = parseFloat(text)
+                            if (!isFinite(value) || value <= 0) {
+                                dialog.torrentRatioError = qsTr("Enter a ratio greater than 0.")
+                                return
+                            }
+                            dialog.torrentRatioError = ""
+                            backend.setSetting("torrentSeedRatio", value)
+                        }
+                    }
+                    Label {
+                        visible: dialog.torrentRatioError !== ""
+                        Layout.fillWidth: true
+                        text: dialog.torrentRatioError
+                        color: theme.danger
+                        font.pixelSize: Math.max(9, theme.textSize - 2)
+                        wrapMode: Text.Wrap
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Minutes to seed"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        id: minutesField
+                        Layout.fillWidth: true
+                        compact: true
+                        enabled: (backend.settings.torrentSeedMode || "off") === "time"
+                        text: backend.settings.torrentSeedMinutes !== undefined ? backend.settings.torrentSeedMinutes : 60
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: {
+                            const value = parseInt(text, 10)
+                            if (String(value) !== text.trim() || !isFinite(value) || value < 1) {
+                                dialog.torrentMinutesError = qsTr("Enter a whole number of minutes (1 or more).")
+                                return
+                            }
+                            dialog.torrentMinutesError = ""
+                            backend.setSetting("torrentSeedMinutes", value)
+                        }
+                    }
+                    Label {
+                        visible: dialog.torrentMinutesError !== ""
+                        Layout.fillWidth: true
+                        text: dialog.torrentMinutesError
+                        color: theme.danger
+                        font.pixelSize: Math.max(9, theme.textSize - 2)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Listen port"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        id: portField
+                        objectName: "torrentListenPortField"
+                        Layout.fillWidth: true
+                        compact: true
+                        text: backend.settings.torrentListenPort !== undefined ? backend.settings.torrentListenPort : 0
+                        placeholderText: qsTr("0 = automatic")
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: {
+                            const raw = text.trim()
+                            const value = Number(raw)
+                            if (raw === "" || !Number.isInteger(value) || (value !== 0 && (value < 1024 || value > 65535))) {
+                                dialog.torrentPortError = qsTr("Use a port between 1024 and 65535, or 0 for automatic.")
+                                return
+                            }
+                            dialog.torrentPortError = ""
+                            backend.setSetting("torrentListenPort", value)
+                        }
+                    }
+                    Label {
+                        visible: dialog.torrentPortError !== ""
+                        Layout.fillWidth: true
+                        text: dialog.torrentPortError
+                        color: theme.danger
+                        font.pixelSize: Math.max(9, theme.textSize - 2)
+                        wrapMode: Text.Wrap
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Upload limit (KiB/s)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                    AppTextField {
+                        id: torrentUploadField
+                        Layout.fillWidth: true
+                        compact: true
+                        text: Math.round((backend.settings.torrentUploadLimit || 0) / 1024)
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: {
+                            const raw = text.trim()
+                            const value = Number(raw)
+                            if (raw === "" || !Number.isInteger(value) || value < 0) {
+                                dialog.torrentUploadError = qsTr("Enter an upload limit of 0 or more KiB/s.")
+                                return
+                            }
+                            dialog.torrentUploadError = ""
+                            backend.setSetting("torrentUploadLimit", value * 1024)
+                        }
+                    }
+                    Label {
+                        visible: dialog.torrentUploadError !== ""
+                        Layout.fillWidth: true
+                        text: dialog.torrentUploadError
+                        color: theme.danger
+                        font.pixelSize: Math.max(9, theme.textSize - 2)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("DHT")
+                checked: backend.settings.torrentDht !== undefined ? backend.settings.torrentDht : true
+                onToggled: backend.setSetting("torrentDht", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Peer exchange")
+                checked: backend.settings.torrentPeX !== undefined ? backend.settings.torrentPeX : true
+                onToggled: backend.setSetting("torrentPeX", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("Local peer discovery")
+                checked: backend.settings.torrentLsd || false
+                onToggled: backend.setSetting("torrentLsd", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("UPnP port mapping")
+                checked: backend.settings.torrentUpnp || false
+                onToggled: backend.setSetting("torrentUpnp", checked)
+            }
+            AppSwitch {
+                Layout.fillWidth: true
+                text: qsTr("NAT-PMP port mapping")
+                checked: backend.settings.torrentNatPmp || false
+                onToggled: backend.setSetting("torrentNatPmp", checked)
             }
             Item { Layout.fillHeight: true }
         }

@@ -41,10 +41,11 @@ function percent(value) {
     return Math.round(value * 100) + "%"
 }
 
-function statusLabel(status) {
+function statusLabel(status, kind) {
     switch (status) {
     case "downloading": return qsTr("Downloading")
-    case "probing": return qsTr("Connecting")
+    case "probing": return kind === "torrent" ? qsTr("Fetching metadata") : qsTr("Connecting")
+    case "seeding": return qsTr("Seeding")
     case "queued": return qsTr("Queued")
     case "paused": return qsTr("Paused")
     case "completed": return qsTr("Finished")
@@ -61,6 +62,7 @@ function categoryIcon(category) {
     case "Programs": return "app"
     case "Documents": return "doc"
     case "Images": return "image"
+    case "Torrents": return "magnet"
     default: return "file"
     }
 }
@@ -94,6 +96,7 @@ function statusColor(status, colors) {
     switch (status) {
     case "downloading": return colors.accent
     case "probing": return colors.cyan
+    case "seeding": return colors.green
     case "queued": return colors.muted
     case "paused": return colors.yellow
     case "completed": return colors.green
@@ -110,6 +113,7 @@ function categoryColor(category, colors) {
     case "Programs": return colors.green
     case "Documents": return colors.blue
     case "Images": return colors.magenta
+    case "Torrents": return colors.accent
     default: return colors.muted
     }
 }

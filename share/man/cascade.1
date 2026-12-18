@@ -4,14 +4,14 @@
 cascade \- fast, native download manager for Linux
 .SH SYNOPSIS
 .B cascade
-[\fB\-\-background\fR] [\fB\-\-show\fR] [\fIURL\fR ...]
+[\fB\-\-background\fR] [\fB\-\-show\fR] [\fIURL\fR|\fImagnet:\fR|\fIFILE.torrent\fR ...]
 .br
 .B cascade
 \fB\-\-new\-download\fR
 .br
 .B cascade
 .B add
-[\fIOPTIONS\fR] \fIURL\fR...
+[\fIOPTIONS\fR] \fIURL\fR|\fImagnet:\fR|\fIFILE.torrent\fR...
 .br
 .B cascade
 .B batch
@@ -36,7 +36,9 @@ preserves partial files across pauses and restarts, integrates with
 Chromium-family browsers and Firefox through a native messaging host, and
 downloads video and audio with
 .BR yt\-dlp (1)
-when installed.
+when installed. When built with libtorrent-rasterbar it also downloads
+BitTorrent magnet links and .torrent files, with file selection, optional
+seeding and a native listen port.
 .PP
 Cascade keeps one window and one background process per user. A second
 launch forwards its request to the running instance over a per-user local
@@ -107,15 +109,21 @@ and
 .BR status .
 .SH COMMANDS
 .TP
-.BI "add \fR[\fIOPTIONS\fR] \fIURL\fR..."
-Add one or more URLs to the download queue. The request is forwarded to the
-running instance, or a background instance is started if needed (unless
+.BI "add \fR[\fIOPTIONS\fR] \fIURL\fR|\fImagnet:\fR|\fIFILE.torrent\fR..."
+Add one or more HTTP/FTP URLs, magnet links or local .torrent paths to the
+download queue. Relative local paths are resolved to absolute paths before
+forwarding to the running instance or starting a background instance (unless
 .B \-\-show
 is given). Prints a JSON result with
-.B count
-and
+.BR ok ,
+.BR count ,
 .B ids
-when a reply is available.
+and per-item
+.B errors
+(``code`` and ``message``) when a reply is available. Torrent failures use
+codes such as ``unsupported``, ``invalid_magnet``, ``unreadable_torrent``,
+``torrent_too_large``, ``too_many_files``, ``invalid_torrent_path``,
+``path_conflict`` and ``duplicate_torrent``.
 .TP
 .BI "batch \fR[\fIOPTIONS\fR] \fIURL\fR..."
 Add several URLs as a batch. Accepts the same options as
@@ -125,8 +133,11 @@ the URLs are passed to the batch-link parser.
 .BR list ", " status
 Print a JSON object describing the queue, statistics, speed, pause/carona
 state and each item's id, name, URL, status, size, received bytes, speed,
-kind, save path, checksum status and error. If no instance is running, print
-an error object and exit non-zero.
+kind, category, save path, checksum status and error. Torrent items also
+include ``infoHash``, ``uploaded``, ``downloaded``, ``ratio``,
+``peers``, ``seeds``, ``seedSeconds``, ``tracker``, ``metadataAvailable``,
+``payloadComplete`` and ``fileCount``. If no instance is running, print an
+error object and exit non-zero.
 .TP
 .BI "pause \fIID\fR"
 Pause the download with the given identifier.
@@ -137,7 +148,10 @@ Resume the download with the given identifier.
 .BI "remove \fIID\fR [\fB\-\-delete\-file\fR]"
 Remove the download with the given identifier from the queue. With
 .BR \-\-delete\-file ,
-also remove its file from disk.
+also remove its file from disk. For a torrent, removal waits for the engine
+to release the handle and deletes only files listed in the validated manifest
+(pruning empty directories); without the option downloaded files stay on
+disk while private .torrent/.fastresume metadata is removed.
 .TP
 .BI "open \fIID\fR"
 Open the downloaded file with the desktop's default application.
@@ -176,7 +190,12 @@ Positional arguments without a subcommand, as passed by the desktop entry's
 line, are forwarded to the running instance (or start it), added as
 downloads, and shown in the window.
 .SH DESKTOP INTEGRATION
-The installed desktop entry provides a main launcher entry and four actions:
+The installed desktop entry declares
+\fBapplication/x-bittorrent\fR and \fBx-scheme-handler/magnet\fR so
+.torrent files and magnet links can open in Cascade. Installers refresh the
+desktop database with
+.BR update-desktop-database (1)
+when available. The main launcher entry and four actions are:
 .TP
 .B New Download
 .B cascade \-\-new\-download
@@ -236,8 +255,13 @@ and creates it if necessary.
 .SH FILES
 .TP
 .I $XDG_CONFIG_HOME/cascade/settings.json
-User settings, including the download folder, theme, proxy, limits, and
-browser capture options. Written with owner-only permissions.
+User settings, including the download folder, theme, proxy, limits, torrent
+seeding/network/port preferences, and browser capture options. Written with
+owner-only permissions.
+.TP
+.I $XDG_DATA_HOME/cascade/torrents/
+Private per-torrent .torrent copies and .fastresume state (owner-only
+permissions; never inside the download folder).
 .TP
 .I $XDG_DATA_HOME/cascade/cascade.db
 SQLite database holding the queue, history, segment checkpoints, checksum

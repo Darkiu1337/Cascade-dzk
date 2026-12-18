@@ -65,6 +65,16 @@ void PortalDirectoryPicker::closePending() {
 }
 
 void PortalDirectoryPicker::chooseFolder(const QString &current) {
+    openChooser(true, tr("Choose folder"), tr("Choose download folder"), current, false);
+}
+
+void PortalDirectoryPicker::chooseTorrentFile(const QString &current) {
+    openChooser(false, tr("Choose torrent"), tr("Choose a .torrent file"), current, true);
+}
+
+void PortalDirectoryPicker::openChooser(bool directory, const QString &acceptLabel,
+                                        const QString &title, const QString &current,
+                                        bool torrentFile) {
     if (!m_pendingPath.isEmpty())
         closePending();
 
@@ -75,6 +85,7 @@ void PortalDirectoryPicker::chooseFolder(const QString &current) {
     }
 
     const int generation = ++m_generation;
+    m_pendingKind = torrentFile ? PendingKind::TorrentFile : PendingKind::Folder;
     const QString token = QStringLiteral("cascade_%1_%2")
                               .arg(QCoreApplication::applicationPid())
                               .arg(QRandomGenerator::global()->generate());
@@ -95,18 +106,36 @@ void PortalDirectoryPicker::chooseFolder(const QString &current) {
         return;
     }
 
-    // xdg-desktop-portal's FileChooser selects folders via OpenFile with directory=true.
     QVariantMap options;
     options.insert(QStringLiteral("handle_token"), token);
-    options.insert(QStringLiteral("accept_label"), tr("Choose folder"));
+    options.insert(QStringLiteral("accept_label"), acceptLabel);
     options.insert(QStringLiteral("modal"), true);
-    options.insert(QStringLiteral("directory"), true);
-    options.insert(QStringLiteral("current_folder"), portalPathBytes(startFolder(current)));
+    options.insert(QStringLiteral("multiple"), false);
+    if (directory) {
+        options.insert(QStringLiteral("directory"), true);
+        options.insert(QStringLiteral("current_folder"), portalPathBytes(startFolder(current)));
+    } else {
+        QString base = current;
+        if (base.isEmpty() || !QFileInfo(base).isDir())
+            base = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (base.isEmpty() || !QDir(base).exists())
+            base = QDir::homePath();
+        options.insert(QStringLiteral("current_folder"), portalPathBytes(base));
+        QVariantList patterns;
+        patterns.append(QVariantList{0u, QStringLiteral("*.torrent")});
+        patterns.append(QVariantList{1u, QStringLiteral("application/x-bittorrent")});
+        QVariantList filter;
+        filter.append(QStringLiteral("Torrent files"));
+        filter.append(QVariantList{patterns});
+        QVariantList filters;
+        filters.append(QVariantList{filter});
+        options.insert(QStringLiteral("filters"), filters);
+    }
 
     QDBusInterface portal(QString::fromLatin1(kPortalService), QString::fromLatin1(kPortalPath),
                           QString::fromLatin1(kFileChooserIface), bus);
     auto *watcher = new QDBusPendingCallWatcher(
-        portal.asyncCall(QStringLiteral("OpenFile"), QString(), tr("Choose download folder"), options), this);
+        portal.asyncCall(QStringLiteral("OpenFile"), QString(), title, options), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation] {
         QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         watcher->deleteLater();
@@ -138,5 +167,9 @@ void PortalDirectoryPicker::handleResponse(uint response, const QVariantMap &res
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
     if (uris.isEmpty())
         return;
-    emit folderChosen(QUrl(uris.first()));
+    if (m_pendingKind == PendingKind::TorrentFile)
+        emit torrentFileChosen(QUrl(uris.first()));
+    else
+        emit folderChosen(QUrl(uris.first()));
+    m_pendingKind = PendingKind::Folder;
 }

@@ -45,7 +45,8 @@ Item {
         "refresh": "M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4",
         "external": "M14 4h6v6M20 4l-9 9M18 14v5H5V5h5",
         "list": "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
-        "stop": "M7 7h10v10H7z"
+        "stop": "M7 7h10v10H7z",
+        "magnet": "M5 3v8a7 7 0 0 0 14 0V3M5 3h4v8a3 3 0 0 0 6 0V3h4M4 3h6M14 3h6M5 7h4M15 7h4"
     })
 
     Shape {

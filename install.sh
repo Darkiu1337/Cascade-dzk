@@ -59,10 +59,12 @@ check_dependencies() {
 
 On Arch/Omarchy install them with:
   sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative \
-    qt6-svg curl sqlite hicolor-icon-theme python libarchive
+    qt6-svg curl sqlite hicolor-icon-theme python libarchive boost libtorrent-rasterbar
 
 yt-dlp and ffmpeg are optional (video and audio). libarchive enables archive
-extraction when present at build time.
+extraction when present at build time. libtorrent-rasterbar with Boost headers
+(boost) enables native BitTorrent support when present at build time; without
+it Cascade still builds without torrent controls.
 EOF
     } >&2
     exit 1
@@ -394,6 +396,9 @@ for line in lines:
 with open(path, "w") as f:
     f.write("\n".join(out) + "\n")
 PY
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
+  fi
 fi
 
 if command -v npm >/dev/null 2>&1; then

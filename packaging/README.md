@@ -28,10 +28,13 @@ an older CMake file.
 
 ## Desktop entry and actions
 
-The main entry uses `Exec=cascade %U`: launchers pass one or more URLs to
-Cascade, which forwards them to the running instance (or starts it). Local
-files are not imported; only downloadable URLs are accepted. The four launcher
-actions use the local CLI contract:
+The main entry uses `Exec=cascade %U`: launchers pass one or more URLs,
+magnet links or `.torrent` files to Cascade, which forwards them to the
+running instance (or starts it). The entry declares
+`MimeType=application/x-bittorrent;x-scheme-handler/magnet;` so the desktop
+can route torrent files and magnet links to Cascade, and `install.sh`/
+`PKGBUILD` refresh the desktop database when `update-desktop-database` is
+available. The four launcher actions use the local CLI contract:
 
 | Action | `Exec=` | Purpose |
 |---|---|---|
@@ -40,18 +43,18 @@ actions use the local CLI contract:
 | Resume All | `cascade resume-all` | Resume paused downloads |
 | Open Download Folder | `cascade open-folder` | Open the configured download folder |
 
-CLI surface documented in `man cascade` and the completions: `add <url...>`,
+CLI surface documented in `man cascade` and the completions: `add <url|magnet|file.torrent...>`,
 `batch <url...>`, `list`/`status`, `pause`/`resume`/`remove`/`open`/`extract`/
 `verify <id>`, `pause-all`, `resume-all`, `open-folder`, `--new-download`,
 `--background`, `--show`, `--json`, `--paused`/`--no-start`, `--dir`,
 `--connections`, and `--delete-file`. If the CLI contract changes, update the
 desktop actions and completions together.
 
-No custom MIME type associations are declared yet. Cascade exports/imports
-a JSON queue format (`cascade-queue`), but no file-open handler for a
-dedicated queue MIME type is wired into the binary, so claiming one in
-`cascade.desktop` would silently fail. Add a `MimeType=` line here and in
-the desktop entry only once opening those files works.
+Torrent MIME associations (`application/x-bittorrent` and
+`x-scheme-handler/magnet`) are declared because the binary accepts local
+`.torrent` paths and `magnet:` links. Cascade also exports/imports a JSON
+queue format (`cascade-queue`), but no file-open handler for a dedicated
+queue MIME type is wired into the binary, so that association is not claimed.
 
 Autostart is opt-in through the installer (`./install.sh --autostart`),
 which writes `$XDG_CONFIG_HOME/autostart/cascade.desktop` (usually
@@ -65,12 +68,14 @@ Prerequisites:
 
 ```sh
 sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative \
-  qt6-svg curl sqlite libarchive hicolor-icon-theme nodejs npm
+  qt6-svg curl sqlite libarchive boost libtorrent-rasterbar hicolor-icon-theme nodejs npm
 ```
 
 Optional runtime tools: `yt-dlp` and `ffmpeg`. `libarchive` is a dependency
 of the Arch package because the binary links it when present at build time;
-the npm/node packages build the browser extension for packaging.
+`libtorrent-rasterbar` (with `boost` headers at build time) enables native
+BitTorrent support; the npm/node packages build the browser extension for
+packaging.
 
 Because there is no tagged release yet, `packaging/arch/PKGBUILD` expects a
 release archive rather than inventing an upstream tarball URL:

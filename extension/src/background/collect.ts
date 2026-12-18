@@ -4,7 +4,9 @@
  */
 import { api } from '../shared/api';
 import type { BatchItem, BatchKind, BatchRequest } from '../shared/protocol';
-import { filenameFromUrl } from '../shared/rules';
+import { filenameFromUrl, isExplicitTorrentHandoff } from '../shared/rules';
+import { capabilityDenied } from '../shared/capabilities';
+import { getState } from './state';
 import { actionTimeout, cookieCache, tabInfo, userAgent } from './context';
 import { native } from './native';
 
@@ -34,7 +36,7 @@ export function collectInPage(mode: BatchKind): CollectResult {
     } catch {
       return;
     }
-    if (!/^(https?|ftp):/i.test(abs)) return;
+    if (!/^(https?|ftp):/i.test(abs) && !isExplicitTorrentHandoff(abs)) return;
     abs = abs.replace(/#.*$/, '');
     if (seen.has(abs)) return;
     seen.add(abs);
@@ -72,6 +74,7 @@ export function collectInPage(mode: BatchKind): CollectResult {
     if (mode === 'selection' && sel) {
       // Plain-text URLs inside the selection.
       for (const m of sel.toString().matchAll(/\b(?:https?|ftp):\/\/[^\s<>"'()]+/gi)) add(m[0].replace(/[.,;:!?]+$/, ''), 'link');
+      for (const m of sel.toString().matchAll(/\bmagnet:\?[^\s<>"'()]+/gi)) add(m[0].replace(/[.,;:!?]+$/, ''), 'link');
     }
   }
   if (mode === 'images') {
@@ -133,6 +136,13 @@ export async function collectFromTab(tabId: number, mode: BatchKind, frameId?: n
 export async function collectAndSend(tabId: number, mode: BatchKind, frameId?: number): Promise<number> {
   const res = await collectFromTab(tabId, mode, frameId);
   if (!res.items.length) return 0;
+  if (mode === 'links' || mode === 'selection') {
+    const st = await getState();
+    if (capabilityDenied(st.capabilities, 'torrents', st.unsupportedFeatures)) {
+      res.items = res.items.filter((it) => !isExplicitTorrentHandoff(it.url));
+      if (!res.items.length) return 0;
+    }
+  }
   const tab = await tabInfo(tabId);
   const incognito = !!tab?.incognito;
   const cookiesFor = cookieCache(incognito);

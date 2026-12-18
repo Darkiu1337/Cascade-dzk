@@ -175,5 +175,6 @@
   },
   "diagnosticsUnsupported": {
     "message": "Esta versão do Cascade não oferece diagnóstico."
-  }
+  },
+  "torrentsUnsupported": { "message": "O suporte a torrent não está disponível nesta compilação." }
 }

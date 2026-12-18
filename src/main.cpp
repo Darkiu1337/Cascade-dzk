@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QKeySequence>
 #include <QLocalSocket>
 #include <QProcess>
@@ -85,7 +86,14 @@ int main(int argc, char *argv[]) {
                 } else if (token == QStringLiteral("--json")) {
                     continue;
                 } else if (!token.startsWith('-')) {
-                    urls << token;
+                    QString value = token;
+                    if (!value.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)
+                        && !value.contains(QStringLiteral("://"))) {
+                        const QFileInfo info(value);
+                        if (value.endsWith(QStringLiteral(".torrent"), Qt::CaseInsensitive) || info.exists())
+                            value = info.absoluteFilePath();
+                    }
+                    urls << value;
                 }
             }
             if (cliCommand == QStringLiteral("batch"))
@@ -111,7 +119,14 @@ int main(int argc, char *argv[]) {
         }
         if (arg.startsWith('-'))
             continue;
-        positionalUrls << arg;
+        QString positional = arg;
+        if (!positional.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)
+            && !positional.contains(QStringLiteral("://"))) {
+            const QFileInfo info(positional);
+            if (positional.endsWith(QStringLiteral(".torrent"), Qt::CaseInsensitive) || info.exists())
+                positional = info.absoluteFilePath();
+        }
+        positionalUrls << positional;
     }
     if (!positionalUrls.isEmpty()) {
         if (!cliPresent) {
@@ -150,20 +165,8 @@ int main(int argc, char *argv[]) {
                                                    out << v.toString();
                                                return out;
                                            }();
-            if (urls.join(QString()).trimmed().isEmpty()) {
+            if (urls.join(QString()).trimmed().isEmpty())
                 validationError = QStringLiteral("No links were provided.");
-            } else {
-                for (const QString &url : urls) {
-                    const QUrl parsed(url.trimmed());
-                    const QString scheme = parsed.scheme().toLower();
-                    if (!parsed.isValid() || parsed.host().isEmpty()
-                        || !(scheme == QStringLiteral("http") || scheme == QStringLiteral("https")
-                             || scheme == QStringLiteral("ftp") || scheme == QStringLiteral("ftps"))) {
-                        validationError = QStringLiteral("That is not a downloadable link.");
-                        break;
-                    }
-                }
-            }
         } else if (cliCommand == QStringLiteral("batch")) {
             const QString text = cliArgs.value(QStringLiteral("text")).toString().trimmed();
             if (text.isEmpty()) {
@@ -172,7 +175,8 @@ int main(int argc, char *argv[]) {
                 for (const QString &token : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
                     const QString lower = token.toLower();
                     if (!lower.startsWith(QStringLiteral("http://")) && !lower.startsWith(QStringLiteral("https://"))
-                        && !lower.startsWith(QStringLiteral("ftp://")) && !lower.startsWith(QStringLiteral("ftps://"))) {
+                        && !lower.startsWith(QStringLiteral("ftp://")) && !lower.startsWith(QStringLiteral("ftps://"))
+                        && !lower.startsWith(QStringLiteral("magnet:"))) {
                         validationError = QStringLiteral("That is not a downloadable link.");
                         break;
                     }
@@ -207,12 +211,12 @@ int main(int argc, char *argv[]) {
         QTextStream(stdout)
             << "Cascade — a fast, native download manager.\n\n"
                "Usage: cascade [options]\n"
-               "       cascade add [--paused|--no-start] [--dir DIR] [--connections N] [--show] URL...\n"
+               "       cascade add [--paused|--no-start] [--dir DIR] [--connections N] [--show] [--json] URL|magnet|FILE.torrent...\n"
                "       cascade batch [same options] URL...\n"
                "       cascade status|list [--json]\n"
                "       cascade pause|resume|remove|open|extract|verify <id>\n"
                "       cascade pause-all | resume-all | open-folder | --new-download\n"
-               "       cascade [--background] [--show] URL...\n\n"
+               "       cascade [--background] [--show] URL|magnet|FILE.torrent...\n\n"
                "  --delete-file  with remove, also delete the file from disk\n"
                "  --background   start without showing the window (the browser may use it)\n"
                "  --version      print the version\n"

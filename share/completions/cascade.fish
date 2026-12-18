@@ -4,8 +4,8 @@
 
 complete -c cascade -f
 
-complete -c cascade -n '__fish_use_subcommand' -a add -d 'Add URLs to the download queue'
-complete -c cascade -n '__fish_use_subcommand' -a batch -d 'Add a batch of URLs to the download queue'
+complete -c cascade -n '__fish_use_subcommand' -a add -d 'Add URLs, magnet links or .torrent files to the download queue'
+complete -c cascade -n '__fish_use_subcommand' -a batch -d 'Add a batch of URLs or magnet links to the download queue'
 complete -c cascade -n '__fish_use_subcommand' -a list -d 'Show downloads in the queue as JSON'
 complete -c cascade -n '__fish_use_subcommand' -a status -d 'Show downloads in the queue as JSON'
 complete -c cascade -n '__fish_use_subcommand' -a pause -d 'Pause a download by ID'

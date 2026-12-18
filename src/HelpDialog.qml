@@ -101,6 +101,14 @@ AppDialog {
             font.pixelSize: Math.max(10, theme.textSize - 1)
             wrapMode: Text.Wrap
         }
+        Label {
+            Layout.fillWidth: true
+            visible: !backend.torrentsAvailable
+            text: qsTr("Torrent support isn't available in this build. Install libtorrent-rasterbar and rebuild Cascade to enable it.")
+            color: theme.warning
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            wrapMode: Text.Wrap
+        }
     }
 
     RowLayout {

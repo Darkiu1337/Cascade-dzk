@@ -14,9 +14,11 @@ public:
     explicit PortalDirectoryPicker(QObject *parent = nullptr);
 
     Q_INVOKABLE void chooseFolder(const QString &current = {});
+    Q_INVOKABLE void chooseTorrentFile(const QString &current = {});
 
 signals:
     void folderChosen(const QUrl &folder);
+    void torrentFileChosen(const QUrl &file);
     void failed(const QString &message);
 
 private slots:
@@ -26,7 +28,12 @@ private:
     void disconnectPending();
     void closePending();
 
+    enum class PendingKind { Folder, TorrentFile };
+    void openChooser(bool directory, const QString &acceptLabel, const QString &title,
+                     const QString &current, bool torrentFile);
+
     QDBusServiceWatcher m_portalWatcher;
     QString m_pendingPath;
+    PendingKind m_pendingKind = PendingKind::Folder;
     int m_generation = 0;
 };

@@ -2,7 +2,8 @@
 
 A fast, native download manager for Linux, built with Qt Quick and libcurl.
 It splits a file into up to 16 connections, survives pauses and restarts,
-takes over downloads from the browser, and grabs video and audio with yt-dlp.
+takes over downloads from the browser, grabs video and audio with yt-dlp, and
+downloads BitTorrent magnets and .torrent files when built with libtorrent.
 
 No web view. No accounts. No telemetry. No AI. One small process, one window.
 
@@ -21,6 +22,11 @@ No web view. No accounts. No telemetry. No AI. One small process, one window.
 - **Video and audio** from YouTube, Vimeo, SoundCloud and 1,800+ other sites.
   Pick a resolution and get MP4, or MP3 only. Captured HLS and DASH streams
   work too.
+- **BitTorrent** (optional, built with libtorrent-rasterbar): paste a magnet
+  link, pick a .torrent file or drop one on the window. Choose files in the
+  inspector, cap download and upload speeds, and optionally seed by ratio,
+  time or manually (off by default). Settings control the listen port and
+  DHT, peer exchange, local discovery and UPnP/NAT-PMP defaults.
 - **Batch links**: paste a list, or expand `file[001-100].zip` and
   `file{a-f}.zip` patterns.
 - **Site grabber**: walk a page to a chosen depth, filter by extension, pick
@@ -42,11 +48,14 @@ No web view. No accounts. No telemetry. No AI. One small process, one window.
 
 Requires Qt 6, libcurl, cmake, a C++ compiler, pkg-config, and `python3` for
 the native host registration. `libarchive` enables archive extraction when
-present at build time. On Omarchy/Arch:
+present at build time. `libtorrent-rasterbar` (with Boost headers, package
+`boost` on Arch) enables native BitTorrent support when present at build time;
+without it Cascade still builds and torrent controls stay hidden. On
+Omarchy/Arch:
 
 ```sh
 sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative \
-  qt6-svg curl sqlite hicolor-icon-theme python libarchive
+  qt6-svg curl sqlite hicolor-icon-theme python libarchive boost libtorrent-rasterbar
 ```
 
 Optional runtime tools: `yt-dlp` and `ffmpeg` for video/audio.
@@ -96,10 +105,11 @@ Browser → Repair* rewrites the host manifest if the connection is ever lost.
 
 ## Desktop integration and CLI
 
-The desktop entry (`share/cascade.desktop`) launches `cascade %U`, so URLs
-handed to it by the launcher are forwarded to the running instance (or start
-Cascade). Local files are not imported by Cascade; only downloadable URLs are
-accepted. It also declares four launcher actions:
+The desktop entry (`share/cascade.desktop`) launches `cascade %U`, so URLs,
+magnet links and `.torrent` files handed to it by the launcher or desktop are
+forwarded to the running instance (or start Cascade). It declares
+`application/x-bittorrent` and `x-scheme-handler/magnet` MIME associations
+and four launcher actions:
 
 | Launcher action | Command | Purpose |
 |---|---|---|
@@ -113,12 +123,12 @@ Run `cascade --help` for the compact summary; the full reference is in
 
 | Command | Purpose |
 |---|---|
-| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url...>` | Add URLs to the queue (forwards to the running instance or starts one in the background) |
+| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url\|magnet\|file.torrent...>` | Add HTTP/FTP URLs, magnet links or local .torrent paths to the queue (forwards to the running instance or starts one in the background); JSON output includes `ids`, `count` and per-item `errors` |
 | `cascade batch [options] <url...>` | Add a batch of URLs using the batch-link parser; accepts the same options as `add` |
 | `cascade list` / `cascade status` | Print queue state as JSON; exits non-zero if no instance is running |
 | `cascade pause <id>` / `resume <id>` / `remove <id> [--delete-file]` | Control one download; `remove` without `--delete-file` leaves the file on disk |
 | `cascade open <id>` / `extract <id>` / `verify <id>` | Open the file, extract a completed archive (with libarchive), or verify its checksum |
-| `cascade pause-all` / `resume-all` / `open-folder` | Queue-wide actions used by the launcher |
+| `cascade pause-all` / `resume-all` / `open-folder` | Queue-wide actions used by the launcher; pausing also pauses seeding torrents |
 | `cascade --new-download` | Show the app and open the New Download dialog |
 | `cascade [--background] [--show] [url...]` | Main entry: launch the app, or forward positional URLs from the launcher (`%U`) to it |
 
@@ -197,11 +207,12 @@ the option that writes native messaging manifests into your home directory.
 
 ```
 src/downloadengine.*     libcurl multi loop: probe, segments, retries, writes
+src/torrentengine.*      libtorrent session on its own thread (optional build)
 src/backend.*            queue, SQLite history, settings, IPC, grabber, videos
 src/extractor.*          archive extraction (libarchive when available)
 src/ipcserver.*          loopback HTTP for the native host (token protected)
 src/nativehost.cpp       the browser's stdio native messaging host
-src/portalfilepicker.*   folder chooser through xdg-desktop-portal
+src/portalfilepicker.*   folder and .torrent chooser through xdg-desktop-portal
 src/tray.*               system tray icon and menu (StatusNotifierItem)
 src/Main.qml             the window; the rest of src/*.qml are its parts
 extension/               MV3 extension for Chromium and Firefox
@@ -214,9 +225,12 @@ Downloads are written straight to their final offsets in one part file, then
 checkpoints segment positions every 1.5 seconds, so an interrupted download
 picks up where it stopped instead of starting again.
 
-The application is a single C++ process with one network thread. The UI is
+The application is a single C++ process with one network thread (plus a
+dedicated libtorrent thread when built with torrent support). The UI is
 compiled QML; there is no embedded browser and no JavaScript runtime doing the
-work.
+work. Torrent metadata, .fastresume files and resolved .torrent copies live
+only in the private data directory (`$XDG_DATA_HOME/cascade/torrents/`) with
+owner-only permissions; downloaded files stay in the chosen download folder.
 
 ## Credits
 

@@ -9,7 +9,8 @@ AppDialog {
     dialogWidth: 560
     title: browserMode ? qsTr("Download this file") : qsTr("New download")
     acceptText: startPausedSwitch.checked ? qsTr("Add to queue") : qsTr("Download")
-    acceptEnabled: urlField.text.trim() !== ""
+    acceptEnabled: urlField.text.trim() !== "" || torrentFile !== ""
+    closeOnAccept: false
 
     signal openVideoRequested(string url)
     signal openGrabberRequested(string url)
@@ -17,8 +18,14 @@ AppDialog {
     property bool browserMode: false
     property bool showAdvanced: false
     property var context: ({})
-    readonly property bool looksLikeVideo: !browserMode && urlField.text.trim() !== "" && backend.isVideoSiteUrl(urlField.text)
-    readonly property bool looksLikeFolder: !browserMode && urlField.text.trim() !== "" && backend.isFolderUrl(urlField.text)
+    property string formError: ""
+    property string torrentFile: ""
+    property string torrentFileName: ""
+    property string torrentError: ""
+    readonly property bool isMagnet: !browserMode && urlField.text.trim().toLowerCase().startsWith("magnet:")
+    readonly property bool isTorrent: isMagnet || (urlField.text.trim() === "" && torrentFile !== "")
+    readonly property bool looksLikeVideo: !browserMode && urlField.text.trim() !== "" && !isMagnet && backend.isVideoSiteUrl(urlField.text)
+    readonly property bool looksLikeFolder: !browserMode && urlField.text.trim() !== "" && !isMagnet && backend.isFolderUrl(urlField.text)
     property var categories: [
         { key: "Auto", label: qsTr("Automatic") },
         { key: "Video", label: qsTr("Video") },
@@ -34,6 +41,10 @@ AppDialog {
         browserMode = false
         showAdvanced = false
         context = ({})
+        formError = ""
+        torrentFile = ""
+        torrentFileName = ""
+        torrentError = ""
         urlField.text = ""
         nameField.text = ""
         folderField.text = backend.downloadDir
@@ -54,6 +65,10 @@ AppDialog {
     function openBrowser(payload) {
         browserMode = true
         showAdvanced = false
+        formError = ""
+        torrentFile = ""
+        torrentFileName = ""
+        torrentError = ""
         context = payload
         urlField.text = payload.url || ""
         const name = payload.filename || payload.fileName || Format.fileNameFromUrl(payload.url || "")
@@ -82,7 +97,22 @@ AppDialog {
         }
         function onFolderChoiceFailed(message) {
             if (dialog.visible)
-                backend.showToast(message, "error")
+                dialog.formError = message
+        }
+        function onTorrentFileChosen(url) {
+            if (!dialog.visible)
+                return
+            const path = decodeURIComponent(String(url).replace("file://", ""))
+            const info = backend.checkTorrentFile(path)
+            if (!info.ok) {
+                dialog.torrentError = info.errorMessage || qsTr("Could not read this torrent file. Try another file.")
+                return
+            }
+            dialog.torrentFile = path
+            dialog.torrentFileName = info.fileName || path.split("/").pop()
+            dialog.torrentError = ""
+            dialog.formError = ""
+            dialog.urlField.text = ""
         }
     }
 
@@ -98,11 +128,99 @@ AppDialog {
         AppTextField {
             id: urlField
             Layout.fillWidth: true
-            placeholderText: "https://…"
+            placeholderText: qsTr("https://… or magnet:…")
             iconName: "link"
             showClear: !dialog.browserMode
             readOnly: dialog.browserMode
-            onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); dialog.close() }
+            onTextChanged: if (text.trim() !== "") dialog.formError = ""
+            onAccepted: if (dialog.acceptEnabled) { dialog.accepted(); if (dialog.formError === "") dialog.close() }
+        }
+        RowLayout {
+            visible: backend.torrentsAvailable && !dialog.browserMode
+            Layout.fillWidth: true
+            spacing: 8
+            AppButton {
+                objectName: "chooseTorrentButton"
+                text: qsTr("Choose .torrent…")
+                small: true
+                iconName: "folder"
+                onClicked: {
+                    dialog.formError = ""
+                    dialog.torrentError = ""
+                    backend.chooseTorrentFile()
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: dialog.torrentFile !== ""
+                text: dialog.torrentFileName
+                color: theme.foreground
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                elide: Text.ElideMiddle
+            }
+            AppIconButton {
+                visible: dialog.torrentFile !== ""
+                iconName: "close"
+                iconSize: 13
+                tip: qsTr("Clear")
+                onClicked: {
+                    dialog.torrentFile = ""
+                    dialog.torrentFileName = ""
+                    dialog.torrentError = ""
+                }
+            }
+        }
+        Label {
+            visible: dialog.torrentError !== ""
+            Layout.fillWidth: true
+            text: dialog.torrentError
+            color: theme.danger
+            font.pixelSize: Math.max(10, theme.textSize - 2)
+            wrapMode: Text.Wrap
+        }
+        Label {
+            visible: dialog.isMagnet && !backend.torrentsAvailable
+            Layout.fillWidth: true
+            text: qsTr("Torrent support isn't available in this build.")
+            color: theme.danger
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            wrapMode: Text.Wrap
+        }
+        Label {
+            visible: dialog.formError !== ""
+            Layout.fillWidth: true
+            text: dialog.formError
+            color: theme.danger
+            font.pixelSize: Math.max(10, theme.textSize - 1)
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Rectangle {
+        visible: dialog.isTorrent
+        Layout.fillWidth: true
+        implicitHeight: torrentHintRow.implicitHeight + 18
+        radius: theme.radiusSm
+        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10)
+        border.width: 1
+        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
+
+        RowLayout {
+            id: torrentHintRow
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 10
+            AppIcon { name: "magnet"; size: 16; color: theme.accent }
+            Label {
+                Layout.fillWidth: true
+                text: dialog.isMagnet
+                      ? qsTr("Torrent magnet link")
+                      : qsTr("Torrent file") + " · " + dialog.torrentFileName
+                color: theme.foreground
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                wrapMode: Text.Wrap
+            }
         }
     }
 
@@ -180,6 +298,7 @@ AppDialog {
     }
 
     ColumnLayout {
+        visible: !dialog.isTorrent
         Layout.fillWidth: true
         spacing: 6
         Label {
@@ -222,6 +341,7 @@ AppDialog {
     }
 
     RowLayout {
+        visible: !dialog.isTorrent
         Layout.fillWidth: true
         spacing: 14
         ColumnLayout {
@@ -304,6 +424,7 @@ AppDialog {
                 Layout.fillWidth: true
                 spacing: 12
                 ColumnLayout {
+                    visible: !dialog.isTorrent
                     Layout.fillWidth: true
                     spacing: 4
                     Label { text: qsTr("Referrer"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
@@ -330,6 +451,7 @@ AppDialog {
             }
 
             ColumnLayout {
+                visible: !dialog.isTorrent
                 Layout.fillWidth: true
                 spacing: 4
                 Label { text: qsTr("Cookies"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
@@ -342,6 +464,7 @@ AppDialog {
             }
 
             ColumnLayout {
+                visible: !dialog.isTorrent
                 Layout.fillWidth: true
                 spacing: 4
                 Label { text: qsTr("Checksum (optional)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
@@ -354,6 +477,7 @@ AppDialog {
             }
 
             RowLayout {
+                visible: !dialog.isTorrent
                 Layout.fillWidth: true
                 spacing: 12
                 ColumnLayout {
@@ -389,6 +513,7 @@ AppDialog {
             }
             AppSwitch {
                 id: extractSwitch
+                visible: !dialog.isTorrent
                 Layout.fillWidth: true
                 text: qsTr("Extract archive when finished")
                 checked: false
@@ -404,12 +529,37 @@ AppDialog {
 
     onAccepted: {
         const rawUrl = urlField.text.trim()
+        dialog.formError = ""
         if (dialog.looksLikeFolder) {
+            dialog.close()
             dialog.openGrabberRequested(rawUrl)
             return
         }
         if (dialog.looksLikeVideo) {
+            dialog.close()
             dialog.openVideoRequested(rawUrl)
+            return
+        }
+        if (dialog.isTorrent || dialog.torrentFile !== "") {
+            if (!backend.torrentsAvailable) {
+                dialog.formError = qsTr("Torrent support isn't available in this build.")
+                return
+            }
+            const torrentFields = {
+                url: rawUrl,
+                saveDir: folderField.text.trim(),
+                speedLimit: speedLimitBox.limits[speedLimitBox.currentIndex],
+                start: !startPausedSwitch.checked,
+                source: dialog.browserMode ? "browser" : "manual"
+            }
+            if (rawUrl === "" && dialog.torrentFile !== "")
+                torrentFields.torrentFile = dialog.torrentFile
+            const result = backend.addDownloadChecked(torrentFields)
+            if (result.errorMessage !== "") {
+                dialog.formError = result.errorMessage
+                return
+            }
+            dialog.close()
             return
         }
         const fields = {
@@ -437,8 +587,14 @@ AppDialog {
             fields.size = dialog.context.fileSize || dialog.context.size || -1
             fields.mime = dialog.context.mime || ""
             backend.acceptDownload(fields)
-        } else {
-            backend.addDownload(fields)
+            dialog.close()
+            return
         }
+        const result = backend.addDownloadChecked(fields)
+        if (result.errorMessage !== "") {
+            dialog.formError = result.errorMessage
+            return
+        }
+        dialog.close()
     }
 }

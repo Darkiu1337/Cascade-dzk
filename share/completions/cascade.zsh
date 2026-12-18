@@ -6,8 +6,8 @@
 _cascade() {
     local -a commands
     commands=(
-        'add:Add URLs to the download queue'
-        'batch:Add a batch of URLs to the download queue'
+        'add:Add URLs, magnet links or .torrent files to the download queue'
+        'batch:Add a batch of URLs or magnet links to the download queue'
         'list:Show downloads in the queue as JSON'
         'status:Show downloads in the queue as JSON'
         'pause:Pause a download by ID'
@@ -51,7 +51,7 @@ _cascade() {
                         '--json[Print JSON output]' \
                         '--help[Show help]' \
                         '-h[Show help]' \
-                        '*:url:'
+                        '*:url, magnet or .torrent:_files'
                     ;;
                 list|status)
                     _arguments \

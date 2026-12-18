@@ -11,12 +11,14 @@ ApplicationWindow {
 
     property var info: ({})
     property bool resolvedOnce: false
+    readonly property bool isTorrent: Boolean(info.torrent)
+    readonly property bool canOverwriteTorrent: Boolean(info.canOverwrite)
     readonly property int baseWidth: 560
     readonly property int computedHeight: Math.max(304, Math.ceil(bodyCol.implicitHeight + 124))
 
     flags: Qt.Dialog | Qt.FramelessWindowHint
     visible: false
-    title: qsTr("Duplicate download") + " — Cascade"
+    title: (dupWin.isTorrent ? qsTr("Duplicate torrent") : qsTr("Duplicate download")) + " — Cascade"
     color: theme.surface
 
     width: baseWidth
@@ -112,7 +114,7 @@ ApplicationWindow {
                     }
 
                     Label {
-                        text: qsTr("Duplicate download")
+                        text: dupWin.isTorrent ? qsTr("Duplicate torrent") : qsTr("Duplicate download")
                         color: theme.foreground
                         font.pixelSize: theme.textSize + 3
                         font.weight: Font.DemiBold
@@ -175,10 +177,12 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             readonly property bool inList: !!dupWin.info.inList
                             readonly property bool onDisk: !!dupWin.info.onDisk
-                            readonly property string reason: inList && onDisk
-                                                             ? qsTr("Already in your download list and on disk")
-                                                             : (onDisk ? qsTr("File already exists on disk")
-                                                                       : qsTr("Already in your download list"))
+                            readonly property string reason: dupWin.isTorrent
+                                                             ? qsTr("A file or folder with this name already exists.")
+                                                             : (inList && onDisk
+                                                                ? qsTr("Already in your download list and on disk")
+                                                                : (onDisk ? qsTr("File already exists on disk")
+                                                                          : qsTr("Already in your download list")))
                             readonly property string statusPart: dupWin.info.existingStatus
                                                                  ? Format.statusLabel(dupWin.info.existingStatus)
                                                                  : ""
@@ -202,6 +206,15 @@ ApplicationWindow {
                             font.pixelSize: Math.max(10, theme.textSize - 2)
                             elide: Text.ElideMiddle
                         }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: dupWin.isTorrent && !dupWin.canOverwriteTorrent
+                            text: qsTr("That folder has other files. Choose another name or folder.")
+                            color: theme.danger
+                            font.pixelSize: Math.max(10, theme.textSize - 2)
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
 
@@ -210,7 +223,7 @@ ApplicationWindow {
                     spacing: 5
 
                     Label {
-                        text: qsTr("New file name for redownload")
+                        text: dupWin.isTorrent ? qsTr("New name for torrent") : qsTr("New file name for redownload")
                         color: theme.muted
                         font.pixelSize: Math.max(10, theme.textSize - 1)
                         font.weight: Font.Medium
@@ -243,7 +256,7 @@ ApplicationWindow {
                 spacing: 8
 
                 AppButton {
-                    text: qsTr("Ignore")
+                    text: dupWin.isTorrent ? qsTr("Skip") : qsTr("Ignore")
                     ghost: true
                     onClicked: dupWin.chooseIgnore()
                 }
@@ -251,6 +264,7 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
 
                 AppButton {
+                    visible: !dupWin.isTorrent
                     text: qsTr("Delete and redownload")
                     iconName: "trash"
                     danger: true
@@ -258,7 +272,16 @@ ApplicationWindow {
                 }
 
                 AppButton {
-                    text: qsTr("Download with new name")
+                    visible: dupWin.isTorrent
+                    text: qsTr("Replace files")
+                    iconName: "trash"
+                    danger: true
+                    enabled: dupWin.canOverwriteTorrent
+                    onClicked: dupWin.chooseOverwrite()
+                }
+
+                AppButton {
+                    text: dupWin.isTorrent ? qsTr("Rename") : qsTr("Download with new name")
                     iconName: "download"
                     primary: true
                     enabled: nameField.text.trim() !== ""

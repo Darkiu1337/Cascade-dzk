@@ -461,5 +461,8 @@
   },
   "diagnosticsUnsupported": {
     "message": "このバージョンの Cascade は診断に対応していません。"
+  },
+  "torrentsUnsupported": {
+    "message": "このビルドではトレントが利用できません。"
   }
 }

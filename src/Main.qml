@@ -40,6 +40,7 @@ ApplicationWindow {
     property bool quitConfirmed: false
     property string pendingDeleteId: ""
     property string pendingDeleteName: ""
+    property bool pendingDeleteIsTorrent: false
 
     readonly property string pageTitle: {
         if (backend.category !== "all")
@@ -91,6 +92,7 @@ ApplicationWindow {
     function requestDeleteFile(id, name) {
         pendingDeleteId = id
         pendingDeleteName = name
+        pendingDeleteIsTorrent = backend.kindForDownload(id) === "torrent"
         deleteFileDialog.open()
     }
 
@@ -729,7 +731,7 @@ ApplicationWindow {
                 anchors.centerIn: parent
                 spacing: 10
                 AppIcon { Layout.alignment: Qt.AlignHCenter; name: "download"; size: 42; color: theme.accent }
-                Label { text: qsTr("Drop links to download"); color: theme.foreground; font.pixelSize: theme.textSize + 8; font.weight: Font.DemiBold }
+                Label { text: qsTr("Drop links, magnets or .torrent files"); color: theme.foreground; font.pixelSize: theme.textSize + 8; font.weight: Font.DemiBold }
             }
         }
 
@@ -771,9 +773,11 @@ ApplicationWindow {
     }
     ConfirmDialog {
         id: deleteFileDialog
-        title: qsTr("Delete file from disk?")
-        message: qsTr("Remove %1 from Cascade and permanently delete the file from disk.").arg(win.pendingDeleteName)
-        acceptText: qsTr("Delete file")
+        title: win.pendingDeleteIsTorrent ? qsTr("Delete torrent files?") : qsTr("Delete file from disk?")
+        message: win.pendingDeleteIsTorrent
+                 ? qsTr("Remove %1 from Cascade and permanently delete its downloaded files from disk.").arg(win.pendingDeleteName)
+                 : qsTr("Remove %1 from Cascade and permanently delete the file from disk.").arg(win.pendingDeleteName)
+        acceptText: win.pendingDeleteIsTorrent ? qsTr("Delete files") : qsTr("Delete file")
         cancelText: qsTr("Cancel")
         danger: true
         onAccepted: {
@@ -781,6 +785,7 @@ ApplicationWindow {
                 backend.removeDownload(win.pendingDeleteId, true)
             win.pendingDeleteId = ""
             win.pendingDeleteName = ""
+            win.pendingDeleteIsTorrent = false
         }
     }
     ConfirmDialog {

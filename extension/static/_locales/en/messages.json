@@ -461,5 +461,8 @@
   },
   "diagnosticsUnsupported": {
     "message": "Diagnostics aren’t supported by this version of Cascade."
+  },
+  "torrentsUnsupported": {
+    "message": "Torrent support isn't available in this build."
   }
 }

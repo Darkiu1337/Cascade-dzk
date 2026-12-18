@@ -2,16 +2,24 @@
 pkgname=cascade
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Fast, native Qt Quick download manager with browser capture and video downloads"
+pkgdesc="Fast, native Qt Quick download manager with browser capture, video and torrent downloads"
 arch=('x86_64')
 url="https://github.com/Darkiu1337/Cascade-dzk"
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'curl' 'sqlite' 'libarchive' 'hicolor-icon-theme')
-makedepends=('cmake' 'pkgconf' 'nodejs' 'npm')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'curl' 'sqlite' 'libarchive' 'libtorrent-rasterbar' 'hicolor-icon-theme')
+makedepends=('cmake' 'pkgconf' 'boost' 'nodejs' 'npm')
 optdepends=(
   'yt-dlp: video and audio downloads'
   'ffmpeg: merge video and audio streams'
 )
+
+post_install() {
+  update-desktop-database -q usr/share/applications 2>/dev/null || true
+}
+
+post_upgrade() {
+  update-desktop-database -q usr/share/applications 2>/dev/null || true
+}
 
 # Place a release archive with a top-level cascade-$pkgver/ directory next to
 # this PKGBUILD (see packaging/README.md). Replace the checksum with the

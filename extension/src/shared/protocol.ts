@@ -79,7 +79,7 @@ export interface HelloReply extends OkReply {
   app: AppInfo;
   protocol?: number;
   /** Optional feature list for backward compatibility; values may include "queue", "control",
-   *  "resolveFolder", "diagnostics" and "refreshCookies". */
+   *  "resolveFolder", "diagnostics", "refreshCookies" and "torrents". */
   capabilities?: string[];
   /** Partial settings are merged over the defaults. */
   settings?: Partial<CaptureSettings>;
@@ -125,6 +125,8 @@ export interface DownloadReply extends OkReply {
   /** false → the app declined; the extension lets the browser download it. */
   accepted: boolean;
   downloadId?: string;
+  /** Present when accepted is false (e.g. unsupported torrents, invalid magnet). */
+  error?: ProtocolError;
 }
 
 // ---- batch ---------------------------------------------------------------

@@ -13,6 +13,7 @@ ApplicationWindow {
     property var context: ({})
     property bool showAdvanced: false
     property bool acceptedOnce: false
+    readonly property bool isTorrent: String(context.url || "").toLowerCase().startsWith("magnet:")
     readonly property int baseWidth: 540
     readonly property int baseCollapsedHeight: 432
     readonly property int baseExpandedHeight: 616
@@ -68,8 +69,13 @@ ApplicationWindow {
             show()
             raise()
             requestActivate()
-            nameField.forceActiveFocus()
-            nameField.selectAll()
+            if (promptWin.isTorrent) {
+                folderField.forceActiveFocus()
+                folderField.selectAll()
+            } else {
+                nameField.forceActiveFocus()
+                nameField.selectAll()
+            }
         })
     }
 
@@ -80,19 +86,21 @@ ApplicationWindow {
         acceptedOnce = true
         const fields = {
             url: rawUrl,
-            fileName: nameField.text.trim(),
             saveDir: folderField.text.trim(),
-            category: categoryBox.currentValue,
-            connections: connectionsSlider.value,
             speedLimit: speedLimitBox.limits[speedLimitBox.currentIndex],
-            start: !startPausedSwitch.checked,
-            size: context.fileSize || context.size || -1,
-            mime: context.mime || ""
+            start: !startPausedSwitch.checked
         }
-        if (referrerField.text.trim() !== "")
-            fields.referrer = referrerField.text.trim()
-        if (cookiesField.text.trim() !== "")
-            fields.cookies = cookiesField.text.trim()
+        if (!promptWin.isTorrent) {
+            fields.fileName = nameField.text.trim()
+            fields.category = categoryBox.currentValue
+            fields.connections = connectionsSlider.value
+            fields.size = context.fileSize || context.size || -1
+            fields.mime = context.mime || ""
+            if (referrerField.text.trim() !== "")
+                fields.referrer = referrerField.text.trim()
+            if (cookiesField.text.trim() !== "")
+                fields.cookies = cookiesField.text.trim()
+        }
         backend.acceptDownload(fields)
         hide()
     }
@@ -220,7 +228,34 @@ ApplicationWindow {
                 }
             }
 
+            Rectangle {
+                visible: promptWin.isTorrent
+                Layout.fillWidth: true
+                implicitHeight: torrentHintRow.implicitHeight + 18
+                radius: theme.radiusSm
+                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
+
+                RowLayout {
+                    id: torrentHintRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 10
+                    spacing: 10
+                    AppIcon { name: "magnet"; size: 16; color: theme.accent }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Torrent magnet link")
+                        color: theme.foreground
+                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
             ColumnLayout {
+                visible: !promptWin.isTorrent
                 Layout.fillWidth: true
                 spacing: 5
                 Label {
@@ -263,6 +298,7 @@ ApplicationWindow {
             }
 
             RowLayout {
+                visible: !promptWin.isTorrent
                 Layout.fillWidth: true
                 spacing: 14
                 ColumnLayout {
@@ -334,6 +370,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         spacing: 10
                         ColumnLayout {
+                            visible: !promptWin.isTorrent
                             Layout.fillWidth: true
                             spacing: 4
                             Label { text: qsTr("Referrer"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }
@@ -360,6 +397,7 @@ ApplicationWindow {
                     }
 
                     ColumnLayout {
+                        visible: !promptWin.isTorrent
                         Layout.fillWidth: true
                         spacing: 4
                         Label { text: qsTr("Cookies"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1) }

@@ -26,12 +26,26 @@ Item {
     required property string checksumStatus
     required property bool archived
     required property bool extracted
+    required property real torrentUploadRate
+    required property real torrentRatio
+    required property int torrentPeers
+    required property int torrentSeeds
+    required property real torrentUploaded
+    required property real torrentDownloaded
+    required property real torrentSeedSeconds
+    required property string torrentInfoHash
+    required property string torrentTracker
+    required property bool torrentMetadataAvailable
+    required property bool torrentPayloadComplete
+    required property var torrentFiles
+    required property bool removing
 
     signal removeRequested(string id)
     signal deleteFileRequested(string id, string name)
 
     readonly property bool selected: backend.selectedId === downloadId
     readonly property bool active: status === "downloading" || status === "probing"
+    readonly property bool seeding: status === "seeding"
     readonly property color accentColor: Format.categoryColor(category, theme.colors)
     readonly property bool completed: status === "completed"
     readonly property bool failed: status === "failed"
@@ -119,7 +133,7 @@ Item {
                     visible: root.host !== ""
                 }
                 Label {
-                    text: root.failed ? root.error : Format.statusLabel(root.status)
+                    text: root.removing ? qsTr("Removing…") : (root.failed ? root.error : Format.statusLabel(root.status, root.kind))
                     color: root.failed ? theme.danger
                          : root.active ? Format.statusColor(root.status, theme.colors)
                          : root.completed ? theme.success
@@ -163,9 +177,10 @@ Item {
             spacing: 5
             AppProgressBar {
                 Layout.fillWidth: true
-                value: root.progress
+                value: root.seeding ? 1.0 : root.progress
                 indeterminate: root.active && root.progress < 0
                 barColor: root.failed ? theme.danger
+                         : root.seeding ? theme.success
                          : root.completed ? theme.success
                          : root.paused ? theme.warning
                          : theme.accent
@@ -173,8 +188,8 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Label {
-                    text: root.active || root.completed || root.paused ? Format.percent(root.progress)
-                          : root.status === "queued" ? qsTr("Waiting") : ""
+                    text: root.seeding ? Format.percent(1) : (root.active || root.completed || root.paused ? Format.percent(root.progress)
+                          : root.status === "queued" ? qsTr("Waiting") : "")
                     color: theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 2)
                 }
@@ -191,7 +206,7 @@ Item {
 
         // Speed / ETA / Completed checkmark — perfectly vertically centered
         Item {
-            Layout.preferredWidth: 76
+            Layout.preferredWidth: 88
             Layout.preferredHeight: 32
             Layout.alignment: Qt.AlignVCenter
 
@@ -228,6 +243,29 @@ Item {
                     font.pixelSize: Math.max(10, theme.textSize - 2)
                 }
             }
+
+            ColumnLayout {
+                visible: root.seeding
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: "↑ " + (root.torrentUploadRate > 0 ? Format.speed(root.torrentUploadRate) : "—")
+                    color: theme.foreground
+                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: "Ratio " + Number(root.torrentRatio || 0).toFixed(2)
+                    color: theme.muted
+                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                }
+            }
         }
 
         RowLayout {
@@ -245,6 +283,7 @@ Item {
                      : root.paused || root.status === "queued" ? qsTr("Resume")
                      : qsTr("Pause")
                 iconSize: 15
+                enabled: !root.removing
                 onClicked: {
                     if (root.completed)
                         backend.revealFile(root.downloadId)
@@ -259,7 +298,7 @@ Item {
                 tip: qsTr("Remove")
                 iconSize: 13
                 opacity: hover.hovered || root.selected ? 1 : 0
-                enabled: hover.hovered || root.selected
+                enabled: (hover.hovered || root.selected) && !root.removing
                 onClicked: root.removeRequested(root.downloadId)
             }
         }
@@ -270,12 +309,12 @@ Item {
     AppContextMenu {
         id: rowMenu
         items: [
-            { text: qsTr("Open"), icon: "external", enabled: root.completed, action: function() { backend.openFile(root.downloadId) } },
-            { text: qsTr("Show in folder"), icon: "folder", action: function() { backend.revealFile(root.downloadId) } },
+            { text: qsTr("Open"), icon: "external", enabled: root.completed && !root.removing, action: function() { backend.openFile(root.downloadId) } },
+            { text: qsTr("Show in folder"), icon: "folder", enabled: !root.removing, action: function() { backend.revealFile(root.downloadId) } },
             {
                 text: root.failed ? qsTr("Retry") : (root.status === "paused" || root.status === "queued") ? qsTr("Resume") : qsTr("Pause"),
                 icon: root.failed ? "refresh" : (root.status === "paused" || root.status === "queued") ? "play" : "pause",
-                enabled: root.failed || !root.completed,
+                enabled: !root.removing && (root.failed || !root.completed),
                 action: function() {
                     if (root.failed)
                         backend.resumeDownload(root.downloadId)
@@ -284,31 +323,36 @@ Item {
                 }
             },
             {
+                text: qsTr("Stop seeding"), icon: "stop",
+                enabled: root.seeding && !root.removing,
+                action: function() { backend.stopSeeding(root.downloadId) }
+            },
+            {
                 text: qsTr("Move up"), icon: "chevron-up",
-                enabled: !root.completed && !root.failed,
+                enabled: !root.removing && !root.completed && !root.failed,
                 action: function() { backend.moveDownload(root.downloadId, -1) }
             },
             {
                 text: qsTr("Move down"), icon: "chevron-down",
-                enabled: !root.completed && !root.failed,
+                enabled: !root.removing && !root.completed && !root.failed,
                 action: function() { backend.moveDownload(root.downloadId, 1) }
             },
-            { text: qsTr("Restart from scratch"), icon: "refresh", action: function() { backend.restartDownload(root.downloadId) } },
+            { text: qsTr("Restart from scratch"), icon: "refresh", enabled: !root.removing, action: function() { backend.restartDownload(root.downloadId) } },
             {
                 text: qsTr("Verify checksum"), icon: "check",
-                enabled: root.completed && root.checksumStatus !== "none",
+                enabled: !root.removing && root.completed && root.checksumStatus !== "none",
                 action: function() { backend.verifyDownload(root.downloadId) }
             },
             {
                 text: qsTr("Extract archive"), icon: "archive",
-                enabled: root.completed && root.isArchive && !root.extracted,
+                enabled: !root.removing && root.completed && root.isArchive && !root.extracted,
                 action: function() { backend.extractDownload(root.downloadId) }
             },
-            { text: qsTr("Download again"), icon: "download", enabled: root.completed, action: function() { backend.redownloadDownload(root.downloadId) } },
+            { text: qsTr("Download again"), icon: "download", enabled: !root.removing && root.completed && root.kind !== "torrent", action: function() { backend.redownloadDownload(root.downloadId) } },
             { separator: true },
-            { text: qsTr("Copy link"), icon: "link", action: function() { backend.copyText(root.url) } },
-            { text: qsTr("Remove from list"), icon: "close", action: function() { backend.removeDownload(root.downloadId, false) } },
-            { text: qsTr("Delete file…"), icon: "trash", danger: true, enabled: !root.archived, action: function() { root.deleteFileRequested(root.downloadId, root.fileName) } }
+            { text: qsTr("Copy link"), icon: "link", enabled: !root.removing, action: function() { backend.copyText(root.url) } },
+            { text: qsTr("Remove from list"), icon: "close", enabled: !root.removing, action: function() { backend.removeDownload(root.downloadId, false) } },
+            { text: qsTr("Delete file…"), icon: "trash", danger: true, enabled: !root.archived && !root.removing, action: function() { root.deleteFileRequested(root.downloadId, root.fileName) } }
         ]
     }
 
@@ -326,7 +370,7 @@ Item {
             backend.selectDownload(root.downloadId)
         }
         onDoubleClicked: function(mouse) {
-            if (mouse.button === Qt.LeftButton && root.completed)
+            if (mouse.button === Qt.LeftButton && root.completed && !root.removing)
                 backend.openFile(root.downloadId)
         }
     }

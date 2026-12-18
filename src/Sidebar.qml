@@ -16,6 +16,7 @@ Rectangle {
         case "Programs": return qsTr("Programs")
         case "Documents": return qsTr("Documents")
         case "Images": return qsTr("Images")
+        case "Torrents": return qsTr("Torrents")
         default: return qsTr("Other")
         }
     }
@@ -139,7 +140,9 @@ Rectangle {
                 }
 
                 Repeater {
-                    model: ["Video", "Audio", "Archives", "Programs", "Documents", "Images", "Other"]
+                    model: backend.torrentsAvailable
+                           ? ["Video", "Audio", "Archives", "Programs", "Documents", "Images", "Torrents", "Other"]
+                           : ["Video", "Audio", "Archives", "Programs", "Documents", "Images", "Other"]
                     NavItem {
                         required property string modelData
                         Layout.fillWidth: true

@@ -2,6 +2,7 @@
 
 #include "extractor.h"
 #include "metalink.h"
+#include "torrentengine.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -23,6 +24,8 @@
 #include <QJsonParseError>
 #include <QLocalSocket>
 #include <QNetworkProxy>
+#include <QNetworkProxyFactory>
+#include <QNetworkProxyQuery>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -209,6 +212,16 @@ QVariantMap defaultSettings() {
     settings.insert(QStringLiteral("reducedMotion"), false);
     settings.insert(QStringLiteral("fontScale"), 1.0);
     settings.insert(QStringLiteral("verifySidecar"), true);
+    settings.insert(QStringLiteral("torrentSeedMode"), QStringLiteral("off"));
+    settings.insert(QStringLiteral("torrentSeedRatio"), 1.0);
+    settings.insert(QStringLiteral("torrentSeedMinutes"), 60);
+    settings.insert(QStringLiteral("torrentListenPort"), 0);
+    settings.insert(QStringLiteral("torrentDht"), true);
+    settings.insert(QStringLiteral("torrentPeX"), true);
+    settings.insert(QStringLiteral("torrentLsd"), false);
+    settings.insert(QStringLiteral("torrentUpnp"), false);
+    settings.insert(QStringLiteral("torrentNatPmp"), false);
+    settings.insert(QStringLiteral("torrentUploadLimit"), 0);
     return settings;
 }
 
@@ -490,6 +503,13 @@ Backend::~Backend() {
     }
     delete m_engine;
     m_engine = nullptr;
+    if (m_torrentEngine && m_torrentThread.isRunning()) {
+        QMetaObject::invokeMethod(m_torrentEngine, &TorrentEngine::shutdown, Qt::BlockingQueuedConnection);
+        m_torrentThread.quit();
+        m_torrentThread.wait(6000);
+    }
+    delete m_torrentEngine;
+    m_torrentEngine = nullptr;
     if (m_db.isOpen())
         m_db.close();
     m_db = QSqlDatabase();
@@ -755,10 +775,250 @@ void Backend::initialize() {
     QMetaObject::invokeMethod(m_engine, [engine = m_engine, savedLimit] { engine->setGlobalSpeedLimit(savedLimit); },
                               Qt::QueuedConnection);
 
+    if (TorrentEngine::available()) {
+        m_torrentEngine = new TorrentEngine;
+        m_torrentEngine->moveToThread(&m_torrentThread);
+        connect(m_torrentEngine, &TorrentEngine::metadataReady, this,
+                [this](const QString &id, const QString &infoHash, const QString &rootName,
+                       const QJsonArray &files, qint64 totalSize, const QString &torrentPath) {
+                    handleTorrentMetadata(id, infoHash, rootName, files, totalSize, torrentPath);
+                });
+        connect(m_torrentEngine, &TorrentEngine::progress, this,
+                [this](const QString &id, const QVariantMap &stats) {
+                    Record *record = this->record(id);
+                    if (!record || record->kind != QStringLiteral("torrent") || m_removingIds.contains(id))
+                        return;
+                    const qint64 nextSize = static_cast<qint64>(stats.value(QStringLiteral("size")).toDouble());
+                    const qint64 received = static_cast<qint64>(stats.value(QStringLiteral("received")).toDouble());
+                    const double downloadRate = stats.value(QStringLiteral("downloadRate")).toDouble();
+                    const bool statusDownloading = record->status == QStringLiteral("downloading");
+                    if (statusDownloading) {
+                        record->speedHistory.append(downloadRate);
+                        while (record->speedHistory.size() > 80)
+                            record->speedHistory.removeFirst();
+                    }
+                    if (nextSize > 0)
+                        record->size = nextSize;
+                    record->received = received;
+                    record->speed = downloadRate;
+                    record->torrentUploadRate = stats.value(QStringLiteral("uploadRate")).toDouble();
+                    record->torrentPeers = stats.value(QStringLiteral("peers")).toInt();
+                    record->torrentSeeds = stats.value(QStringLiteral("seeds")).toInt();
+                    record->torrentUploaded = static_cast<qint64>(stats.value(QStringLiteral("uploaded")).toDouble());
+                    record->torrentDownloaded = static_cast<qint64>(stats.value(QStringLiteral("downloaded")).toDouble());
+                    record->torrentSeedSeconds = static_cast<qint64>(stats.value(QStringLiteral("seedSeconds")).toDouble());
+                    record->torrentRatio = stats.value(QStringLiteral("ratio")).toDouble();
+                    record->torrentTracker = stats.value(QStringLiteral("tracker")).toString();
+                    record->torrentTrackerCount = stats.value(QStringLiteral("trackerCount")).toInt();
+                    record->eta = stats.contains(QStringLiteral("eta"))
+                                      ? static_cast<qint64>(stats.value(QStringLiteral("eta")).toDouble())
+                                      : -1;
+                    if (stats.contains(QStringLiteral("filesProgress")))
+                        m_torrentFileProgress.insert(id, stats.value(QStringLiteral("filesProgress")).toList());
+                    persistTorrentRecord(*record, false);
+                    emitRow(id, {ReceivedRole, SizeRole, ProgressRole, SpeedRole, EtaRole,
+                                 TorrentUploadRateRole, TorrentRatioRole, TorrentPeersRole,
+                                 TorrentSeedsRole, TorrentUploadedRole, TorrentDownloadedRole,
+                                 TorrentSeedSecondsRole, TorrentTrackerRole, TorrentFilesRole});
+                    emit speedChanged();
+                    if (id == m_selected)
+                        updateDetail();
+                });
+        connect(m_torrentEngine, &TorrentEngine::stateChanged, this,
+                [this](const QString &id, const QString &state, const QString &errorCode,
+                       const QString &errorMessage) {
+                    Record *record = this->record(id);
+                    if (!record || record->kind != QStringLiteral("torrent") || m_removingIds.contains(id))
+                        return;
+                    if (record->status == QStringLiteral("paused") || record->status == QStringLiteral("completed"))
+                        return;
+                    if (state == QStringLiteral("seeding")) {
+                        if (record->status != QStringLiteral("seeding")) {
+                            record->status = QStringLiteral("seeding");
+                            record->torrentPayloadComplete = true;
+                            record->torrentPrevStatus.clear();
+                            record->speed = 0;
+                            record->error.clear();
+                            record->errorCode.clear();
+                            persistTorrentRecord(*record, true);
+                            refreshVisible();
+                            emitRow(id, {StatusRole, ErrorRole, SpeedRole, ProgressRole,
+                                         TorrentPayloadCompleteRole});
+                            emit countsChanged();
+                            emit speedChanged();
+                            updateSleepInhibitor();
+                            if (id == m_selected)
+                                updateDetail();
+                            pumpQueue();
+                        }
+                    } else if (state == QStringLiteral("downloading") || state == QStringLiteral("probing")) {
+                        if (record->status != state) {
+                            record->status = state;
+                            record->error.clear();
+                            record->errorCode.clear();
+                            record->torrentPrevStatus = state;
+                            persistTorrentRecord(*record, true);
+                            refreshVisible();
+                            emitRow(id, {StatusRole, ErrorRole, PausedRole});
+                            emit countsChanged();
+                            if (id == m_selected)
+                                updateDetail();
+                        }
+                    }
+                    Q_UNUSED(errorCode);
+                    Q_UNUSED(errorMessage);
+                });
+        connect(m_torrentEngine, &TorrentEngine::completed, this,
+                [this](const QString &id, qint64 received, qint64 size, qint64 uploaded,
+                       qint64 downloaded, qint64 seedSeconds) {
+                    Record *record = this->record(id);
+                    if (!record || record->kind != QStringLiteral("torrent"))
+                        return;
+                    record->status = QStringLiteral("completed");
+                    record->torrentPayloadComplete = true;
+                    record->torrentPrevStatus.clear();
+                    record->size = size > 0 ? size : record->size;
+                    record->received = received;
+                    record->torrentUploaded = uploaded;
+                    record->torrentDownloaded = downloaded;
+                    record->torrentSeedSeconds = seedSeconds;
+                    record->torrentRatio = downloaded > 0
+                                               ? static_cast<double>(uploaded) / static_cast<double>(downloaded)
+                                               : 0.0;
+                    record->speed = 0;
+                    record->torrentUploadRate = 0;
+                    record->eta = 0;
+                    record->error.clear();
+                    record->errorCode.clear();
+                    record->finishedAt = QDateTime::currentMSecsSinceEpoch();
+                    QVariantList progress;
+                    for (int i = 0; i < record->torrentFiles.size(); ++i) {
+                        const bool selected = record->torrentFiles.at(i).toObject()
+                                                  .value(QStringLiteral("selected")).toBool(true);
+                        progress.append(selected ? 1.0 : 0.0);
+                    }
+                    if (!progress.isEmpty())
+                        m_torrentFileProgress.insert(id, progress);
+                    persistTorrentRecord(*record, true);
+                    refreshVisible();
+                    emitRow(id, {StatusRole, ErrorRole, SizeRole, ReceivedRole, ProgressRole, SpeedRole,
+                                 EtaRole, FinishedRole, TorrentUploadRateRole, TorrentRatioRole,
+                                 TorrentUploadedRole, TorrentDownloadedRole, TorrentSeedSecondsRole,
+                                 TorrentPayloadCompleteRole, TorrentFilesRole});
+                    emit countsChanged();
+                    emit speedChanged();
+                    if (id == m_selected)
+                        updateDetail();
+                    if (m_settings.value(QStringLiteral("notifyOnComplete"), true).toBool()) {
+                        const QString msg = tr("%1 finished").arg(record->fileName);
+                        notify(msg, QStringLiteral("success"));
+                        sendDesktopNotification(QStringLiteral("Cascade"), msg);
+                    }
+                    updateSleepInhibitor();
+                    pumpQueue();
+                });
+        connect(m_torrentEngine, &TorrentEngine::failed, this,
+                [this](const QString &id, const QString &errorCode, const QString &errorMessage) {
+                    Record *record = this->record(id);
+                    if (!record || record->kind != QStringLiteral("torrent"))
+                        return;
+                    if (record->status == QStringLiteral("completed") || record->status == QStringLiteral("paused"))
+                        return;
+                    record->status = QStringLiteral("failed");
+                    record->errorCode = errorCode;
+                    record->error = torrentErrorMessage(errorCode, errorMessage);
+                    record->speed = 0;
+                    record->torrentUploadRate = 0;
+                    persistTorrentRecord(*record, true);
+                    refreshVisible();
+                    emitRow(id, {StatusRole, ErrorRole, SpeedRole, TorrentUploadRateRole});
+                    emit countsChanged();
+                    emit speedChanged();
+                    if (id == m_selected)
+                        updateDetail();
+                    notify(record->error, QStringLiteral("error"));
+                    updateSleepInhibitor();
+                    pumpQueue();
+                });
+        connect(m_torrentEngine, &TorrentEngine::removed, this,
+                [this](const QString &id, bool ok, const QString &error) {
+                    if (!m_removingIds.contains(id))
+                        return;
+                    if (!ok) {
+                        m_removingIds.remove(id);
+                        m_removingDeleteFiles.remove(id);
+                        notify(error.isEmpty() ? tr("Could not remove the torrent. Try again.") : error,
+                               QStringLiteral("error"));
+                        emitRow(id, {RemovingRole});
+                        if (id == m_selected)
+                            updateDetail();
+                        return;
+                    }
+                    confirmTorrentRemoval(id, m_removingDeleteFiles.value(id, false));
+                });
+        connect(m_torrentEngine, &TorrentEngine::discarded, this,
+                [this](const QString &id) {
+                    Record *record = this->record(id);
+                    if (!record || record->kind != QStringLiteral("torrent"))
+                        return;
+                    m_removingIds.remove(id);
+                    m_removingDeleteFiles.remove(id);
+                    removeTorrentManifestFiles(record->saveDir, record->torrentFiles, false);
+                    QFile::remove(TorrentEngine::privateDirectory() + QLatin1Char('/') + id + QStringLiteral(".fastresume"));
+                    record->received = 0;
+                    record->torrentUploaded = 0;
+                    record->torrentDownloaded = 0;
+                    record->torrentSeedSeconds = 0;
+                    record->torrentRatio = 0;
+                    record->torrentUploadRate = 0;
+                    record->torrentPayloadComplete = false;
+                    record->torrentPrevStatus = QStringLiteral("downloading");
+                    record->speed = 0;
+                    record->finishedAt = 0;
+                    record->error.clear();
+                    record->errorCode.clear();
+                    m_torrentFileProgress.remove(id);
+                    record->status = QStringLiteral("queued");
+                    persistTorrentRecord(*record, true);
+                    refreshVisible();
+                    emitRow(id, {StatusRole, ErrorRole, ReceivedRole, SizeRole, ProgressRole, SpeedRole,
+                                 TorrentUploadRateRole, TorrentRatioRole, TorrentUploadedRole,
+                                 TorrentDownloadedRole, TorrentSeedSecondsRole,
+                                 TorrentPayloadCompleteRole, TorrentFilesRole});
+                    emit countsChanged();
+                    if (id == m_selected)
+                        updateDetail();
+                    pumpQueue();
+                });
+        connect(m_torrentEngine, &TorrentEngine::listenPortResult, this,
+                [this](int requestId, int port, bool ok, const QString &error) {
+                    if (requestId != m_torrentPortRequest)
+                        return;
+                    m_pendingListenPort = -1;
+                    if (ok) {
+                        m_settings.insert(QStringLiteral("torrentListenPort"), port);
+                        saveSettings();
+                        emit settingsChanged();
+                    } else {
+                        emit settingsChanged();
+                        const QString message = error.isEmpty()
+                                                    ? tr("Could not listen on port %1. Choose another port.").arg(port)
+                                                    : error;
+                        notify(message, QStringLiteral("error"));
+                        emit torrentPortChangeFailed(message);
+                    }
+                });
+        m_torrentThread.start();
+        QMetaObject::invokeMethod(m_torrentEngine, &TorrentEngine::start, Qt::QueuedConnection);
+        configureTorrentEngine();
+    }
+
     connect(&m_picker, &PortalDirectoryPicker::folderChosen, this,
             [this](const QUrl &url) { emit folderChosen(url); });
     connect(&m_picker, &PortalDirectoryPicker::failed, this,
             [this](const QString &message) { emit folderChoiceFailed(message); });
+    connect(&m_picker, &PortalDirectoryPicker::torrentFileChosen, this,
+            [this](const QUrl &url) { emit torrentFileChosen(url); });
 
     m_ipc.setHandler([this](const QJsonObject &message, IpcServer::Reply reply) {
         handleIpc(message, std::move(reply));
@@ -873,6 +1133,18 @@ void Backend::initialize() {
             const QString text = QGuiApplication::clipboard()->text().trimmed();
             if (text.isEmpty() || text.contains('\n') || text == m_lastClipboard)
                 return;
+            if (text.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
+                m_lastClipboard = text;
+                QVariantMap fields;
+                fields.insert(QStringLiteral("url"), text);
+                fields.insert(QStringLiteral("source"), QStringLiteral("clipboard"));
+                const QVariantMap result = addDownloadChecked(fields);
+                if (!result.value(QStringLiteral("id")).toString().isEmpty())
+                    notify(tr("Added a link from the clipboard"), QStringLiteral("info"));
+                else if (!result.value(QStringLiteral("errorMessage")).toString().isEmpty())
+                    notify(result.value(QStringLiteral("errorMessage")).toString(), QStringLiteral("error"));
+                return;
+            }
             const QUrl url(text);
             if (!url.isValid() || !(url.scheme() == QStringLiteral("http") || url.scheme() == QStringLiteral("https")))
                 return;
@@ -898,10 +1170,18 @@ void Backend::initialize() {
     const bool autoResume = m_settings.value(QStringLiteral("autoResume")).toBool();
     for (auto it = m_records.begin(); it != m_records.end(); ++it) {
         if (it->status == QStringLiteral("downloading") || it->status == QStringLiteral("probing")) {
+            if (it->kind == QStringLiteral("torrent"))
+                it->torrentPrevStatus = QStringLiteral("downloading");
             it->status = QStringLiteral("paused");
             it->error = tr("Interrupted");
             if (autoResume)
                 it->status = QStringLiteral("queued");
+            saveRecord(*it, false);
+        } else if (it->kind == QStringLiteral("torrent") && it->status == QStringLiteral("seeding")
+                   && !autoResume) {
+            it->status = QStringLiteral("paused");
+            it->torrentPrevStatus = QStringLiteral("seeding");
+            it->error = tr("Interrupted");
             saveRecord(*it, false);
         }
     }
@@ -925,6 +1205,15 @@ void Backend::initialize() {
     emit countsChanged();
     applyEffectiveLimit();
     applySchedule();
+    if (m_torrentEngine) {
+        const QList<QString> restoreIds = m_order;
+        for (const QString &id : restoreIds) {
+            const Record *record = this->record(id);
+            if (record && record->kind == QStringLiteral("torrent")
+                && record->status == QStringLiteral("seeding"))
+                dispatchTorrentRestore(id);
+        }
+    }
     pumpQueue();
     updateSleepInhibitor();
     for (auto it = m_records.begin(); it != m_records.end(); ++it) {
@@ -1003,7 +1292,50 @@ void Backend::initialize() {
         demo(QStringLiteral("demo-audio"), QStringLiteral("Nils Frahm - Says.mp3"),
              QStringLiteral("cdn.soundcloud.com"), 12582912, 5033164, QStringLiteral("failed"),
              QStringLiteral("Audio"), tr("The server closed the connection."), 0);
-        m_selected = QStringLiteral("demo-video");
+        if (TorrentEngine::available()) {
+            Record torrent;
+            torrent.id = QStringLiteral("demo-torrent");
+            torrent.url = QStringLiteral("magnet:?xt=urn:btih:6f1c2a9d4b8e7f3051c2d3e4f5a6b7c8d9e0f1a2");
+            torrent.fileName = QStringLiteral("Cascade-1.0-linux-x86_64");
+            torrent.saveDir = downloadDir();
+            torrent.category = QStringLiteral("Torrents");
+            torrent.kind = QStringLiteral("torrent");
+            torrent.status = QStringLiteral("seeding");
+            torrent.size = 2147483648LL;
+            torrent.received = torrent.size;
+            torrent.torrentInfoHash = QStringLiteral("6f1c2a9d4b8e7f3051c2d3e4f5a6b7c8d9e0f1a2");
+            torrent.torrentUploaded = 402653184LL;
+            torrent.torrentDownloaded = 1073741824LL;
+            torrent.torrentRatio = 0.375;
+            torrent.torrentPeers = 18;
+            torrent.torrentSeeds = 7;
+            torrent.torrentUploadRate = 1261568;
+            torrent.torrentSeedSeconds = 5400;
+            torrent.torrentTracker = QStringLiteral("https://tracker.example.org/announce");
+            torrent.torrentTrackerCount = 2;
+            torrent.torrentPayloadComplete = true;
+            torrent.addedAt = QDateTime::currentMSecsSinceEpoch() - 1000 * 60 * 42;
+            torrent.finishedAt = QDateTime::currentMSecsSinceEpoch() - 1000 * 60 * 9;
+            torrent.position = m_nextPosition++;
+            const auto fileEntry = [](const QString &path, double size, bool selected) {
+                QJsonObject entry;
+                entry.insert(QStringLiteral("path"), path);
+                entry.insert(QStringLiteral("size"), size);
+                entry.insert(QStringLiteral("selected"), selected);
+                return entry;
+            };
+            torrent.torrentFiles.append(fileEntry(QStringLiteral("Cascade-1.0-linux-x86_64/cascade-1.0.iso"),
+                                                  1879048192.0, true));
+            torrent.torrentFiles.append(fileEntry(QStringLiteral("Cascade-1.0-linux-x86_64/README.txt"),
+                                                  65536.0, true));
+            torrent.torrentFiles.append(fileEntry(QStringLiteral("Cascade-1.0-linux-x86_64/SHA256SUMS"),
+                                                  2048.0, true));
+            m_records.insert(torrent.id, torrent);
+            m_order.append(torrent.id);
+            m_torrentFileProgress.insert(torrent.id, QVariantList{1.0, 1.0, 1.0});
+        }
+        m_selected = qEnvironmentVariableIsSet("CASCADE_DEMO_TORRENT") ? QStringLiteral("demo-torrent")
+                                                                       : QStringLiteral("demo-video");
         refreshVisible();
         updateDetail();
         emit selectionChanged();
@@ -1074,7 +1406,10 @@ void Backend::openDatabase() {
         "segments TEXT, request TEXT, added_at INTEGER, finished_at INTEGER, position INTEGER,"
         "priority INTEGER DEFAULT 1, package_id TEXT, package_name TEXT,"
         "checksum_algo TEXT, checksum_expected TEXT, checksum_actual TEXT, checksum_status TEXT,"
-        "mirrors TEXT, archived INTEGER DEFAULT 0, extracted INTEGER DEFAULT 0, error_code TEXT, retry_count INTEGER DEFAULT 0)"));
+        "mirrors TEXT, archived INTEGER DEFAULT 0, extracted INTEGER DEFAULT 0, error_code TEXT, retry_count INTEGER DEFAULT 0,"
+        "info_hash TEXT, torrent_path TEXT, torrent_files TEXT, torrent_uploaded INTEGER DEFAULT 0,"
+        "torrent_downloaded INTEGER DEFAULT 0, torrent_seed_seconds INTEGER DEFAULT 0,"
+        "torrent_prev_status TEXT, torrent_payload_complete INTEGER DEFAULT 0)"));
     // Additive, idempotent schema migrations for databases created by older builds.
     QSet<QString> existing;
     if (query.exec(QStringLiteral("PRAGMA table_info(downloads)"))) {
@@ -1099,8 +1434,16 @@ void Backend::openDatabase() {
     ensureColumn(QStringLiteral("extracted"), QStringLiteral("INTEGER DEFAULT 0"));
     ensureColumn(QStringLiteral("error_code"), QStringLiteral("TEXT"));
     ensureColumn(QStringLiteral("retry_count"), QStringLiteral("INTEGER DEFAULT 0"));
+    ensureColumn(QStringLiteral("info_hash"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("torrent_path"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("torrent_files"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("torrent_uploaded"), QStringLiteral("INTEGER DEFAULT 0"));
+    ensureColumn(QStringLiteral("torrent_downloaded"), QStringLiteral("INTEGER DEFAULT 0"));
+    ensureColumn(QStringLiteral("torrent_seed_seconds"), QStringLiteral("INTEGER DEFAULT 0"));
+    ensureColumn(QStringLiteral("torrent_prev_status"), QStringLiteral("TEXT"));
+    ensureColumn(QStringLiteral("torrent_payload_complete"), QStringLiteral("INTEGER DEFAULT 0"));
     QSqlQuery version(m_db);
-    version.exec(QStringLiteral("PRAGMA user_version = 2"));
+    version.exec(QStringLiteral("PRAGMA user_version = 3"));
 }
 
 void Backend::loadRecords() {
@@ -1145,6 +1488,19 @@ void Backend::loadRecords() {
         record.retryCount = query.value(QStringLiteral("retry_count")).toInt();
         record.archived = query.value(QStringLiteral("archived")).toBool();
         record.extracted = query.value(QStringLiteral("extracted")).toBool();
+        record.torrentInfoHash = query.value(QStringLiteral("info_hash")).toString();
+        record.torrentPath = query.value(QStringLiteral("torrent_path")).toString();
+        record.torrentUploaded = query.value(QStringLiteral("torrent_uploaded")).toLongLong();
+        record.torrentDownloaded = query.value(QStringLiteral("torrent_downloaded")).toLongLong();
+        record.torrentSeedSeconds = query.value(QStringLiteral("torrent_seed_seconds")).toLongLong();
+        record.torrentPrevStatus = query.value(QStringLiteral("torrent_prev_status")).toString();
+        record.torrentPayloadComplete = query.value(QStringLiteral("torrent_payload_complete")).toBool();
+        const QJsonArray manifest = QJsonDocument::fromJson(query.value(QStringLiteral("torrent_files")).toByteArray()).array();
+        record.torrentFiles = manifest;
+        if (record.kind == QStringLiteral("torrent"))
+            record.torrentRatio = record.torrentDownloaded > 0
+                                      ? static_cast<double>(record.torrentUploaded) / static_cast<double>(record.torrentDownloaded)
+                                      : 0.0;
         const QJsonArray mirrorArray = QJsonDocument::fromJson(query.value(QStringLiteral("mirrors")).toByteArray()).array();
         for (const QJsonValue &value : mirrorArray)
             record.mirrors << value.toString();
@@ -1188,20 +1544,25 @@ void Backend::saveRecord(const Record &record, bool insert) {
     const QByteArray segments = QJsonDocument(record.segments).toJson(QJsonDocument::Compact);
     const QByteArray request = QJsonDocument(specJson(record)).toJson(QJsonDocument::Compact);
     const QByteArray mirrors = QJsonDocument(QJsonArray::fromStringList(record.mirrors)).toJson(QJsonDocument::Compact);
+    const QByteArray torrentFiles = QJsonDocument(record.torrentFiles).toJson(QJsonDocument::Compact);
     if (insert) {
         query.prepare(QStringLiteral(
             "INSERT OR REPLACE INTO downloads (id, url, final_url, file_name, save_dir, part_path, size, received,"
             "status, kind, category, error, connections, speed_limit, resumable, etag, last_modified, segments,"
             "request, added_at, finished_at, position, priority, package_id, package_name, checksum_algo,"
-            "checksum_expected, checksum_actual, checksum_status, mirrors, archived, extracted, error_code, retry_count)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+            "checksum_expected, checksum_actual, checksum_status, mirrors, archived, extracted, error_code, retry_count,"
+            "info_hash, torrent_path, torrent_files, torrent_uploaded, torrent_downloaded, torrent_seed_seconds,"
+            "torrent_prev_status, torrent_payload_complete)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     } else {
         query.prepare(QStringLiteral(
             "UPDATE downloads SET url=?, final_url=?, file_name=?, save_dir=?, part_path=?, size=?, received=?,"
             "status=?, kind=?, category=?, error=?, connections=?, speed_limit=?, resumable=?, etag=?,"
             "last_modified=?, segments=?, request=?, added_at=?, finished_at=?, position=?, priority=?,"
             "package_id=?, package_name=?, checksum_algo=?, checksum_expected=?, checksum_actual=?,"
-            "checksum_status=?, mirrors=?, archived=?, extracted=?, error_code=?, retry_count=? WHERE id=?"));
+            "checksum_status=?, mirrors=?, archived=?, extracted=?, error_code=?, retry_count=?,"
+            "info_hash=?, torrent_path=?, torrent_files=?, torrent_uploaded=?, torrent_downloaded=?,"
+            "torrent_seed_seconds=?, torrent_prev_status=?, torrent_payload_complete=? WHERE id=?"));
     }
     const QVariantList values{
         record.url, record.finalUrl, record.fileName, record.saveDir, record.partPath,
@@ -1211,7 +1572,10 @@ void Backend::saveRecord(const Record &record, bool insert) {
         record.addedAt, record.finishedAt, record.position, record.priority, record.packageId,
         record.packageName, record.checksumAlgo, record.checksumExpected, record.checksumActual,
         record.checksumStatus, QString::fromUtf8(mirrors), record.archived ? 1 : 0,
-        record.extracted ? 1 : 0, record.errorCode, record.retryCount};
+        record.extracted ? 1 : 0, record.errorCode, record.retryCount,
+        record.torrentInfoHash, record.torrentPath, QString::fromUtf8(torrentFiles),
+        record.torrentUploaded, record.torrentDownloaded, record.torrentSeedSeconds,
+        record.torrentPrevStatus, record.torrentPayloadComplete ? 1 : 0};
     if (insert) {
         query.addBindValue(record.id);
         for (const QVariant &value : values)
@@ -1351,6 +1715,32 @@ QVariant Backend::data(const QModelIndex &index, int role) const {
         return record->archived;
     case ExtractedRole:
         return record->extracted;
+    case TorrentUploadRateRole:
+        return record->torrentUploadRate;
+    case TorrentRatioRole:
+        return record->torrentRatio;
+    case TorrentPeersRole:
+        return record->torrentPeers;
+    case TorrentSeedsRole:
+        return record->torrentSeeds;
+    case TorrentUploadedRole:
+        return record->torrentUploaded;
+    case TorrentDownloadedRole:
+        return record->torrentDownloaded;
+    case TorrentSeedSecondsRole:
+        return record->torrentSeedSeconds;
+    case TorrentInfoHashRole:
+        return record->torrentInfoHash;
+    case TorrentTrackerRole:
+        return record->torrentTracker;
+    case TorrentMetadataRole:
+        return !record->torrentFiles.isEmpty();
+    case TorrentPayloadCompleteRole:
+        return record->torrentPayloadComplete;
+    case TorrentFilesRole:
+        return record->torrentFiles.toVariantList();
+    case RemovingRole:
+        return m_removingIds.contains(record->id);
     default:
         return {};
     }
@@ -1382,7 +1772,20 @@ QHash<int, QByteArray> Backend::roleNames() const {
             {PackageRole, "packageName"},
             {ChecksumStatusRole, "checksumStatus"},
             {ArchivedRole, "archived"},
-            {ExtractedRole, "extracted"}};
+            {ExtractedRole, "extracted"},
+            {TorrentUploadRateRole, "torrentUploadRate"},
+            {TorrentRatioRole, "torrentRatio"},
+            {TorrentPeersRole, "torrentPeers"},
+            {TorrentSeedsRole, "torrentSeeds"},
+            {TorrentUploadedRole, "torrentUploaded"},
+            {TorrentDownloadedRole, "torrentDownloaded"},
+            {TorrentSeedSecondsRole, "torrentSeedSeconds"},
+            {TorrentInfoHashRole, "torrentInfoHash"},
+            {TorrentTrackerRole, "torrentTracker"},
+            {TorrentMetadataRole, "torrentMetadataAvailable"},
+            {TorrentPayloadCompleteRole, "torrentPayloadComplete"},
+            {TorrentFilesRole, "torrentFiles"},
+            {RemovingRole, "removing"}};
 }
 
 void Backend::refreshVisible() {
@@ -1419,7 +1822,7 @@ void Backend::refreshVisible() {
                 continue;
             if (filterActive
                 && !(record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing")
-                     || record->status == QStringLiteral("paused")))
+                     || record->status == QStringLiteral("seeding") || record->status == QStringLiteral("paused")))
                 continue;
             if (filterQueued && record->status != QStringLiteral("queued"))
                 continue;
@@ -1627,7 +2030,8 @@ void Backend::ensureCountsCache() const {
         }
         ++cache.total;
         const QString &status = record.status;
-        if (status == QStringLiteral("downloading") || status == QStringLiteral("probing")) {
+        if (status == QStringLiteral("downloading") || status == QStringLiteral("probing")
+            || status == QStringLiteral("seeding")) {
             ++cache.active;
         } else if (status == QStringLiteral("queued")) {
             ++cache.queued;
@@ -1744,7 +2148,8 @@ qint64 Backend::totalSpeed() const {
 }
 
 bool Backend::isActive(const Record &record) const {
-    return record.status == QStringLiteral("downloading") || record.status == QStringLiteral("probing");
+    return record.status == QStringLiteral("downloading") || record.status == QStringLiteral("probing")
+           || record.status == QStringLiteral("seeding");
 }
 
 Backend::Record *Backend::record(const QString &id) {
@@ -1816,6 +2221,37 @@ void Backend::updateDetail() {
     detail.insert(QStringLiteral("mirrors"), record->mirrors);
     detail.insert(QStringLiteral("playlist"), record->playlist);
     detail.insert(QStringLiteral("subtitles"), record->subtitles);
+    const bool removing = m_removingIds.contains(record->id);
+    detail.insert(QStringLiteral("removing"), removing);
+    detail.insert(QStringLiteral("torrentPrevStatus"), record->torrentPrevStatus);
+    detail.insert(QStringLiteral("torrentPayloadComplete"), record->torrentPayloadComplete);
+    detail.insert(QStringLiteral("torrentMetadataAvailable"), !record->torrentFiles.isEmpty());
+    detail.insert(QStringLiteral("torrentInfoHash"), record->torrentInfoHash);
+    detail.insert(QStringLiteral("torrentUploadRate"), record->torrentUploadRate);
+    detail.insert(QStringLiteral("torrentRatio"), record->torrentRatio);
+    detail.insert(QStringLiteral("torrentPeers"), record->torrentPeers);
+    detail.insert(QStringLiteral("torrentSeeds"), record->torrentSeeds);
+    detail.insert(QStringLiteral("torrentUploaded"), record->torrentUploaded);
+    detail.insert(QStringLiteral("torrentDownloaded"), record->torrentDownloaded);
+    detail.insert(QStringLiteral("torrentSeedSeconds"), record->torrentSeedSeconds);
+    detail.insert(QStringLiteral("torrentTracker"), record->torrentTracker);
+    detail.insert(QStringLiteral("torrentTrackerCount"), record->torrentTrackerCount);
+    detail.insert(QStringLiteral("torrentFilesSelectable"),
+                  record->kind == QStringLiteral("torrent") && !record->torrentFiles.isEmpty()
+                      && !record->torrentPayloadComplete && !removing
+                      && (record->status == QStringLiteral("downloading")
+                          || record->status == QStringLiteral("paused")
+                          || record->status == QStringLiteral("failed")));
+    QVariantList torrentFiles;
+    const QVariantList progressList = m_torrentFileProgress.value(record->id);
+    for (int i = 0; i < record->torrentFiles.size(); ++i) {
+        QVariantMap entry = record->torrentFiles.at(i).toObject().toVariantMap();
+        entry.insert(QStringLiteral("index"), i);
+        entry.insert(QStringLiteral("progress"),
+                     i < progressList.size() ? progressList.at(i).toDouble() : 0.0);
+        torrentFiles.append(entry);
+    }
+    detail.insert(QStringLiteral("torrentFiles"), torrentFiles);
     QVariantList speeds;
     for (double speed : record->speedHistory)
         speeds << speed;
@@ -1852,7 +2288,1046 @@ void Backend::updateDetail() {
 // ---------------------------------------------------------------------------
 // Actions.
 
+
+namespace {
+bool safeTorrentComponent(const QString &part) {
+    return !part.isEmpty() && part != QStringLiteral(".") && part != QStringLiteral("..")
+           && !part.contains(QLatin1Char('/')) && !part.contains(QLatin1Char('\\'))
+           && !part.contains(QChar(0));
+}
+
+bool hasSymlinkBelow(const QString &base, const QString &relative) {
+    const QStringList parts = relative.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    QString current = base;
+    for (const QString &part : parts) {
+        if (!safeTorrentComponent(part))
+            return true;
+        current = QDir(current).filePath(part);
+        const QFileInfo info(current);
+        if (info.isSymLink())
+            return true;
+        if (!info.exists() && !info.isSymLink())
+            return false;
+    }
+    return false;
+}
+
+bool writePrivateFile0600(const QString &path, const QByteArray &data) {
+    const QFileInfo info(path);
+    const QString dirPath = info.absolutePath();
+    if (!QDir().mkpath(dirPath))
+        return false;
+    QFile::setPermissions(dirPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                       | QFileDevice::ExeOwner);
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    if (file.write(data) != data.size())
+        return false;
+    if (!file.commit())
+        return false;
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
+}
+} // namespace
+
+bool Backend::torrentsAvailable() const {
+    return TorrentEngine::available();
+}
+
+QString Backend::torrentErrorMessage(const QString &code, const QString &fallback) const {
+    if (code == QStringLiteral("unsupported"))
+        return tr("Torrent support isn't available in this build.");
+    if (code == QStringLiteral("invalid_magnet"))
+        return tr("Invalid torrent link.");
+    if (code == QStringLiteral("unreadable_torrent"))
+        return tr("Could not read this torrent file. Try another file.");
+    if (code == QStringLiteral("torrent_too_large"))
+        return tr("The torrent is too large. The limit is 10 MiB.");
+    if (code == QStringLiteral("too_many_files"))
+        return tr("The torrent has too many files.");
+    if (code == QStringLiteral("invalid_torrent_path"))
+        return tr("The torrent contains an unsafe file path.");
+    if (code == QStringLiteral("path_conflict"))
+        return fallback.isEmpty() ? tr("A file or folder with this name already exists.") : fallback;
+    if (code == QStringLiteral("duplicate_torrent"))
+        return tr("This torrent is already in your list.");
+    if (code == QStringLiteral("metadata_timeout"))
+        return tr("No peers sent the torrent metadata. Try again later.");
+    if (code == QStringLiteral("metadata_missing"))
+        return tr("Could not restore this torrent. Try again.");
+    if (code == QStringLiteral("torrent_error"))
+        return fallback.isEmpty() ? tr("The torrent stopped with an error. Try again.") : fallback;
+    if (code == QStringLiteral("file_error"))
+        return fallback.isEmpty() ? tr("Could not write the torrent files.") : fallback;
+    return fallback.isEmpty() ? tr("The torrent could not be added.") : fallback;
+}
+
+bool Backend::validateTorrentSaveDir(const QString &saveDir) const {
+    if (saveDir.trimmed().isEmpty())
+        return false;
+    const QFileInfo info(saveDir);
+    if (info.isSymLink())
+        return false;
+    if (info.exists() && !info.isDir())
+        return false;
+    return true;
+}
+
+bool Backend::validateTorrentManifestPaths(const QString &saveDir, const QJsonArray &files) const {
+    const QString cleanSave = QDir::cleanPath(saveDir);
+    for (const QJsonValue &value : files) {
+        const QString rel = value.toObject().value(QStringLiteral("path")).toString();
+        if (rel.isEmpty())
+            return false;
+        const QStringList parts = rel.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+        if (parts.isEmpty())
+            return false;
+        for (const QString &part : parts) {
+            if (!safeTorrentComponent(part))
+                return false;
+        }
+        const QString target = QDir::cleanPath(QDir(cleanSave).filePath(rel));
+        if (!target.startsWith(cleanSave + QLatin1Char('/')))
+            return false;
+        if (hasSymlinkBelow(cleanSave, rel))
+            return false;
+    }
+    return true;
+}
+
+bool Backend::torrentRootCollides(const QString &saveDir, const QString &rootName,
+                                  const QJsonArray &files) const {
+    if (!safeTorrentComponent(rootName))
+        return true;
+    const QString rootPath = QDir(saveDir).filePath(rootName);
+    const QFileInfo rootInfo(rootPath);
+    if (rootInfo.exists() || rootInfo.isSymLink())
+        return true;
+    for (const QJsonValue &value : files) {
+        const QString rel = value.toObject().value(QStringLiteral("path")).toString();
+        const QString target = QDir(saveDir).filePath(rel);
+        const QFileInfo info(target);
+        if (info.exists() || info.isSymLink())
+            return true;
+    }
+    return false;
+}
+
+bool Backend::canOverwriteTorrentRoot(const QString &saveDir, const QString &rootName,
+                                      const QJsonArray &files) const {
+    if (!safeTorrentComponent(rootName))
+        return false;
+    const QString rootPath = QDir(saveDir).filePath(rootName);
+    const QFileInfo rootInfo(rootPath);
+    if (rootInfo.isSymLink())
+        return false;
+    if (!rootInfo.exists())
+        return true;
+    if (rootInfo.isFile()) {
+        return files.size() == 1
+               && files.at(0).toObject().value(QStringLiteral("path")).toString() == rootName;
+    }
+    if (!rootInfo.isDir())
+        return false;
+    QSet<QString> manifestPaths;
+    QSet<QString> directoryPrefixes;
+    for (const QJsonValue &value : files) {
+        const QString rel = value.toObject().value(QStringLiteral("path")).toString();
+        if (!rel.startsWith(rootName + QLatin1Char('/')))
+            return false;
+        const QStringList parts = rel.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+        if (parts.size() < 2)
+            return false;
+        for (const QString &part : parts) {
+            if (!safeTorrentComponent(part))
+                return false;
+        }
+        manifestPaths.insert(rel);
+        QString prefix;
+        for (int p = 0; p < parts.size() - 1; ++p) {
+            if (p == 0)
+                prefix = parts.at(0);
+            else
+                prefix += QLatin1Char('/') + parts.at(p);
+            directoryPrefixes.insert(prefix);
+        }
+    }
+    QDirIterator it(rootPath, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        if (info.isSymLink())
+            return false;
+        const QString rel = QDir::cleanPath(QDir(saveDir).relativeFilePath(it.filePath()));
+        if (info.isDir()) {
+            if (!directoryPrefixes.contains(rel))
+                return false;
+        } else if (!manifestPaths.contains(rel)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QJsonArray Backend::rewriteTorrentRoot(const QJsonArray &files, const QString &oldRoot,
+                                       const QString &newRoot) const {
+    QJsonArray out;
+    for (const QJsonValue &value : files) {
+        QJsonObject entry = value.toObject();
+        QString path = entry.value(QStringLiteral("path")).toString();
+        if (path == oldRoot)
+            path = newRoot;
+        else if (path.startsWith(oldRoot + QLatin1Char('/')))
+            path = newRoot + path.mid(oldRoot.size());
+        entry.insert(QStringLiteral("path"), path);
+        out.append(entry);
+    }
+    return out;
+}
+
+QString Backend::uniqueTorrentRoot(const QString &saveDir, const QString &rootName,
+                                   const QJsonArray &files) const {
+    const QString base = safeTorrentComponent(rootName) ? rootName : QStringLiteral("torrent");
+    for (int i = 0; i < 10000; ++i) {
+        const QString candidate = i == 0 ? base : QStringLiteral("%1 (%2)").arg(base).arg(i);
+        if (!safeTorrentComponent(candidate))
+            continue;
+        const QString rootPath = QDir(saveDir).filePath(candidate);
+        const QFileInfo rootInfo(rootPath);
+        if (rootInfo.exists() || rootInfo.isSymLink())
+            continue;
+        const QJsonArray rewritten = rewriteTorrentRoot(files, rootName, candidate);
+        bool targetTaken = false;
+        for (const QJsonValue &value : rewritten) {
+            const QFileInfo info(QDir(saveDir).filePath(
+                value.toObject().value(QStringLiteral("path")).toString()));
+            if (info.exists() || info.isSymLink()) {
+                targetTaken = true;
+                break;
+            }
+        }
+        if (!targetTaken)
+            return candidate;
+    }
+    return base;
+}
+
+void Backend::removeTorrentManifestFiles(const QString &saveDir, const QJsonArray &files,
+                                         bool pruneDirectories) const {
+    const QString cleanSave = QDir::cleanPath(saveDir);
+    for (const QJsonValue &value : files) {
+        const QString rel = value.toObject().value(QStringLiteral("path")).toString();
+        if (rel.isEmpty())
+            continue;
+        const QStringList parts = rel.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+        bool safe = !parts.isEmpty();
+        for (const QString &part : parts) {
+            if (!safeTorrentComponent(part)) {
+                safe = false;
+                break;
+            }
+        }
+        if (!safe || hasSymlinkBelow(cleanSave, rel))
+            continue;
+        const QString target = QDir::cleanPath(QDir(cleanSave).filePath(rel));
+        if (!target.startsWith(cleanSave + QLatin1Char('/')))
+            continue;
+        const QFileInfo info(target);
+        if (info.exists() && info.isFile() && !info.isSymLink())
+            QFile::remove(target);
+        if (!pruneDirectories)
+            continue;
+        QString dir = QFileInfo(target).absolutePath();
+        dir = QDir::cleanPath(dir);
+        while (dir.startsWith(cleanSave + QLatin1Char('/')) && dir != cleanSave) {
+            if (QFileInfo(dir).isSymLink())
+                break;
+            if (!QDir().rmdir(dir))
+                break;
+            dir = QDir::cleanPath(QFileInfo(dir).absolutePath());
+        }
+    }
+}
+
+void Backend::removeTorrentPrivateFiles(const QString &id, const QString &torrentPath) const {
+    const QString privateDir = QDir::cleanPath(TorrentEngine::privateDirectory());
+    if (!torrentPath.isEmpty()) {
+        const QString clean = QDir::cleanPath(torrentPath);
+        const QFileInfo info(clean);
+        if (clean.startsWith(privateDir + QLatin1Char('/')) && !info.isSymLink())
+            QFile::remove(clean);
+    }
+    QFile::remove(privateDir + QLatin1Char('/') + id + QStringLiteral(".torrent"));
+    QFile::remove(privateDir + QLatin1Char('/') + id + QStringLiteral(".fastresume"));
+}
+
+void Backend::persistTorrentRecord(Record &record, bool force) {
+    if (record.kind != QStringLiteral("torrent"))
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!force && record.torrentLastSave > 0 && now - record.torrentLastSave < 1500)
+        return;
+    record.torrentLastSave = now;
+    if (!record.id.startsWith(QStringLiteral("demo-")))
+        saveRecord(record, false);
+}
+
+QVariantMap Backend::torrentProxyConfig() const {
+    const QString mode = m_settings.value(QStringLiteral("proxyMode"), QStringLiteral("system")).toString();
+    QVariantMap out{{QStringLiteral("type"), QStringLiteral("none")}};
+    if (mode == QStringLiteral("none"))
+        return out;
+    if (mode == QStringLiteral("custom")) {
+        const QUrl parsed(m_settings.value(QStringLiteral("proxyUrl")).toString().trimmed());
+        if (!parsed.isValid() || parsed.host().isEmpty())
+            return out;
+        const QString scheme = parsed.scheme().toLower();
+        const bool socks = scheme.startsWith(QStringLiteral("socks"));
+        out.insert(QStringLiteral("type"), socks ? QStringLiteral("socks5") : QStringLiteral("http"));
+        out.insert(QStringLiteral("host"), parsed.host());
+        out.insert(QStringLiteral("port"), parsed.port(socks ? 1080 : 8080));
+        if (!parsed.userName().isEmpty()) {
+            out.insert(QStringLiteral("username"), parsed.userName());
+            out.insert(QStringLiteral("password"), parsed.password());
+        }
+        return out;
+    }
+    if (mode == QStringLiteral("system")) {
+        try {
+            const QList<QNetworkProxy> proxies = QNetworkProxyFactory::systemProxyForQuery(
+                QNetworkProxyQuery(QUrl(QStringLiteral("https://example.com"))));
+            if (!proxies.isEmpty()) {
+                const QNetworkProxy &proxy = proxies.first();
+                if (proxy.type() == QNetworkProxy::HttpProxy || proxy.type() == QNetworkProxy::Socks5Proxy) {
+                    out.insert(QStringLiteral("type"),
+                               proxy.type() == QNetworkProxy::Socks5Proxy ? QStringLiteral("socks5")
+                                                                          : QStringLiteral("http"));
+                    out.insert(QStringLiteral("host"), proxy.hostName());
+                    out.insert(QStringLiteral("port"), proxy.port());
+                    if (!proxy.user().isEmpty()) {
+                        out.insert(QStringLiteral("username"), proxy.user());
+                        out.insert(QStringLiteral("password"), proxy.password());
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+    return out;
+}
+
+void Backend::configureTorrentEngine() {
+    if (!m_torrentEngine)
+        return;
+    QString mode = m_settings.value(QStringLiteral("torrentSeedMode"), QStringLiteral("off")).toString();
+    if (mode != QStringLiteral("ratio") && mode != QStringLiteral("time") && mode != QStringLiteral("manual"))
+        mode = QStringLiteral("off");
+    qint64 downloadLimit = m_settings.value(QStringLiteral("globalSpeedLimit"), 0).toLongLong();
+    if (m_settings.value(QStringLiteral("caronaMode"), false).toBool())
+        downloadLimit = m_settings.value(QStringLiteral("caronaLimit"), 200 * 1024).toLongLong();
+    QVariantMap config;
+    config.insert(QStringLiteral("listenPort"), m_settings.value(QStringLiteral("torrentListenPort"), 0).toInt());
+    config.insert(QStringLiteral("dht"), m_settings.value(QStringLiteral("torrentDht"), true).toBool());
+    config.insert(QStringLiteral("pex"), m_settings.value(QStringLiteral("torrentPeX"), true).toBool());
+    config.insert(QStringLiteral("lsd"), m_settings.value(QStringLiteral("torrentLsd"), false).toBool());
+    config.insert(QStringLiteral("upnp"), m_settings.value(QStringLiteral("torrentUpnp"), false).toBool());
+    config.insert(QStringLiteral("natpmp"), m_settings.value(QStringLiteral("torrentNatPmp"), false).toBool());
+    config.insert(QStringLiteral("uploadLimit"), m_settings.value(QStringLiteral("torrentUploadLimit"), 0).toLongLong());
+    config.insert(QStringLiteral("downloadLimit"), qMax<qint64>(0, downloadLimit));
+    config.insert(QStringLiteral("seedMode"), mode);
+    config.insert(QStringLiteral("seedRatio"), m_settings.value(QStringLiteral("torrentSeedRatio"), 1.0).toDouble());
+    config.insert(QStringLiteral("seedMinutes"), m_settings.value(QStringLiteral("torrentSeedMinutes"), 60).toInt());
+    config.insert(QStringLiteral("proxy"), torrentProxyConfig());
+    QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, config] { engine->configure(config); },
+                              Qt::QueuedConnection);
+}
+
+QVariantMap Backend::addDownloadChecked(const QVariantMap &fields) {
+    const QString url = fields.value(QStringLiteral("url")).toString().trimmed();
+    const QString torrentFileField = fields.value(QStringLiteral("torrentFile")).toString().trimmed();
+    QString localTorrent = torrentFileField;
+    if (!localTorrent.isEmpty()) {
+        if (!torrentsAvailable()) {
+            return QVariantMap{{QStringLiteral("id"), QString()},
+                               {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                               {QStringLiteral("errorMessage"), torrentErrorMessage(QStringLiteral("unsupported"))}};
+        }
+        return addTorrentDownloadChecked(fields);
+    }
+    static const QRegularExpression torrentPath(QStringLiteral("\\.torrent$"), QRegularExpression::CaseInsensitiveOption);
+    if (url.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
+        if (!torrentsAvailable()) {
+            return QVariantMap{{QStringLiteral("id"), QString()},
+                               {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                               {QStringLiteral("errorMessage"), torrentErrorMessage(QStringLiteral("unsupported"))}};
+        }
+        return addTorrentDownloadChecked(fields);
+    }
+    if (fields.value(QStringLiteral("kind")).toString() == QStringLiteral("torrent")) {
+        if (!torrentsAvailable()) {
+            return QVariantMap{{QStringLiteral("id"), QString()},
+                               {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                               {QStringLiteral("errorMessage"), torrentErrorMessage(QStringLiteral("unsupported"))}};
+        }
+        QVariantMap adjusted = fields;
+        if (adjusted.value(QStringLiteral("torrentFile")).toString().trimmed().isEmpty())
+            adjusted.insert(QStringLiteral("torrentFile"), url);
+        return addTorrentDownloadChecked(adjusted);
+    }
+    if (torrentPath.match(url).hasMatch() && !url.contains(QStringLiteral("://"))) {
+        if (!torrentsAvailable()) {
+            return QVariantMap{{QStringLiteral("id"), QString()},
+                               {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                               {QStringLiteral("errorMessage"), torrentErrorMessage(QStringLiteral("unsupported"))}};
+        }
+        QVariantMap adjusted = fields;
+        adjusted.insert(QStringLiteral("torrentFile"), url);
+        adjusted.insert(QStringLiteral("url"), QUrl::fromLocalFile(QFileInfo(url).absoluteFilePath()).toString());
+        return addTorrentDownloadChecked(adjusted);
+    }
+    const QUrl parsed(url);
+    const QString scheme = parsed.scheme().toLower();
+    if (parsed.isValid() && scheme == QStringLiteral("file")) {
+        const QString local = parsed.toLocalFile();
+        if (torrentPath.match(local).hasMatch()) {
+            if (!torrentsAvailable()) {
+                return QVariantMap{{QStringLiteral("id"), QString()},
+                                   {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                                   {QStringLiteral("errorMessage"), torrentErrorMessage(QStringLiteral("unsupported"))}};
+            }
+            QVariantMap adjusted = fields;
+            adjusted.insert(QStringLiteral("torrentFile"), local);
+            adjusted.insert(QStringLiteral("url"), parsed.toString());
+            return addTorrentDownloadChecked(adjusted);
+        }
+    }
+    if (!parsed.isValid() || parsed.scheme().isEmpty()
+        || !(scheme == QStringLiteral("http") || scheme == QStringLiteral("https")
+             || scheme == QStringLiteral("ftp") || scheme == QStringLiteral("ftps"))) {
+        return QVariantMap{{QStringLiteral("id"), QString()},
+                           {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                           {QStringLiteral("errorMessage"), tr("That is not a downloadable link.")}};
+    }
+    const QString id = addHttpDownload(fields);
+    return QVariantMap{{QStringLiteral("id"), id},
+                       {QStringLiteral("errorCode"), QString()},
+                       {QStringLiteral("errorMessage"), QString()}};
+}
+
 QString Backend::addDownload(const QVariantMap &fields) {
+    const QVariantMap result = addDownloadChecked(fields);
+    const QString id = result.value(QStringLiteral("id")).toString();
+    if (id.isEmpty()) {
+        const QString message = result.value(QStringLiteral("errorMessage")).toString();
+        if (!message.isEmpty())
+            notify(message, QStringLiteral("error"));
+    }
+    return id;
+}
+
+QVariantMap Backend::checkTorrentFile(const QString &path) {
+    if (!torrentsAvailable()) {
+        return QVariantMap{{QStringLiteral("ok"), false},
+                           {QStringLiteral("errorCode"), QStringLiteral("unsupported")},
+                           {QStringLiteral("errorMessage"), torrentErrorMessage(QStringLiteral("unsupported"))}};
+    }
+    const QVariantMap inspected = TorrentEngine::inspectTorrentFile(path);
+    if (!inspected.value(QStringLiteral("ok")).toBool()) {
+        const QString code = inspected.value(QStringLiteral("errorCode")).toString();
+        return QVariantMap{{QStringLiteral("ok"), false},
+                           {QStringLiteral("errorCode"), code},
+                           {QStringLiteral("errorMessage"), torrentErrorMessage(code)}};
+    }
+    const QString hash = inspected.value(QStringLiteral("infoHash")).toString();
+    for (const QString &existingId : m_order) {
+        const Record *existing = record(existingId);
+        if (existing && existing->kind == QStringLiteral("torrent")
+            && existing->torrentInfoHash.compare(hash, Qt::CaseInsensitive) == 0) {
+            return QVariantMap{{QStringLiteral("ok"), false},
+                               {QStringLiteral("errorCode"), QStringLiteral("duplicate_torrent")},
+                               {QStringLiteral("errorMessage"),
+                                torrentErrorMessage(QStringLiteral("duplicate_torrent"))}};
+        }
+    }
+    QVariantMap out{{QStringLiteral("ok"), true},
+                    {QStringLiteral("fileName"), inspected.value(QStringLiteral("rootName")).toString()},
+                    {QStringLiteral("infoHash"), hash},
+                    {QStringLiteral("size"), inspected.value(QStringLiteral("size"))},
+                    {QStringLiteral("fileCount"), inspected.value(QStringLiteral("fileCount"))}};
+    return out;
+}
+
+void Backend::chooseTorrentFile() {
+    if (!torrentsAvailable())
+        return;
+    m_picker.chooseTorrentFile();
+}
+
+QVariantMap Backend::addTorrentDownloadChecked(const QVariantMap &fields) {
+    auto fail = [this](const QString &code, const QString &message = {}) {
+        return QVariantMap{{QStringLiteral("id"), QString()},
+                           {QStringLiteral("errorCode"), code},
+                           {QStringLiteral("errorMessage"),
+                            message.isEmpty() ? torrentErrorMessage(code) : message}};
+    };
+    if (!torrentsAvailable())
+        return fail(QStringLiteral("unsupported"));
+
+    QString url = fields.value(QStringLiteral("url")).toString().trimmed();
+    QString filePath = fields.value(QStringLiteral("torrentFile")).toString().trimmed();
+    bool isMagnet = false;
+    if (filePath.isEmpty()) {
+        if (url.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
+            isMagnet = true;
+        } else if (url.contains(QStringLiteral("://"))) {
+            const QUrl parsed(url);
+            if (parsed.isLocalFile()) {
+                const QString local = parsed.toLocalFile();
+                if (local.endsWith(QStringLiteral(".torrent"), Qt::CaseInsensitive))
+                    filePath = local;
+            }
+        } else if (url.endsWith(QStringLiteral(".torrent"), Qt::CaseInsensitive)) {
+            filePath = url;
+        }
+    }
+    if (!isMagnet && filePath.isEmpty())
+        return fail(QStringLiteral("unsupported"), tr("That is not a downloadable link."));
+
+    QString infoHash;
+    QString rootName;
+    QJsonArray files;
+    qint64 totalSize = -1;
+    QString absoluteTorrent;
+    if (isMagnet) {
+        const QVariantMap magnetInfo = TorrentEngine::inspectMagnet(url);
+        if (!magnetInfo.value(QStringLiteral("ok")).toBool())
+            return fail(magnetInfo.value(QStringLiteral("errorCode")).toString());
+        infoHash = magnetInfo.value(QStringLiteral("infoHash")).toString();
+        rootName = magnetInfo.value(QStringLiteral("rootName")).toString();
+        if (!safeTorrentComponent(rootName))
+            rootName = QStringLiteral("Torrent ") + infoHash.left(8);
+    } else {
+        absoluteTorrent = QFileInfo(filePath).absoluteFilePath();
+        const QVariantMap inspected = TorrentEngine::inspectTorrentFile(absoluteTorrent);
+        if (!inspected.value(QStringLiteral("ok")).toBool())
+            return fail(inspected.value(QStringLiteral("errorCode")).toString());
+        infoHash = inspected.value(QStringLiteral("infoHash")).toString();
+        rootName = inspected.value(QStringLiteral("rootName")).toString();
+        files = QJsonArray::fromVariantList(inspected.value(QStringLiteral("files")).toList());
+        totalSize = static_cast<qint64>(inspected.value(QStringLiteral("size")).toDouble());
+        url = QUrl::fromLocalFile(absoluteTorrent).toString();
+    }
+
+    for (const QString &existingId : m_order) {
+        const Record *existing = record(existingId);
+        if (existing && existing->kind == QStringLiteral("torrent")
+            && existing->torrentInfoHash.compare(infoHash, Qt::CaseInsensitive) == 0) {
+            if (!existing->archived)
+                selectDownload(existing->id);
+            return fail(QStringLiteral("duplicate_torrent"));
+        }
+    }
+
+    const QString category = QStringLiteral("Torrents");
+    QString saveDir = fields.value(QStringLiteral("saveDir")).toString();
+    const QString baseDownloadDir = m_settings.value(QStringLiteral("downloadDir")).toString();
+    if (saveDir.isEmpty() || QDir::cleanPath(saveDir) == QDir::cleanPath(baseDownloadDir))
+        saveDir = folderFor(category);
+    if (!validateTorrentSaveDir(saveDir))
+        return fail(QStringLiteral("invalid_torrent_path"));
+    const QString source = fields.value(QStringLiteral("source")).toString();
+    if (!isMagnet) {
+        if (!validateTorrentManifestPaths(saveDir, files))
+            return fail(QStringLiteral("invalid_torrent_path"));
+        QString resolution = fields.value(QStringLiteral("duplicateResolution")).toString();
+        QString customRoot = cleanFileName(fields.value(QStringLiteral("duplicateCustomRoot")).toString()).trimmed();
+        QString mode = !resolution.isEmpty()
+                           ? resolution
+                           : m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString();
+        if (torrentRootCollides(saveDir, rootName, files)) {
+            if (mode == QStringLiteral("ask")) {
+                if (source == QStringLiteral("cli") || source == QStringLiteral("import")
+                    || source == QStringLiteral("batch") || source == QStringLiteral("metalink")) {
+                    return fail(QStringLiteral("path_conflict"));
+                }
+                {
+                    QVariantMap pending = fields;
+                    pending.insert(QStringLiteral("url"), url);
+                    pending.insert(QStringLiteral("torrentFile"), absoluteTorrent);
+                    pending.insert(QStringLiteral("saveDir"), saveDir);
+                    QVariantMap info;
+                    info.insert(QStringLiteral("torrent"), true);
+                    info.insert(QStringLiteral("fileName"), rootName);
+                    info.insert(QStringLiteral("existingPath"), QDir(saveDir).filePath(rootName));
+                    info.insert(QStringLiteral("existingStatus"), QString());
+                    info.insert(QStringLiteral("existingSize"), 0.0);
+                    info.insert(QStringLiteral("inList"), false);
+                    info.insert(QStringLiteral("onDisk"), true);
+                    info.insert(QStringLiteral("canOverwrite"),
+                                canOverwriteTorrentRoot(saveDir, rootName, files));
+                    info.insert(QStringLiteral("suggestedName"),
+                                uniqueTorrentRoot(saveDir, rootName, files));
+                    m_pendingDuplicateFields = pending;
+                    m_pendingDuplicateInfo = info;
+                    emit duplicateDetected(info);
+                    return QVariantMap{{QStringLiteral("id"), QString()},
+                                       {QStringLiteral("errorCode"), QString()},
+                                       {QStringLiteral("errorMessage"), QString()}};
+                }
+            }
+            if (mode == QStringLiteral("skip") || mode == QStringLiteral("ignore")) {
+                return fail(QStringLiteral("path_conflict"), tr("Skipped this torrent."));
+            }
+            if (mode == QStringLiteral("rename_custom") || !customRoot.isEmpty()) {
+                if (!safeTorrentComponent(customRoot))
+                    return fail(QStringLiteral("invalid_torrent_path"));
+                const QJsonArray rewritten = rewriteTorrentRoot(files, rootName, customRoot);
+                if (torrentRootCollides(saveDir, customRoot, rewritten))
+                    return fail(QStringLiteral("path_conflict"));
+                files = rewritten;
+                rootName = customRoot;
+            } else if (mode == QStringLiteral("rename")) {
+                const QString newRoot = uniqueTorrentRoot(saveDir, rootName, files);
+                files = rewriteTorrentRoot(files, rootName, newRoot);
+                rootName = newRoot;
+            } else if (mode == QStringLiteral("overwrite")) {
+                if (!canOverwriteTorrentRoot(saveDir, rootName, files))
+                    return fail(QStringLiteral("path_conflict"),
+                                tr("That folder has other files. Choose another name or folder."));
+                removeTorrentManifestFiles(saveDir, files, false);
+            } else {
+                return fail(QStringLiteral("path_conflict"));
+            }
+        }
+    }
+    if (!QDir().mkpath(saveDir))
+        return fail(QStringLiteral("invalid_torrent_path"));
+    if (!isMagnet && !validateTorrentManifestPaths(saveDir, files))
+        return fail(QStringLiteral("invalid_torrent_path"));
+
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    Record record;
+    record.id = id;
+    record.url = url;
+    record.kind = QStringLiteral("torrent");
+    record.category = category;
+    record.saveDir = saveDir;
+    record.torrentInfoHash = infoHash;
+    const bool startNow = fields.value(QStringLiteral("start"), true).toBool();
+    record.status = startNow ? QStringLiteral("queued") : QStringLiteral("paused");
+    record.torrentPrevStatus = QStringLiteral("downloading");
+    record.addedAt = QDateTime::currentMSecsSinceEpoch();
+    record.position = m_nextPosition++;
+    record.connections = 1;
+    record.speedLimit = qMax<qint64>(0, fields.value(QStringLiteral("speedLimit"), 0).toLongLong());
+    record.priority = qBound(0, fields.value(QStringLiteral("priority"), 1).toInt(), 2);
+    if (isMagnet) {
+        record.fileName = rootName;
+        record.size = -1;
+    } else {
+        QByteArray torrentBytes;
+        QFile torrentFile(absoluteTorrent);
+        if (!torrentFile.open(QIODevice::ReadOnly) || torrentFile.size() > 10 * 1024 * 1024)
+            return fail(QStringLiteral("unreadable_torrent"));
+        torrentBytes = torrentFile.readAll();
+        const QString privatePath = TorrentEngine::privateDirectory() + QLatin1Char('/') + id
+                                    + QStringLiteral(".torrent");
+        if (!writePrivateFile0600(privatePath, torrentBytes))
+            return fail(QStringLiteral("unreadable_torrent"));
+        record.fileName = rootName;
+        record.torrentPath = privatePath;
+        record.torrentFiles = files;
+        record.size = totalSize;
+        record.received = 0;
+    }
+    m_records.insert(record.id, record);
+    m_order.prepend(record.id);
+    m_torrentSources.insert(record.id, source);
+    saveRecord(record, true);
+    if (m_batchDepth > 0) {
+        m_batchChanged = true;
+        m_batchSelected = record.id;
+        if (startNow)
+            m_batchPump = true;
+        return QVariantMap{{QStringLiteral("id"), id},
+                           {QStringLiteral("errorCode"), QString()},
+                           {QStringLiteral("errorMessage"), QString()}};
+    }
+    refreshVisible();
+    emit countsChanged();
+    m_selected = record.id;
+    emit selectionChanged();
+    updateDetail();
+    if (source != QStringLiteral("batch"))
+        notify(tr("Added %1").arg(record.fileName), QStringLiteral("info"));
+    if (startNow)
+        pumpQueue();
+    return QVariantMap{{QStringLiteral("id"), id},
+                       {QStringLiteral("errorCode"), QString()},
+                       {QStringLiteral("errorMessage"), QString()}};
+}
+
+QString Backend::kindForDownload(const QString &id) const {
+    const Record *record = this->record(id);
+    return record ? record->kind : QString();
+}
+
+bool Backend::setTorrentFileSelection(const QString &id, const QVariantList &selectedIndices) {
+    Record *record = this->record(id);
+    if (!record || record->kind != QStringLiteral("torrent"))
+        return false;
+    const bool removing = m_removingIds.contains(id);
+    const bool selectable = !record->torrentFiles.isEmpty() && !record->torrentPayloadComplete && !removing
+                            && (record->status == QStringLiteral("downloading")
+                                || record->status == QStringLiteral("paused")
+                                || record->status == QStringLiteral("failed"));
+    if (!selectable)
+        return false;
+    QSet<int> selected;
+    for (const QVariant &value : selectedIndices) {
+        const int index = value.toInt();
+        if (index >= 0 && index < record->torrentFiles.size())
+            selected.insert(index);
+    }
+    if (selected.isEmpty())
+        return false;
+    QJsonArray updated;
+    qint64 selectedSize = 0;
+    for (int i = 0; i < record->torrentFiles.size(); ++i) {
+        QJsonObject entry = record->torrentFiles.at(i).toObject();
+        const bool on = selected.contains(i);
+        entry.insert(QStringLiteral("selected"), on);
+        if (on)
+            selectedSize += static_cast<qint64>(entry.value(QStringLiteral("size")).toDouble());
+        updated.append(entry);
+    }
+    record->torrentFiles = updated;
+    record->size = selectedSize;
+    persistTorrentRecord(*record, true);
+    if (m_torrentEngine) {
+        QList<int> ordered = selected.values();
+        std::sort(ordered.begin(), ordered.end());
+        QVariantList sorted;
+        for (int index : ordered)
+            sorted.append(index);
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id, sorted] {
+            engine->setFileSelection(id, sorted);
+        }, Qt::QueuedConnection);
+    }
+    emitRow(id, {SizeRole, ProgressRole, TorrentFilesRole});
+    if (id == m_selected)
+        updateDetail();
+    return true;
+}
+
+void Backend::stopSeeding(const QString &id) {
+    Record *record = this->record(id);
+    if (!record || record->kind != QStringLiteral("torrent"))
+        return;
+    if (m_torrentEngine) {
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+            engine->stopSeeding(id);
+        }, Qt::QueuedConnection);
+    }
+}
+
+void Backend::confirmTorrentRemoval(const QString &id, bool removeFiles) {
+    Record *record = this->record(id);
+    if (!record) {
+        m_removingIds.remove(id);
+        m_removingDeleteFiles.remove(id);
+        return;
+    }
+    if (removeFiles)
+        removeTorrentManifestFiles(record->saveDir, record->torrentFiles, true);
+    removeTorrentPrivateFiles(record->id, record->torrentPath);
+    const QString removed = record->id;
+    m_records.remove(removed);
+    m_order.removeOne(removed);
+    m_schedulePaused.remove(removed);
+    m_queuePausedIds.remove(removed);
+    m_verifyingIds.remove(removed);
+    m_liveSegments.remove(removed);
+    m_torrentFileProgress.remove(removed);
+    m_torrentSources.remove(removed);
+    m_removingIds.remove(removed);
+    m_removingDeleteFiles.remove(removed);
+    deleteRecord(removed);
+    if (m_selected == removed) {
+        m_selected.clear();
+        m_liveSegments.clear();
+        m_liveSegmentsDirty = false;
+        emit selectionChanged();
+        updateDetail();
+    }
+    refreshVisible();
+    emit countsChanged();
+    updateSleepInhibitor();
+    pumpQueue();
+}
+
+void Backend::dispatchTorrentStart(Record &record) {
+    if (!m_torrentEngine || record.kind != QStringLiteral("torrent"))
+        return;
+    TorrentTask task;
+    task.id = record.id;
+    if (record.url.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive))
+        task.magnetUri = record.url;
+    task.torrentPath = record.torrentPath;
+    task.saveDir = record.saveDir;
+    task.rootName = record.fileName;
+    task.files = record.torrentFiles;
+    task.infoHash = record.torrentInfoHash;
+    task.uploaded = record.torrentUploaded;
+    task.downloaded = record.torrentDownloaded;
+    task.seedSeconds = record.torrentSeedSeconds;
+    task.speedLimit = record.speedLimit;
+    task.startPaused = false;
+    task.privateTorrentPath = TorrentEngine::privateDirectory() + QLatin1Char('/') + record.id
+                              + QStringLiteral(".torrent");
+    task.privateResumePath = TorrentEngine::privateDirectory() + QLatin1Char('/') + record.id
+                             + QStringLiteral(".fastresume");
+    QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, task] { engine->addTorrent(task); },
+                              Qt::QueuedConnection);
+}
+
+void Backend::dispatchTorrentRestore(const QString &id) {
+    Record *record = this->record(id);
+    if (!record || record->kind != QStringLiteral("torrent") || !m_torrentEngine)
+        return;
+    if (record->torrentPath.isEmpty() && !record->url.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
+        record->status = QStringLiteral("failed");
+        record->errorCode = QStringLiteral("metadata_missing");
+        record->error = torrentErrorMessage(QStringLiteral("metadata_missing"));
+        persistTorrentRecord(*record, true);
+        refreshVisible();
+        emitRow(id, {StatusRole, ErrorRole});
+        emit countsChanged();
+        if (id == m_selected)
+            updateDetail();
+        return;
+    }
+    dispatchTorrentStart(*record);
+}
+
+void Backend::discardTorrentAndRestart(const QString &id) {
+    Record *record = this->record(id);
+    if (!record || record->kind != QStringLiteral("torrent"))
+        return;
+    if (m_removingIds.contains(id))
+        return;
+    if (!m_torrentEngine) {
+        removeTorrentManifestFiles(record->saveDir, record->torrentFiles, false);
+        QFile::remove(TorrentEngine::privateDirectory() + QLatin1Char('/') + id
+                      + QStringLiteral(".fastresume"));
+        record->received = 0;
+        record->torrentUploaded = 0;
+        record->torrentDownloaded = 0;
+        record->torrentSeedSeconds = 0;
+        record->torrentRatio = 0;
+        record->torrentUploadRate = 0;
+        record->torrentPayloadComplete = false;
+        record->torrentPrevStatus = QStringLiteral("downloading");
+        record->speed = 0;
+        record->finishedAt = 0;
+        record->error.clear();
+        record->errorCode.clear();
+        m_torrentFileProgress.remove(id);
+        record->status = QStringLiteral("queued");
+        persistTorrentRecord(*record, true);
+        refreshVisible();
+        emitRow(id, {StatusRole, ErrorRole, ReceivedRole, SizeRole, ProgressRole, SpeedRole,
+                     TorrentUploadRateRole, TorrentRatioRole, TorrentUploadedRole,
+                     TorrentDownloadedRole, TorrentSeedSecondsRole, TorrentPayloadCompleteRole,
+                     TorrentFilesRole});
+        emit countsChanged();
+        if (id == m_selected)
+            updateDetail();
+        pumpQueue();
+        return;
+    }
+    m_removingIds.insert(id);
+    m_removingDeleteFiles.insert(id, false);
+    emitRow(id, {RemovingRole});
+    if (id == m_selected)
+        updateDetail();
+    QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+        engine->discardTorrent(id);
+    }, Qt::QueuedConnection);
+}
+
+bool Backend::applyTorrentCollisionResolution(const QString &id, const QString &action,
+                                              const QString &customName) {
+    Record *record = this->record(id);
+    if (!record || record->kind != QStringLiteral("torrent"))
+        return false;
+    const QString rootName = record->fileName;
+    if (action == QStringLiteral("overwrite")) {
+        if (!canOverwriteTorrentRoot(record->saveDir, rootName, record->torrentFiles)) {
+            notify(tr("That folder has other files. Choose another name or folder."), QStringLiteral("error"));
+            return false;
+        }
+        removeTorrentManifestFiles(record->saveDir, record->torrentFiles, false);
+    } else {
+        QString newRoot = cleanFileName(customName).trimmed();
+        if (newRoot.isEmpty())
+            newRoot = uniqueTorrentRoot(record->saveDir, rootName, record->torrentFiles);
+        if (!safeTorrentComponent(newRoot)) {
+            notify(torrentErrorMessage(QStringLiteral("invalid_torrent_path")), QStringLiteral("error"));
+            return false;
+        }
+        const QJsonArray rewritten = rewriteTorrentRoot(record->torrentFiles, rootName, newRoot);
+        if (torrentRootCollides(record->saveDir, newRoot, rewritten)) {
+            notify(torrentErrorMessage(QStringLiteral("path_conflict")), QStringLiteral("error"));
+            return false;
+        }
+        record->torrentFiles = rewritten;
+        record->fileName = newRoot;
+    }
+    record->size = 0;
+    for (const QJsonValue &value : record->torrentFiles) {
+        if (value.toObject().value(QStringLiteral("selected")).toBool(true))
+            record->size += static_cast<qint64>(value.toObject().value(QStringLiteral("size")).toDouble());
+    }
+    const bool startNow = (record->status == QStringLiteral("probing")
+                           || record->status == QStringLiteral("downloading"))
+                          && !m_scheduleBlocked && !m_queuePaused;
+    if (!startNow && record->status != QStringLiteral("paused")) {
+        record->status = QStringLiteral("paused");
+        record->torrentPrevStatus = QStringLiteral("downloading");
+    }
+    persistTorrentRecord(*record, true);
+    refreshVisible();
+    emitRow(id, {FileNameRole, SizeRole, StatusRole, PausedRole, TorrentFilesRole});
+    emit countsChanged();
+    if (id == m_selected)
+        updateDetail();
+    if (m_torrentEngine) {
+        const QJsonArray finalFiles = record->torrentFiles;
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id, finalFiles, startNow] {
+            engine->confirmTorrent(id, finalFiles, startNow);
+        }, Qt::QueuedConnection);
+    }
+    return true;
+}
+
+void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, const QString &rootName,
+                                    const QJsonArray &files, qint64 totalSize, const QString &torrentPath) {
+    Record *record = this->record(id);
+    if (!record || record->kind != QStringLiteral("torrent"))
+        return;
+    if (!validateTorrentManifestPaths(record->saveDir, files)) {
+        record->status = QStringLiteral("failed");
+        record->errorCode = QStringLiteral("invalid_torrent_path");
+        record->error = torrentErrorMessage(record->errorCode);
+        persistTorrentRecord(*record, true);
+        refreshVisible();
+        emitRow(id, {StatusRole, ErrorRole});
+        emit countsChanged();
+        if (id == m_selected)
+            updateDetail();
+        notify(record->error, QStringLiteral("error"));
+        if (m_torrentEngine) {
+            QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+                engine->removeTorrent(id);
+            }, Qt::QueuedConnection);
+        }
+        return;
+    }
+    if (!torrentPath.isEmpty())
+        record->torrentPath = torrentPath;
+    record->torrentInfoHash = infoHash;
+    record->fileName = rootName;
+    record->torrentFiles = files;
+    record->size = totalSize;
+    record->received = 0;
+    record->category = QStringLiteral("Torrents");
+    m_torrentFileProgress.insert(id, QVariantList());
+    QString mode = m_settings.value(QStringLiteral("duplicateAction"), QStringLiteral("ask")).toString();
+    if (torrentRootCollides(record->saveDir, rootName, files)) {
+        if (mode == QStringLiteral("ask")) {
+            QVariantMap pending;
+            pending.insert(QStringLiteral("_pendingTorrentMagnet"), id);
+            QVariantMap info;
+            info.insert(QStringLiteral("torrent"), true);
+            info.insert(QStringLiteral("fileName"), rootName);
+            info.insert(QStringLiteral("existingPath"), QDir(record->saveDir).filePath(rootName));
+            info.insert(QStringLiteral("existingStatus"), record->status);
+            info.insert(QStringLiteral("existingSize"), 0.0);
+            info.insert(QStringLiteral("inList"), true);
+            info.insert(QStringLiteral("onDisk"), true);
+            info.insert(QStringLiteral("canOverwrite"),
+                        canOverwriteTorrentRoot(record->saveDir, rootName, files));
+            info.insert(QStringLiteral("suggestedName"),
+                        uniqueTorrentRoot(record->saveDir, rootName, files));
+            m_pendingDuplicateFields = pending;
+            m_pendingDuplicateInfo = info;
+            persistTorrentRecord(*record, true);
+            emitRow(id, {FileNameRole, SizeRole, TorrentFilesRole, TorrentInfoHashRole,
+                         TorrentMetadataRole});
+            refreshVisible();
+            if (id == m_selected)
+                updateDetail();
+            emit duplicateDetected(info);
+            return;
+        }
+        if (mode == QStringLiteral("skip") || mode == QStringLiteral("ignore")) {
+            notify(tr("Skipped this torrent."), QStringLiteral("info"));
+            removeDownload(id, true);
+            return;
+        }
+        if (mode == QStringLiteral("rename")) {
+            const QString newRoot = uniqueTorrentRoot(record->saveDir, rootName, files);
+            record->torrentFiles = rewriteTorrentRoot(files, rootName, newRoot);
+            record->fileName = newRoot;
+        } else if (mode == QStringLiteral("overwrite")) {
+            if (!canOverwriteTorrentRoot(record->saveDir, rootName, files)) {
+                record->status = QStringLiteral("failed");
+                record->errorCode = QStringLiteral("path_conflict");
+                record->error = tr("That folder has other files. Choose another name or folder.");
+                persistTorrentRecord(*record, true);
+                refreshVisible();
+                emitRow(id, {StatusRole, ErrorRole});
+                emit countsChanged();
+                if (id == m_selected)
+                    updateDetail();
+                notify(record->error, QStringLiteral("error"));
+                if (m_torrentEngine) {
+                    QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+                        engine->removeTorrent(id);
+                    }, Qt::QueuedConnection);
+                }
+                return;
+            }
+            removeTorrentManifestFiles(record->saveDir, files, false);
+        }
+    }
+    const bool startNow = (record->status == QStringLiteral("probing")
+                           || record->status == QStringLiteral("downloading"))
+                          && !m_scheduleBlocked && !m_queuePaused;
+    if (!startNow && record->status != QStringLiteral("paused")) {
+        record->status = QStringLiteral("paused");
+        record->torrentPrevStatus = QStringLiteral("downloading");
+    }
+    persistTorrentRecord(*record, true);
+    refreshVisible();
+    emitRow(id, {FileNameRole, SizeRole, StatusRole, PausedRole, TorrentFilesRole,
+                 TorrentInfoHashRole, TorrentMetadataRole});
+    emit countsChanged();
+    if (id == m_selected)
+        updateDetail();
+    if (m_torrentEngine) {
+        const QJsonArray finalFiles = record->torrentFiles;
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id, finalFiles, startNow] {
+            engine->confirmTorrent(id, finalFiles, startNow);
+        }, Qt::QueuedConnection);
+    }
+}
+
+QString Backend::addHttpDownload(const QVariantMap &fields) {
     const QString url = fields.value(QStringLiteral("url")).toString().trimmed();
     const QUrl parsed(url);
     if (!parsed.isValid() || parsed.scheme().isEmpty()
@@ -2151,6 +3626,50 @@ QString Backend::resolveDuplicate(const QString &action, const QString &customNa
     m_pendingDuplicateFields.clear();
     m_pendingDuplicateInfo.clear();
 
+    if (info.value(QStringLiteral("torrent")).toBool()) {
+        if (fields.contains(QStringLiteral("_pendingTorrentMagnet"))) {
+            const QString magnetId = fields.value(QStringLiteral("_pendingTorrentMagnet")).toString();
+            if (action == QStringLiteral("skip") || action == QStringLiteral("ignore") || action.isEmpty()) {
+                notify(tr("Skipped this torrent."), QStringLiteral("info"));
+                if (this->record(magnetId))
+                    removeDownload(magnetId, true);
+                return {};
+            }
+            if (action == QStringLiteral("overwrite")) {
+                const bool ok = applyTorrentCollisionResolution(magnetId, QStringLiteral("overwrite"), {});
+                return ok ? magnetId : QString();
+            }
+            if (action == QStringLiteral("rename")) {
+                const bool ok = applyTorrentCollisionResolution(magnetId, QStringLiteral("rename"), customName);
+                return ok ? magnetId : QString();
+            }
+            return {};
+        }
+        if (action == QStringLiteral("skip") || action == QStringLiteral("ignore") || action.isEmpty())
+            return {};
+        if (action == QStringLiteral("overwrite")) {
+            fields.insert(QStringLiteral("duplicateResolution"), QStringLiteral("overwrite"));
+            const QVariantMap result = addDownloadChecked(fields);
+            if (result.value(QStringLiteral("id")).toString().isEmpty()
+                && !result.value(QStringLiteral("errorMessage")).toString().isEmpty())
+                notify(result.value(QStringLiteral("errorMessage")).toString(), QStringLiteral("error"));
+            return result.value(QStringLiteral("id")).toString();
+        }
+        if (action == QStringLiteral("rename")) {
+            QString chosen = cleanFileName(customName).trimmed();
+            if (chosen.isEmpty())
+                chosen = info.value(QStringLiteral("suggestedName")).toString();
+            fields.insert(QStringLiteral("duplicateResolution"), QStringLiteral("rename_custom"));
+            fields.insert(QStringLiteral("duplicateCustomRoot"), chosen);
+            const QVariantMap result = addDownloadChecked(fields);
+            if (result.value(QStringLiteral("id")).toString().isEmpty()
+                && !result.value(QStringLiteral("errorMessage")).toString().isEmpty())
+                notify(result.value(QStringLiteral("errorMessage")).toString(), QStringLiteral("error"));
+            return result.value(QStringLiteral("id")).toString();
+        }
+        return {};
+    }
+
     if (action == QStringLiteral("skip") || action == QStringLiteral("ignore") || action.isEmpty())
         return {};
 
@@ -2332,8 +3851,13 @@ void Backend::pauseDownloadImpl(const QString &id, bool deferred) {
     if (!record)
         return;
     if (record->status == QStringLiteral("queued")) {
+        if (record->kind == QStringLiteral("torrent"))
+            record->torrentPrevStatus = QStringLiteral("downloading");
         record->status = QStringLiteral("paused");
-        saveRecord(*record, false);
+        if (record->kind == QStringLiteral("torrent"))
+            persistTorrentRecord(*record, true);
+        else
+            saveRecord(*record, false);
         if (!deferred)
             refreshVisible();
         emitRow(id, {StatusRole, PausedRole});
@@ -2342,17 +3866,34 @@ void Backend::pauseDownloadImpl(const QString &id, bool deferred) {
         return;
     }
     if (isActive(*record) || record->status == QStringLiteral("paused")) {
-        if (m_engine)
+        if (record->kind == QStringLiteral("torrent")) {
+            if (record->status == QStringLiteral("seeding"))
+                record->torrentPrevStatus = QStringLiteral("seeding");
+            else if (record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing"))
+                record->torrentPrevStatus = QStringLiteral("downloading");
+            if (m_torrentEngine && record->status != QStringLiteral("paused")) {
+                QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+                    engine->pauseTorrent(id);
+                }, Qt::QueuedConnection);
+            }
+        } else if (m_engine) {
             QMetaObject::invokeMethod(m_engine, [engine = m_engine, id] { engine->pause(id); }, Qt::QueuedConnection);
+        }
         record->status = QStringLiteral("paused");
         record->speed = 0;
         record->activeConnections = 0;
-        saveRecord(*record, false);
+        if (record->kind == QStringLiteral("torrent")) {
+            record->torrentUploadRate = 0;
+            persistTorrentRecord(*record, true);
+        } else {
+            saveRecord(*record, false);
+        }
         if (!deferred)
             refreshVisible();
-        emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole});
+        emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole, TorrentUploadRateRole});
         if (!deferred) {
             emit countsChanged();
+            emit speedChanged();
             if (id == m_selected)
                 updateDetail();
             updateSleepInhibitor();
@@ -2374,8 +3915,45 @@ void Backend::resumeDownloadImpl(const QString &id, bool deferred) {
             openFile(id);
         return;
     }
-    if (record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing"))
+    if (record->status == QStringLiteral("downloading") || record->status == QStringLiteral("probing")
+        || record->status == QStringLiteral("seeding"))
         return;
+    if (record->kind == QStringLiteral("torrent")) {
+        record->error.clear();
+        record->errorCode.clear();
+        record->retryCount = 0;
+        if (record->torrentPrevStatus == QStringLiteral("seeding")
+            || (record->status == QStringLiteral("paused") && record->torrentPayloadComplete)) {
+            record->status = QStringLiteral("seeding");
+            record->torrentPrevStatus.clear();
+            persistTorrentRecord(*record, true);
+            if (m_torrentEngine)
+                dispatchTorrentStart(*record);
+            if (!deferred)
+                refreshVisible();
+            emitRow(id, {StatusRole, ErrorRole, PausedRole});
+            if (!deferred) {
+                emit countsChanged();
+                if (id == m_selected)
+                    updateDetail();
+                updateSleepInhibitor();
+            }
+            return;
+        }
+        record->status = QStringLiteral("queued");
+        record->torrentPrevStatus = QStringLiteral("downloading");
+        persistTorrentRecord(*record, true);
+        if (!deferred)
+            refreshVisible();
+        emitRow(id, {StatusRole, ErrorRole, PausedRole});
+        if (!deferred) {
+            emit countsChanged();
+            if (id == m_selected)
+                updateDetail();
+            pumpQueue();
+        }
+        return;
+    }
     if (!record->resumable && !record->partPath.isEmpty()) {
         QFile::remove(record->partPath);
         record->segments = QJsonArray();
@@ -2410,6 +3988,23 @@ void Backend::removeDownload(const QString &id, bool removeFile) {
     Record *record = this->record(id);
     if (!record)
         return;
+    if (record->kind == QStringLiteral("torrent")) {
+        if (m_removingIds.contains(id))
+            return;
+        if (!TorrentEngine::available() || !m_torrentEngine) {
+            confirmTorrentRemoval(id, removeFile);
+            return;
+        }
+        m_removingIds.insert(id);
+        m_removingDeleteFiles.insert(id, removeFile);
+        emitRow(id, {RemovingRole});
+        if (id == m_selected)
+            updateDetail();
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+            engine->removeTorrent(id);
+        }, Qt::QueuedConnection);
+        return;
+    }
     if (m_engine)
         QMetaObject::invokeMethod(m_engine, [engine = m_engine, id, removeFile] { engine->cancel(id, removeFile); },
                                   Qt::QueuedConnection);
@@ -2445,6 +4040,10 @@ void Backend::restartDownload(const QString &id) {
     Record *record = this->record(id);
     if (!record)
         return;
+    if (record->kind == QStringLiteral("torrent")) {
+        discardTorrentAndRestart(id);
+        return;
+    }
     if (m_engine)
         QMetaObject::invokeMethod(m_engine, [engine = m_engine, id] { engine->cancel(id, false); }, Qt::QueuedConnection);
     if (!record->partPath.isEmpty())
@@ -2605,6 +4204,12 @@ void Backend::applyNetworkProxy() {
         proxy.setType(QNetworkProxy::DefaultProxy);
     }
     m_net->setProxy(proxy);
+    if (m_torrentEngine) {
+        const QVariantMap torrentProxy = torrentProxyConfig();
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, torrentProxy] {
+            engine->setProxy(torrentProxy);
+        }, Qt::QueuedConnection);
+    }
 }
 
 void Backend::applyEffectiveLimit() {
@@ -2615,6 +4220,11 @@ void Backend::applyEffectiveLimit() {
         limit = m_settings.value(QStringLiteral("caronaLimit"), 200 * 1024).toLongLong();
     QMetaObject::invokeMethod(m_engine, [engine = m_engine, limit] { engine->setGlobalSpeedLimit(limit); },
                               Qt::QueuedConnection);
+    if (m_torrentEngine) {
+        QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, limit] {
+            engine->setGlobalDownloadLimit(limit);
+        }, Qt::QueuedConnection);
+    }
 }
 
 void Backend::updateSleepInhibitor() {
@@ -3088,16 +4698,30 @@ void Backend::pauseQueue() {
         if (!rec || rec->archived)
             continue;
         if (isActive(*rec) || rec->status == QStringLiteral("queued")) {
-            if (isActive(*rec) && m_engine) {
+            if (rec->kind == QStringLiteral("torrent")) {
+                rec->torrentPrevStatus = rec->status == QStringLiteral("seeding")
+                                             ? QStringLiteral("seeding")
+                                             : QStringLiteral("downloading");
+                if (rec->status != QStringLiteral("queued") && m_torrentEngine) {
+                    QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+                        engine->pauseTorrent(id);
+                    }, Qt::QueuedConnection);
+                }
+            } else if (isActive(*rec) && m_engine) {
                 QMetaObject::invokeMethod(m_engine, [engine = m_engine, id] { engine->pause(id); },
                                           Qt::QueuedConnection);
             }
             rec->status = QStringLiteral("paused");
             rec->speed = 0;
             rec->activeConnections = 0;
+            if (rec->kind == QStringLiteral("torrent")) {
+                rec->torrentUploadRate = 0;
+                persistTorrentRecord(*rec, true);
+            } else {
+                saveRecord(*rec, false);
+            }
             m_queuePausedIds.insert(id);
-            saveRecord(*rec, false);
-            emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole});
+            emitRow(id, {StatusRole, SpeedRole, PausedRole, ActiveConnectionsRole, TorrentUploadRateRole});
         }
     }
     endDbTransaction();
@@ -3115,20 +4739,42 @@ void Backend::resumeQueue() {
     m_queuePaused = false;
     const QList<QString> ids = m_queuePausedIds.values();
     m_queuePausedIds.clear();
+    QList<QString> restoreSeeding;
     beginDbTransaction();
     for (const QString &id : ids) {
         Record *rec = this->record(id);
         if (rec && rec->status == QStringLiteral("paused")) {
-            rec->status = QStringLiteral("queued");
             rec->error.clear();
-            saveRecord(*rec, false);
-            emitRow(id, {StatusRole, ErrorRole, PausedRole});
+            if (rec->kind == QStringLiteral("torrent")
+                && rec->torrentPrevStatus == QStringLiteral("seeding")) {
+                rec->status = QStringLiteral("seeding");
+                rec->torrentPrevStatus.clear();
+                persistTorrentRecord(*rec, true);
+                emitRow(id, {StatusRole, ErrorRole, PausedRole});
+                restoreSeeding << id;
+            } else {
+                if (rec->kind == QStringLiteral("torrent"))
+                    rec->torrentPrevStatus = QStringLiteral("downloading");
+                rec->status = QStringLiteral("queued");
+                if (rec->kind == QStringLiteral("torrent"))
+                    persistTorrentRecord(*rec, true);
+                else
+                    saveRecord(*rec, false);
+                emitRow(id, {StatusRole, ErrorRole, PausedRole});
+            }
         }
     }
     endDbTransaction();
     refreshVisible();
     emit countsChanged();
     emit queueChanged();
+    for (const QString &id : restoreSeeding) {
+        Record *rec = this->record(id);
+        if (rec && m_torrentEngine)
+            dispatchTorrentStart(*rec);
+    }
+    if (!m_selected.isEmpty())
+        updateDetail();
     pumpQueue();
 }
 
@@ -3365,7 +5011,13 @@ void Backend::openFolderFor(const QString &id) {
     const Record *record = this->record(id);
     if (!record)
         return;
-    QDesktopServices::openUrl(QUrl::fromLocalFile(record->saveDir));
+    QString target = record->saveDir;
+    if (record->kind == QStringLiteral("torrent") && !record->fileName.isEmpty()) {
+        const QString root = QDir(record->saveDir).filePath(record->fileName);
+        if (QFileInfo::exists(root))
+            target = root;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(target));
 }
 
 void Backend::openUrl(const QString &url) {
@@ -3413,6 +5065,34 @@ void Backend::setSearch(const QString &search) {
 }
 
 void Backend::setSetting(const QString &key, const QVariant &value) {
+    if (key == QStringLiteral("torrentListenPort")) {
+        bool ok = false;
+        const int port = value.toInt(&ok);
+        if (!ok || !(port == 0 || (port >= 1024 && port <= 65535))) {
+            const QString message = tr("Use a port between 1024 and 65535, or 0 for automatic.");
+            emit settingsChanged();
+            notify(message, QStringLiteral("error"));
+            emit torrentPortChangeFailed(message);
+            return;
+        }
+        if (port == m_settings.value(QStringLiteral("torrentListenPort"), 0).toInt()) {
+            emit settingsChanged();
+            return;
+        }
+        if (m_torrentEngine && torrentsAvailable()) {
+            m_torrentPortRequest += 1;
+            m_pendingListenPort = port;
+            const int requestId = m_torrentPortRequest;
+            QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, port, requestId] {
+                engine->changeListenPort(port, requestId);
+            }, Qt::QueuedConnection);
+            return;
+        }
+        m_settings.insert(key, port);
+        saveSettings();
+        emit settingsChanged();
+        return;
+    }
     m_settings.insert(key, value);
     saveSettings();
     emit settingsChanged();
@@ -3429,6 +5109,38 @@ void Backend::setSetting(const QString &key, const QVariant &value) {
         applyNetworkProxy();
     } else if (key == QStringLiteral("inhibitSleep")) {
         updateSleepInhibitor();
+    } else if (key == QStringLiteral("torrentSeedMode") || key == QStringLiteral("torrentSeedRatio")
+               || key == QStringLiteral("torrentSeedMinutes")) {
+        QString mode = m_settings.value(QStringLiteral("torrentSeedMode"), QStringLiteral("off")).toString();
+        if (mode != QStringLiteral("ratio") && mode != QStringLiteral("time") && mode != QStringLiteral("manual"))
+            mode = QStringLiteral("off");
+        const double ratio = qMax(0.001, m_settings.value(QStringLiteral("torrentSeedRatio"), 1.0).toDouble());
+        const int minutes = qMax(1, m_settings.value(QStringLiteral("torrentSeedMinutes"), 60).toInt());
+        if (m_torrentEngine) {
+            QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, mode, ratio, minutes] {
+                engine->setSeedPolicy(mode, ratio, minutes);
+            }, Qt::QueuedConnection);
+        }
+    } else if (key == QStringLiteral("torrentDht") || key == QStringLiteral("torrentPeX")
+               || key == QStringLiteral("torrentLsd") || key == QStringLiteral("torrentUpnp")
+               || key == QStringLiteral("torrentNatPmp")) {
+        if (m_torrentEngine) {
+            const bool dht = m_settings.value(QStringLiteral("torrentDht"), true).toBool();
+            const bool pex = m_settings.value(QStringLiteral("torrentPeX"), true).toBool();
+            const bool lsd = m_settings.value(QStringLiteral("torrentLsd"), false).toBool();
+            const bool upnp = m_settings.value(QStringLiteral("torrentUpnp"), false).toBool();
+            const bool natpmp = m_settings.value(QStringLiteral("torrentNatPmp"), false).toBool();
+            QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, dht, pex, lsd, upnp, natpmp] {
+                engine->setNetworkFlags(dht, pex, lsd, upnp, natpmp);
+            }, Qt::QueuedConnection);
+        }
+    } else if (key == QStringLiteral("torrentUploadLimit")) {
+        if (m_torrentEngine) {
+            const qint64 limit = qMax<qint64>(0, value.toLongLong());
+            QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, limit] {
+                engine->setUploadLimit(limit);
+            }, Qt::QueuedConnection);
+        }
     }
 }
 
@@ -3572,17 +5284,21 @@ void Backend::applySchedule() {
 void Backend::pumpQueue() {
     if (!m_engine || m_scheduleBlocked || m_queuePaused)
         return;
-    int active = activeCount();
     const int maximum = qMax(1, m_settings.value(QStringLiteral("maxConcurrent"), 3).toInt());
-    if (active >= maximum)
-        return;
     QHash<QString, int> activeHosts;
     for (const Record &rec : m_records) {
-        if (isActive(rec)) {
+        if (rec.status == QStringLiteral("downloading") || rec.status == QStringLiteral("probing")) {
             const QString host = hostForRule(rec.url);
             activeHosts[host] = activeHosts.value(host) + 1;
         }
     }
+    int activeSlots = 0;
+    for (const Record &rec : m_records) {
+        if (rec.status == QStringLiteral("downloading") || rec.status == QStringLiteral("probing"))
+            ++activeSlots;
+    }
+    if (activeSlots >= maximum)
+        return;
     QList<QString> queued;
     for (const QString &id : m_order) {
         const Record *record = this->record(id);
@@ -3601,7 +5317,7 @@ void Backend::pumpQueue() {
         return ra->addedAt > rb->addedAt;
     });
     for (const QString &id : queued) {
-        if (active >= maximum)
+        if (activeSlots >= maximum)
             break;
         Record *record = this->record(id);
         if (!record || record->status != QStringLiteral("queued"))
@@ -3613,7 +5329,7 @@ void Backend::pumpQueue() {
             continue;
         startRecord(*record);
         activeHosts[host] = activeHosts.value(host) + 1;
-        ++active;
+        ++activeSlots;
     }
 }
 
@@ -3628,6 +5344,25 @@ void Backend::startRecord(Record &record) {
     emitRow(record.id, {StatusRole, ErrorRole, SpeedRole});
     emit countsChanged();
     updateSleepInhibitor();
+
+    if (record.kind == QStringLiteral("torrent")) {
+        if (record.torrentPath.isEmpty() && !record.url.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
+            record.status = QStringLiteral("failed");
+            record.errorCode = QStringLiteral("metadata_missing");
+            record.error = torrentErrorMessage(record.errorCode);
+            persistTorrentRecord(record, true);
+            refreshVisible();
+            emitRow(record.id, {StatusRole, ErrorRole, PausedRole});
+            emit countsChanged();
+            if (record.id == m_selected)
+                updateDetail();
+            updateSleepInhibitor();
+            pumpQueue();
+            return;
+        }
+        dispatchTorrentStart(record);
+        return;
+    }
 
     if (record.kind == QStringLiteral("metalink")) {
         const QString placeholderId = record.id;
@@ -4098,7 +5833,8 @@ void Backend::saveAll() {
         if (record.id.startsWith(QStringLiteral("demo-")))
             continue;
         if (record.status == QStringLiteral("downloading") || record.status == QStringLiteral("probing")
-            || record.status == QStringLiteral("paused") || record.status == QStringLiteral("queued"))
+            || record.status == QStringLiteral("seeding") || record.status == QStringLiteral("paused")
+            || record.status == QStringLiteral("queued"))
             saveRecord(record, false);
     }
     endDbTransaction();
@@ -4318,6 +6054,7 @@ QString Backend::handleCommand(const QString &command, const QVariantMap &args) 
             const QString dir = args.value(QStringLiteral("dir")).toString();
             int count = 0;
             QStringList ids;
+            QJsonArray errors;
             for (const QString &url : urls) {
                 QVariantMap fields;
                 fields.insert(QStringLiteral("url"), url.trimmed());
@@ -4327,17 +6064,32 @@ QString Backend::handleCommand(const QString &command, const QVariantMap &args) 
                     fields.insert(QStringLiteral("saveDir"), dir);
                 if (args.contains(QStringLiteral("connections")))
                     fields.insert(QStringLiteral("connections"), args.value(QStringLiteral("connections")));
-                const QString id = addDownload(fields);
+                const QVariantMap result = addDownloadChecked(fields);
+                const QString id = result.value(QStringLiteral("id")).toString();
                 if (!id.isEmpty()) {
                     ++count;
                     ids << id;
+                } else if (!result.value(QStringLiteral("errorCode")).toString().isEmpty()
+                           || !result.value(QStringLiteral("errorMessage")).toString().isEmpty()) {
+                    const QString code = result.value(QStringLiteral("errorCode")).toString();
+                    QString message = result.value(QStringLiteral("errorMessage")).toString();
+                    if (message.isEmpty() && !code.isEmpty())
+                        message = torrentErrorMessage(code);
+                    errors.append(QJsonObject{{QStringLiteral("input"), url.trimmed()},
+                                              {QStringLiteral("code"), code},
+                                              {QStringLiteral("message"), message}});
                 }
             }
             out.insert(QStringLiteral("count"), count);
             out.insert(QStringLiteral("ids"), QJsonArray::fromStringList(ids));
+            out.insert(QStringLiteral("errors"), errors);
             out.insert(QStringLiteral("ok"), count > 0);
-            if (count == 0 && !out.contains(QStringLiteral("error")))
-                out.insert(QStringLiteral("error"), tr("No downloads were added."));
+            if (count == 0) {
+                QString message = tr("No downloads were added.");
+                if (!errors.isEmpty())
+                    message = errors.first().toObject().value(QStringLiteral("message")).toString();
+                out.insert(QStringLiteral("error"), message);
+            }
             if (args.value(QStringLiteral("show"), false).toBool())
                 emit showRequested();
         }
@@ -4382,6 +6134,7 @@ QString Backend::handleCommand(const QString &command, const QVariantMap &args) 
         out.insert(QStringLiteral("speed"), totalSpeed());
         out.insert(QStringLiteral("queuePaused"), m_queuePaused);
         out.insert(QStringLiteral("caronaMode"), caronaMode());
+        out.insert(QStringLiteral("torrentsAvailable"), torrentsAvailable());
         QJsonArray items;
         for (const QString &id : m_order) {
             const Record *rec = this->record(id);
@@ -4396,11 +6149,26 @@ QString Backend::handleCommand(const QString &command, const QVariantMap &args) 
             item.insert(QStringLiteral("received"), static_cast<double>(rec->received));
             item.insert(QStringLiteral("speed"), rec->speed);
             item.insert(QStringLiteral("kind"), rec->kind);
+            item.insert(QStringLiteral("category"), rec->category);
             item.insert(QStringLiteral("savePath"), QDir(rec->saveDir).filePath(rec->fileName));
             if (!rec->checksumStatus.isEmpty() && rec->checksumStatus != QStringLiteral("none"))
                 item.insert(QStringLiteral("checksum"), rec->checksumStatus);
             if (!rec->error.isEmpty())
                 item.insert(QStringLiteral("error"), rec->error);
+            if (rec->kind == QStringLiteral("torrent")) {
+                item.insert(QStringLiteral("infoHash"), rec->torrentInfoHash);
+                item.insert(QStringLiteral("uploaded"), static_cast<double>(rec->torrentUploaded));
+                item.insert(QStringLiteral("downloaded"), static_cast<double>(rec->torrentDownloaded));
+                item.insert(QStringLiteral("ratio"), rec->torrentRatio);
+                item.insert(QStringLiteral("uploadRate"), rec->torrentUploadRate);
+                item.insert(QStringLiteral("peers"), rec->torrentPeers);
+                item.insert(QStringLiteral("seeds"), rec->torrentSeeds);
+                item.insert(QStringLiteral("seedSeconds"), static_cast<double>(rec->torrentSeedSeconds));
+                item.insert(QStringLiteral("tracker"), rec->torrentTracker);
+                item.insert(QStringLiteral("metadataAvailable"), !rec->torrentFiles.isEmpty());
+                item.insert(QStringLiteral("payloadComplete"), rec->torrentPayloadComplete);
+                item.insert(QStringLiteral("fileCount"), rec->torrentFiles.size());
+            }
             items.append(item);
         }
         out.insert(QStringLiteral("items"), items);
@@ -4465,9 +6233,13 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                       QJsonObject{{QStringLiteral("name"), QStringLiteral("Cascade")},
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
         answer.insert(QStringLiteral("protocol"), 1);
-        answer.insert(QStringLiteral("capabilities"), QJsonArray::fromStringList({
-            QStringLiteral("queue"), QStringLiteral("control"), QStringLiteral("resolveFolder"),
-            QStringLiteral("diagnostics"), QStringLiteral("refreshCookies")}));
+        QJsonArray capabilities{QStringLiteral("queue"), QStringLiteral("control"),
+                                  QStringLiteral("resolveFolder"), QStringLiteral("diagnostics"),
+                                  QStringLiteral("refreshCookies")};
+        if (torrentsAvailable())
+            capabilities.append(QStringLiteral("torrents"));
+        answer.insert(QStringLiteral("capabilities"), capabilities);
+        answer.insert(QStringLiteral("torrentsAvailable"), torrentsAvailable());
         answer.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(captureSettings()));
         if (!m_themeTokens.isEmpty())
             answer.insert(QStringLiteral("theme"), QJsonObject::fromVariantMap(m_themeTokens));
@@ -4481,9 +6253,13 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                                   {QStringLiteral("version"), QCoreApplication::applicationVersion()}});
         answer.insert(QStringLiteral("captureEnabled"),
                       captureSettings().value(QStringLiteral("captureEnabled")).toBool());
-        answer.insert(QStringLiteral("capabilities"), QJsonArray::fromStringList({
-            QStringLiteral("queue"), QStringLiteral("control"), QStringLiteral("resolveFolder"),
-            QStringLiteral("diagnostics"), QStringLiteral("refreshCookies")}));
+        QJsonArray capabilities{QStringLiteral("queue"), QStringLiteral("control"),
+                                  QStringLiteral("resolveFolder"), QStringLiteral("diagnostics"),
+                                  QStringLiteral("refreshCookies")};
+        if (torrentsAvailable())
+            capabilities.append(QStringLiteral("torrents"));
+        answer.insert(QStringLiteral("capabilities"), capabilities);
+        answer.insert(QStringLiteral("torrentsAvailable"), torrentsAvailable());
         if (!m_themeTokens.isEmpty())
             answer.insert(QStringLiteral("theme"), QJsonObject::fromVariantMap(m_themeTokens));
         reply(answer);
@@ -4602,6 +6378,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         answer.insert(QStringLiteral("protocol"), 1);
         answer.insert(QStringLiteral("extensionVersion"), m_extensionVersion);
         answer.insert(QStringLiteral("browserHostInstalled"), browserHostInstalled());
+        answer.insert(QStringLiteral("torrentsAvailable"), torrentsAvailable());
         answer.insert(QStringLiteral("browser"), m_browserName);
         answer.insert(QStringLiteral("browserConnected"), m_browserConnected);
         answer.insert(QStringLiteral("host"),
@@ -4666,6 +6443,67 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         if (!payload.contains(QStringLiteral("size")) && payload.contains(QStringLiteral("fileSize")))
             payload.insert(QStringLiteral("size"), payload.value(QStringLiteral("fileSize")));
         payload.insert(QStringLiteral("source"), QStringLiteral("browser"));
+        const QString inputUrl = payload.value(QStringLiteral("url")).toString().trimmed();
+        if (inputUrl.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)
+            || payload.value(QStringLiteral("kind")).toString() == QStringLiteral("torrent")) {
+            if (!torrentsAvailable()) {
+                answer.insert(QStringLiteral("accepted"), false);
+                answer.insert(QStringLiteral("error"),
+                              QJsonObject{{QStringLiteral("code"), QStringLiteral("unsupported")},
+                                          {QStringLiteral("message"),
+                                           torrentErrorMessage(QStringLiteral("unsupported"))}});
+                reply(answer);
+                return;
+            }
+            const QVariantMap inspected = TorrentEngine::inspectMagnet(inputUrl);
+            if (!inspected.value(QStringLiteral("ok")).toBool()) {
+                const QString code = inspected.value(QStringLiteral("errorCode")).toString();
+                answer.insert(QStringLiteral("accepted"), false);
+                answer.insert(QStringLiteral("error"),
+                              QJsonObject{{QStringLiteral("code"), code},
+                                          {QStringLiteral("message"), torrentErrorMessage(code)}});
+                reply(answer);
+                return;
+            }
+            const QString hash = inspected.value(QStringLiteral("infoHash")).toString();
+            for (const QString &existingId : m_order) {
+                const Record *existing = this->record(existingId);
+                if (existing && existing->kind == QStringLiteral("torrent")
+                    && existing->torrentInfoHash.compare(hash, Qt::CaseInsensitive) == 0) {
+                    answer.insert(QStringLiteral("accepted"), false);
+                    answer.insert(QStringLiteral("error"),
+                                  QJsonObject{{QStringLiteral("code"), QStringLiteral("duplicate_torrent")},
+                                              {QStringLiteral("message"),
+                                               torrentErrorMessage(QStringLiteral("duplicate_torrent"))}});
+                    reply(answer);
+                    return;
+                }
+            }
+            if (m_settings.value(QStringLiteral("askWhereToSave")).toBool()) {
+                m_pendingDownload = payload;
+                emit downloadRequested(payload);
+                answer.insert(QStringLiteral("accepted"), true);
+                reply(answer);
+                return;
+            }
+            const QVariantMap result = addDownloadChecked(payload);
+            const QString id = result.value(QStringLiteral("id")).toString();
+            if (id.isEmpty()) {
+                const QString code = result.value(QStringLiteral("errorCode")).toString();
+                answer.insert(QStringLiteral("accepted"), false);
+                answer.insert(QStringLiteral("error"),
+                              QJsonObject{{QStringLiteral("code"), code},
+                                          {QStringLiteral("message"),
+                                           result.value(QStringLiteral("errorMessage")).toString().isEmpty()
+                                               ? torrentErrorMessage(code)
+                                               : result.value(QStringLiteral("errorMessage")).toString()}});
+            } else {
+                answer.insert(QStringLiteral("accepted"), true);
+                answer.insert(QStringLiteral("downloadId"), id);
+            }
+            reply(answer);
+            return;
+        }
         QString downloadId;
         if (!m_settings.value(QStringLiteral("askWhereToSave")).toBool()) {
             downloadId = addDownload(payload);
@@ -5536,14 +7374,29 @@ void Backend::addGrabResults(const QVariantList &urls, const QString &packageFol
 
 void Backend::addUrls(const QVariantList &urls) {
     int count = 0;
+    QStringList errors;
     for (const QVariant &value : urls) {
-        const QString url = value.toString();
+        const QString url = value.toString().trimmed();
+        if (url.isEmpty())
+            continue;
         QVariantMap fields;
         fields.insert(QStringLiteral("url"), url);
         fields.insert(QStringLiteral("source"), QStringLiteral("drop"));
-        if (!addDownload(fields).isEmpty())
+        const QUrl parsed(url);
+        if (parsed.isValid() && parsed.scheme().toLower() == QStringLiteral("file")) {
+            const QString local = parsed.toLocalFile();
+            if (local.endsWith(QStringLiteral(".torrent"), Qt::CaseInsensitive))
+                fields.insert(QStringLiteral("torrentFile"), local);
+        }
+        const QVariantMap result = addDownloadChecked(fields);
+        if (!result.value(QStringLiteral("id")).toString().isEmpty()) {
             ++count;
+        } else if (!result.value(QStringLiteral("errorMessage")).toString().isEmpty()) {
+            errors << result.value(QStringLiteral("errorMessage")).toString();
+        }
     }
     if (count > 0)
         notify(tr("Queued %n link(s)", "", count), QStringLiteral("success"));
+    if (!errors.isEmpty())
+        notify(errors.first(), count > 0 ? QStringLiteral("info") : QStringLiteral("error"));
 }

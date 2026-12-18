@@ -47,6 +47,22 @@ Item {
     property real itAdded: 0
     property var itHistory: []
     property var itSegments: []
+    property real itTorrentUploadRate: 0
+    property real itTorrentRatio: 0
+    property int itTorrentPeers: 0
+    property int itTorrentSeeds: 0
+    property real itTorrentUploaded: 0
+    property real itTorrentDownloaded: 0
+    property real itTorrentSeedSeconds: 0
+    property string itTorrentInfoHash: ""
+    property string itTorrentTracker: ""
+    property int itTorrentTrackerCount: 0
+    property bool itTorrentMetadataAvailable: false
+    property bool itTorrentPayloadComplete: false
+    property bool itFilesSelectable: false
+    property bool itRemoving: false
+    property var itTorrentFiles: []
+    property string fileSelectionError: ""
 
     function sameNumbers(a, b) {
         if (a.length !== b.length)
@@ -54,6 +70,22 @@ Item {
         for (let i = 0; i < a.length; ++i)
             if (a[i] !== b[i])
                 return false
+        return true
+    }
+
+    function sameTorrentFiles(a, b) {
+        if (a.length !== b.length)
+            return false
+        for (let i = 0; i < a.length; ++i) {
+            const x = a[i]
+            const y = b[i]
+            if (!x || !y)
+                return false
+            if (x.index !== y.index || x.path !== y.path || x.size !== y.size
+                    || Boolean(x.selected) !== Boolean(y.selected)
+                    || Math.abs((x.progress || 0) - (y.progress || 0)) > 0.0001)
+                return false
+        }
         return true
     }
 
@@ -135,6 +167,36 @@ Item {
         if (!sameNumbers(itHistory, vHistory)) itHistory = vHistory
         const vSegments = it.segments || emptyList
         if (!sameSegments(itSegments, vSegments)) itSegments = vSegments
+        const vTorrentUploadRate = it.torrentUploadRate !== undefined ? it.torrentUploadRate : 0
+        if (itTorrentUploadRate !== vTorrentUploadRate) itTorrentUploadRate = vTorrentUploadRate
+        const vTorrentRatio = it.torrentRatio !== undefined ? it.torrentRatio : 0
+        if (itTorrentRatio !== vTorrentRatio) itTorrentRatio = vTorrentRatio
+        const vTorrentPeers = it.torrentPeers !== undefined ? it.torrentPeers : 0
+        if (itTorrentPeers !== vTorrentPeers) itTorrentPeers = vTorrentPeers
+        const vTorrentSeeds = it.torrentSeeds !== undefined ? it.torrentSeeds : 0
+        if (itTorrentSeeds !== vTorrentSeeds) itTorrentSeeds = vTorrentSeeds
+        const vTorrentUploaded = it.torrentUploaded !== undefined ? it.torrentUploaded : 0
+        if (itTorrentUploaded !== vTorrentUploaded) itTorrentUploaded = vTorrentUploaded
+        const vTorrentDownloaded = it.torrentDownloaded !== undefined ? it.torrentDownloaded : 0
+        if (itTorrentDownloaded !== vTorrentDownloaded) itTorrentDownloaded = vTorrentDownloaded
+        const vTorrentSeedSeconds = it.torrentSeedSeconds !== undefined ? it.torrentSeedSeconds : 0
+        if (itTorrentSeedSeconds !== vTorrentSeedSeconds) itTorrentSeedSeconds = vTorrentSeedSeconds
+        const vTorrentInfoHash = it.torrentInfoHash || ""
+        if (itTorrentInfoHash !== vTorrentInfoHash) itTorrentInfoHash = vTorrentInfoHash
+        const vTorrentTracker = it.torrentTracker || ""
+        if (itTorrentTracker !== vTorrentTracker) itTorrentTracker = vTorrentTracker
+        const vTorrentTrackerCount = it.torrentTrackerCount !== undefined ? it.torrentTrackerCount : 0
+        if (itTorrentTrackerCount !== vTorrentTrackerCount) itTorrentTrackerCount = vTorrentTrackerCount
+        const vMetadataAvailable = Boolean(it.torrentMetadataAvailable)
+        if (itTorrentMetadataAvailable !== vMetadataAvailable) itTorrentMetadataAvailable = vMetadataAvailable
+        const vPayloadComplete = Boolean(it.torrentPayloadComplete)
+        if (itTorrentPayloadComplete !== vPayloadComplete) itTorrentPayloadComplete = vPayloadComplete
+        const vFilesSelectable = Boolean(it.torrentFilesSelectable)
+        if (itFilesSelectable !== vFilesSelectable) itFilesSelectable = vFilesSelectable
+        const vRemoving = Boolean(it.removing)
+        if (itRemoving !== vRemoving) itRemoving = vRemoving
+        const vTorrentFiles = it.torrentFiles || emptyList
+        if (!sameTorrentFiles(itTorrentFiles, vTorrentFiles)) itTorrentFiles = vTorrentFiles
     }
     onItemChanged: syncItem()
     Component.onCompleted: syncItem()
@@ -142,6 +204,18 @@ Item {
     readonly property var segments: itSegments
     readonly property var history: itHistory
     readonly property bool active: itStatus === "downloading" || itStatus === "probing"
+    readonly property bool isTorrent: itKind === "torrent"
+    readonly property bool seeding: itStatus === "seeding"
+    readonly property int torrentSelectedCount: {
+        let count = 0
+        for (let i = 0; i < itTorrentFiles.length; ++i)
+            if (itTorrentFiles[i] && itTorrentFiles[i].selected)
+                count++
+        return count
+    }
+    readonly property bool allTorrentFilesSelected: itTorrentFiles.length > 0 && torrentSelectedCount === itTorrentFiles.length
+    readonly property int masterFileCheckState: allTorrentFilesSelected ? Qt.Checked
+                                             : (torrentSelectedCount > 0 ? Qt.PartiallyChecked : Qt.Unchecked)
     readonly property color accentColor: Format.categoryColor(itCategory, theme.colors)
     readonly property color statusColor: Format.statusColor(itStatus, theme.colors)
     readonly property bool completed: itStatus === "completed"
@@ -153,6 +227,46 @@ Item {
     property string currentItemId: ""
     property string renewCookies: ""
 
+    function toggleTorrentFile(index, selected) {
+        const files = itTorrentFiles || []
+        const next = []
+        for (let i = 0; i < files.length; ++i) {
+            const on = i === index ? selected : Boolean(files[i].selected)
+            if (on)
+                next.push(i)
+        }
+        if (next.length === 0) {
+            fileSelectionError = qsTr("Keep at least one file selected.")
+            return
+        }
+        fileSelectionError = ""
+        backend.setTorrentFileSelection(itId, next)
+    }
+
+    function toggleAllTorrentFiles() {
+        const files = itTorrentFiles || []
+        const next = []
+        if (!allTorrentFilesSelected) {
+            for (let i = 0; i < files.length; ++i)
+                next.push(i)
+        }
+        if (next.length === 0) {
+            fileSelectionError = qsTr("Keep at least one file selected.")
+            return
+        }
+        fileSelectionError = ""
+        backend.setTorrentFileSelection(itId, next)
+    }
+
+    component TorrentStat: ColumnLayout {
+        property string label
+        property string value
+        Layout.fillWidth: true
+        spacing: 2
+        Label { text: label; color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 2) }
+        Label { text: value; color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+    }
+
     Connections {
         target: backend
         function onDetailChanged() {
@@ -161,6 +275,7 @@ Item {
             if (id !== root.currentItemId) {
                 root.currentItemId = id
                 root.newUrl = ""
+                root.fileSelectionError = ""
                 renewField.text = ""
             }
         }
@@ -244,7 +359,7 @@ Item {
                             Label {
                                 id: chip
                                 anchors.centerIn: parent
-                                text: root.itStatus ? Format.statusLabel(root.itStatus) : ""
+                                text: root.itRemoving ? qsTr("Removing…") : (root.itStatus ? Format.statusLabel(root.itStatus, root.itKind) : "")
                                 color: root.statusColor
                                 font.pixelSize: Math.max(9, theme.textSize - 2)
                                 font.weight: Font.DemiBold
@@ -274,26 +389,40 @@ Item {
                 Rectangle {
                     visible: root.itError !== ""
                     Layout.fillWidth: true
-                    implicitHeight: errLabel.implicitHeight + 20
+                    implicitHeight: errRow.implicitHeight + 20
                     radius: theme.radiusSm
                     color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.10)
                     border.width: 1
                     border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.35)
 
-                    Label {
-                        id: errLabel
-                        anchors.fill: parent
+                    RowLayout {
+                        id: errRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
                         anchors.margins: 10
-                        text: root.itError || ""
-                        color: theme.danger
-                        font.pixelSize: Math.max(10, theme.textSize - 1)
-                        wrapMode: Text.Wrap
+                        spacing: 8
+                        Label {
+                            id: errLabel
+                            Layout.fillWidth: true
+                            text: root.itError || ""
+                            color: theme.danger
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            wrapMode: Text.Wrap
+                        }
+                        AppButton {
+                            visible: root.failed
+                            text: qsTr("Try again")
+                            small: true
+                            primary: true
+                            onClicked: backend.resumeDownload(root.itId)
+                        }
                     }
                 }
 
                 // Renew expired link without discarding the partial file
                 Rectangle {
-                    visible: (root.failed || root.itStatus === "paused") && root.itId !== ""
+                    visible: (root.failed || root.itStatus === "paused") && root.itId !== "" && root.itKind !== "torrent"
                     Layout.fillWidth: true
                     implicitHeight: renewCol.implicitHeight + 22
                     radius: theme.radiusSm
@@ -539,6 +668,306 @@ Item {
                     }
                 }
 
+
+                // Torrent swarm card
+                Rectangle {
+                    visible: root.isTorrent && root.itId !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: torrentCol.implicitHeight + 24
+                    radius: theme.radiusSm
+                    color: theme.surface
+                    border.width: 1
+                    border.color: theme.border
+
+                    ColumnLayout {
+                        id: torrentCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Torrent")
+                                color: theme.foreground
+                                font.pixelSize: Math.max(11, theme.textSize)
+                                font.weight: Font.DemiBold
+                            }
+                            AppButton {
+                                visible: root.seeding
+                                enabled: !root.itRemoving
+                                text: qsTr("Stop seeding")
+                                small: true
+                                onClicked: backend.stopSeeding(root.itId)
+                            }
+                            AppButton {
+                                visible: root.itStatus === "paused"
+                                enabled: !root.itRemoving
+                                text: qsTr("Resume")
+                                small: true
+                                primary: true
+                                onClicked: backend.resumeDownload(root.itId)
+                            }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 14
+                            rowSpacing: 8
+
+                            TorrentStat { label: qsTr("Peers"); value: root.itTorrentPeers + "" }
+                            TorrentStat { label: qsTr("Seeds"); value: root.itTorrentSeeds + "" }
+                            TorrentStat { label: qsTr("Ratio"); value: Number(root.itTorrentRatio || 0).toFixed(2) }
+                            TorrentStat { label: qsTr("Uploaded"); value: Format.bytes(root.itTorrentUploaded || 0) }
+                            TorrentStat {
+                                label: qsTr("Remaining")
+                                value: root.itSize > root.itReceived ? Format.bytes(root.itSize - root.itReceived) : "—"
+                            }
+                            TorrentStat {
+                                label: qsTr("Download")
+                                value: root.itSpeed > 0 ? Format.speed(root.itSpeed) : "—"
+                            }
+                            TorrentStat {
+                                label: qsTr("Upload")
+                                value: root.itTorrentUploadRate > 0 ? Format.speed(root.itTorrentUploadRate) : "—"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                text: qsTr("Tracker")
+                                color: theme.muted
+                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignRight
+                                text: root.itTorrentTracker !== ""
+                                      ? Format.host(root.itTorrentTracker)
+                                      : (root.itTorrentTrackerCount > 0
+                                         ? qsTr("%n tracker(s)", "", root.itTorrentTrackerCount) : "—")
+                                color: theme.foreground
+                                font.pixelSize: Math.max(10, theme.textSize - 1)
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                text: qsTr("Info hash")
+                                color: theme.muted
+                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignRight
+                                text: root.itTorrentInfoHash !== ""
+                                      ? root.itTorrentInfoHash.slice(0, 16) + "…" : "—"
+                                color: theme.foreground
+                                font.family: theme.monoFont
+                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                                elide: Text.ElideMiddle
+                            }
+                            AppIconButton {
+                                visible: root.itTorrentInfoHash !== ""
+                                iconName: "copy"
+                                iconSize: 13
+                                tip: qsTr("Copy")
+                                onClicked: backend.copyText(root.itTorrentInfoHash)
+                            }
+                        }
+                    }
+                }
+
+                // Torrent files card
+                Rectangle {
+                    visible: root.isTorrent && root.itId !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: filesCol.implicitHeight + 24
+                    radius: theme.radiusSm
+                    color: theme.surface
+                    border.width: 1
+                    border.color: theme.border
+
+                    ColumnLayout {
+                        id: filesCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+
+                        Label {
+                            text: qsTr("Files")
+                            color: theme.foreground
+                            font.pixelSize: Math.max(11, theme.textSize)
+                            font.weight: Font.DemiBold
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: !root.itTorrentMetadataAvailable && !root.failed
+                            text: qsTr("Loading files…")
+                            color: theme.muted
+                            font.pixelSize: Math.max(10, theme.textSize - 2)
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !root.itTorrentMetadataAvailable && root.failed
+                            spacing: 8
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Could not load the torrent files. Try again.")
+                                color: theme.danger
+                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                                wrapMode: Text.Wrap
+                            }
+                            AppButton {
+                                text: qsTr("Try again")
+                                small: true
+                                primary: true
+                                enabled: !root.itRemoving
+                                onClicked: backend.resumeDownload(root.itId)
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: root.itTorrentMetadataAvailable
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                CheckBox {
+                                    id: masterBox
+                                    tristate: true
+                                    checkState: root.masterFileCheckState
+                                    enabled: root.itFilesSelectable
+                                    padding: 0
+                                    activeFocusOnTab: true
+                                    Accessible.name: qsTr("All files")
+                                    onClicked: root.toggleAllTorrentFiles()
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("All files")
+                                    color: root.itFilesSelectable ? theme.foreground : theme.muted
+                                    font.pixelSize: Math.max(10, theme.textSize - 1)
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !root.itFilesSelectable
+                                text: qsTr("File selection is locked after the download completes.")
+                                color: theme.muted
+                                font.pixelSize: Math.max(9, theme.textSize - 2)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(230, Math.max(48, filesListView.contentHeight + 2))
+                                visible: root.itTorrentFiles.length > 0
+                                radius: theme.radiusSm
+                                color: theme.background
+                                border.width: 1
+                                border.color: theme.border
+                                clip: true
+
+                                ListView {
+                                    id: filesListView
+                                    objectName: "torrentFilesList"
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: AppScrollBar {}
+                                    model: root.itTorrentFiles
+
+                                    delegate: Item {
+                                        id: fileRow
+                                        required property var modelData
+                                        required property int index
+                                        width: filesListView.width
+                                        height: fileRowLayout.implicitHeight + 8
+
+                                        RowLayout {
+                                            id: fileRowLayout
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.leftMargin: 4
+                                            anchors.rightMargin: 6
+                                            spacing: 4
+
+                                            CheckBox {
+                                                checked: Boolean(fileRow.modelData.selected)
+                                                enabled: root.itFilesSelectable
+                                                padding: 0
+                                                activeFocusOnTab: true
+                                                Accessible.name: fileRow.modelData.path || ""
+                                                onClicked: root.toggleTorrentFile(fileRow.index, !Boolean(fileRow.modelData.selected))
+                                            }
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                spacing: 2
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: fileRow.modelData.path || ""
+                                                    color: fileRow.modelData.selected ? theme.foreground : theme.muted
+                                                    font.pixelSize: Math.max(10, theme.textSize - 2)
+                                                    elide: Text.ElideMiddle
+                                                }
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+                                                    Label {
+                                                        text: Format.bytes(fileRow.modelData.size || 0)
+                                                        color: theme.muted
+                                                        font.pixelSize: Math.max(9, theme.textSize - 3)
+                                                    }
+                                                    AppProgressBar {
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 4
+                                                        value: fileRow.modelData.progress || 0
+                                                        barColor: fileRow.modelData.selected ? theme.accent : theme.muted
+                                                    }
+                                                    Label {
+                                                        Layout.preferredWidth: 34
+                                                        horizontalAlignment: Text.AlignRight
+                                                        text: Format.percent(fileRow.modelData.progress || 0)
+                                                        color: theme.muted
+                                                        font.pixelSize: Math.max(9, theme.textSize - 3)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: root.fileSelectionError !== ""
+                                text: root.fileSelectionError
+                                color: theme.danger
+                                font.pixelSize: Math.max(10, theme.textSize - 2)
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
                 // File Details Grid Card
                 Rectangle {
                     Layout.fillWidth: true
@@ -694,7 +1123,8 @@ Item {
 
                 // Live per-download transfer controls (connections + speed cap)
                 Rectangle {
-                    visible: !root.completed && root.itKind === "http" && root.itId !== ""
+                    visible: !root.completed && (root.itKind === "http" || root.itKind === "torrent") && root.itId !== ""
+                    enabled: !root.itRemoving
                     Layout.fillWidth: true
                     implicitHeight: ctrlCol.implicitHeight + 20
                     radius: theme.radiusSm
@@ -709,6 +1139,7 @@ Item {
                         spacing: 8
 
                         RowLayout {
+                            visible: root.itKind === "http"
                             Layout.fillWidth: true
                             spacing: 8
                             Label {
@@ -739,7 +1170,7 @@ Item {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+                        Rectangle { visible: root.itKind === "http"; Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -803,6 +1234,7 @@ Item {
                         }
 
                         AppSwitch {
+                            visible: root.itKind === "http"
                             Layout.fillWidth: true
                             text: qsTr("Extract when finished")
                             checked: root.itExtractAfter
@@ -835,7 +1267,7 @@ Item {
                                 anchors.right: parent.right
                                 spacing: 2
                                 Label {
-                                    text: qsTr("Saved file")
+                                    text: root.isTorrent ? qsTr("Torrent location") : qsTr("Saved file")
                                     color: theme.muted
                                     font.pixelSize: Math.max(9, theme.textSize - 2)
                                 }
@@ -916,6 +1348,7 @@ Item {
             spacing: 6
             AppButton {
                 primary: true
+                enabled: !root.itRemoving
                 iconName: root.completed ? "external"
                           : root.failed ? "refresh"
                           : root.itStatus === "paused" || root.itStatus === "queued" ? "play"
@@ -938,29 +1371,33 @@ Item {
                 visible: root.failed || root.itStatus === "paused"
                 iconName: "refresh"
                 tip: qsTr("Restart from scratch")
+                enabled: !root.itRemoving
                 onClicked: backend.restartDownload(root.itId)
             }
             AppIconButton {
-                visible: root.completed
+                visible: root.completed && !root.isTorrent
                 iconName: "download"
                 tip: qsTr("Download again")
+                enabled: !root.itRemoving
                 onClicked: backend.redownloadDownload(root.itId)
             }
             AppIconButton {
                 iconName: "folder"
                 tip: qsTr("Show in folder")
+                enabled: !root.itRemoving
                 onClicked: backend.revealFile(root.itId)
             }
             AppIconButton {
                 iconName: "link"
                 tip: qsTr("Copy link")
+                enabled: !root.itRemoving
                 onClicked: backend.copyText(root.itUrl)
             }
             AppIconButton {
                 iconName: "trash"
                 tip: qsTr("Delete file…")
                 danger: true
-                enabled: !Boolean(root.itArchived)
+                enabled: !Boolean(root.itArchived) && !root.itRemoving
                 onClicked: root.deleteFileRequested(root.itId, root.itFileName || "")
             }
         }

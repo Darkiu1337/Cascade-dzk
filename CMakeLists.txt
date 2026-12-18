@@ -13,6 +13,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickCon
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 pkg_check_modules(ARCHIVE IMPORTED_TARGET libarchive)
+pkg_check_modules(TORRENT IMPORTED_TARGET libtorrent-rasterbar)
 
 # Everything but main.cpp and the native host, shared by the app and the tests,
 # so each source compiles once and a new file in src/ needs no line here.
@@ -28,6 +29,10 @@ target_link_libraries(cascade_core PUBLIC
 if(ARCHIVE_FOUND)
   target_link_libraries(cascade_core PUBLIC PkgConfig::ARCHIVE)
   target_compile_definitions(cascade_core PUBLIC CASCADE_HAVE_LIBARCHIVE=1)
+endif()
+if(TORRENT_FOUND)
+  target_link_libraries(cascade_core PUBLIC PkgConfig::TORRENT)
+  target_compile_definitions(cascade_core PUBLIC CASCADE_HAVE_LIBTORRENT=1)
 endif()
 target_compile_options(cascade_core PUBLIC -Wall -Wextra)
 

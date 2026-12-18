@@ -5,7 +5,7 @@ import { capabilityDenied, isUnsupportedError } from '../shared/capabilities';
 import { isTransportErrorCode } from '../shared/correlator';
 import { isFolderUrl } from '../shared/folders';
 import type { DownloadRequest, VideoRequest } from '../shared/protocol';
-import { filenameFromUrl, isHandoffUrl } from '../shared/rules';
+import { filenameFromUrl, isExplicitTorrentHandoff, isHandoffUrl } from '../shared/rules';
 import { showUnreachable } from './badge';
 import { collectAndSend } from './collect';
 import { actionTimeout, cookieHeaderFor, userAgent } from './context';
@@ -94,9 +94,16 @@ async function showPageToast(tab: chrome.tabs.Tab | undefined, frameId: number |
   }
 }
 
-export async function sendSingleLink(url: string, referrer: string | undefined, tab: chrome.tabs.Tab | undefined, source: DownloadRequest['source']): Promise<void> {
+export async function sendSingleLink(
+  url: string,
+  referrer: string | undefined,
+  tab: chrome.tabs.Tab | undefined,
+  source: DownloadRequest['source'],
+  frameId?: number,
+): Promise<void> {
   const incognito = !!tab?.incognito;
-  const filename = filenameFromUrl(url);
+  const torrent = isExplicitTorrentHandoff(url);
+  const filename = torrent ? undefined : filenameFromUrl(url);
   const msg: DownloadRequest = {
     type: 'download',
     url,
@@ -104,12 +111,28 @@ export async function sendSingleLink(url: string, referrer: string | undefined, 
     ...(tab?.url ? { pageUrl: tab.url } : {}),
     ...(filename ? { filename } : {}),
     method: 'GET',
-    cookies: await cookieHeaderFor(url, incognito),
+    cookies: torrent ? '' : await cookieHeaderFor(url, incognito),
     userAgent: userAgent(),
     incognito,
     source,
   };
-  await native.request(msg, { timeoutMs: actionTimeout() });
+  try {
+    const reply = await native.request(msg, { timeoutMs: actionTimeout() });
+    if (reply.accepted === false) {
+      const message = reply.error?.message || (torrent ? t('torrentsUnsupported') : t('somethingWentWrong'));
+      await showPageToast(tab, frameId ?? 0, message);
+      if (torrent && reply.error?.code === 'unsupported') {
+        await markCapabilityUnsupported('torrents');
+      }
+    }
+  } catch (e) {
+    if (torrent && isUnsupportedError(e)) {
+      await markCapabilityUnsupported('torrents');
+      await showPageToast(tab, frameId ?? 0, t('torrentsUnsupported'));
+      return;
+    }
+    throw e;
+  }
 }
 
 /**
@@ -145,8 +168,17 @@ export async function handleMenuClick(info: chrome.contextMenus.OnClickData, tab
   switch (info.menuItemId) {
     case 'cascade-link': {
       const url = info.linkUrl ?? info.srcUrl;
-      if (url && isHandoffUrl(url)) await sendSingleLink(url, info.frameUrl ?? info.pageUrl, tab, 'contextMenu');
-      else if (info.mediaType === 'video' || info.mediaType === 'audio') await downloadElementVideo(info, tab);
+      const torrent = isExplicitTorrentHandoff(url);
+      if (url && (torrent || isHandoffUrl(url))) {
+        if (torrent) {
+          const st = await getState();
+          if (capabilityDenied(st.capabilities, 'torrents', st.unsupportedFeatures)) {
+            await showPageToast(tab, info.frameId ?? 0, t('torrentsUnsupported'));
+            break;
+          }
+        }
+        await sendSingleLink(url, info.frameUrl ?? info.pageUrl, tab, 'contextMenu', info.frameId);
+      } else if (info.mediaType === 'video' || info.mediaType === 'audio') await downloadElementVideo(info, tab);
       break;
     }
     case 'cascade-resolve-folder': {
