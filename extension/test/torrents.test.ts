@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sendMessage = vi.fn(async () => ({}));
+const executeScript = vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []);
 const request = vi.fn();
 let state: { capabilities?: string[]; unsupportedFeatures?: string[] } = {};
 
@@ -22,6 +23,7 @@ vi.mock('../src/background/state', () => ({
 (globalThis as unknown as { chrome: unknown }).chrome = {
   runtime: { getManifest: () => ({ version: '1.0.0' }), id: 'ext' },
   tabs: { sendMessage, get: async () => ({ id: 1, url: 'https://example.com/' }) },
+  scripting: { executeScript },
   cookies: { getAll: async () => [], getAllCookieStores: async () => [] },
   storage: {
     local: { get: async () => ({}), set: async () => {} },
@@ -31,7 +33,7 @@ vi.mock('../src/background/state', () => ({
 (globalThis as unknown as { browser?: unknown }).browser = undefined;
 
 const { handleMenuClick } = await import('../src/background/menus');
-const { collectInPage } = await import('../src/background/collect');
+const { collectAndSend, collectInPage } = await import('../src/background/collect');
 const { decideCapture, isExplicitTorrentHandoff, isHandoffUrl } = await import('../src/shared/rules');
 const { DEFAULT_SETTINGS } = await import('../src/shared/settings');
 
@@ -45,7 +47,10 @@ const click = {
 
 describe('explicit torrent handoff', () => {
   beforeEach(() => {
-    sendMessage.mockClear();
+    sendMessage.mockReset();
+    sendMessage.mockImplementation(async () => ({}));
+    executeScript.mockReset();
+    executeScript.mockImplementation(async () => []);
     request.mockClear();
     state = {};
   });
@@ -101,6 +106,37 @@ describe('explicit torrent handoff', () => {
       1,
       { kind: 'toast', text: "Torrent support isn't available in this build." },
       { frameId: 0 },
+    );
+  });
+
+  it('filters denied magnets in collectAndSend and falls back when a framed toast fails', async () => {
+    state = { capabilities: ['queue'], unsupportedFeatures: [] };
+    executeScript.mockResolvedValueOnce([
+      {
+        frameId: 0,
+        result: {
+          pageUrl: 'https://example.com/',
+          title: 'Example',
+          items: [{ url: magnet, kind: 'link' }],
+        },
+      },
+    ]);
+    sendMessage
+      .mockRejectedValueOnce(new Error('no content script in frame'))
+      .mockResolvedValueOnce({});
+    const sent = await collectAndSend(1, 'links');
+    expect(sent).toBe(0);
+    expect(request).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenNthCalledWith(
+      1,
+      1,
+      { kind: 'toast', text: "Torrent support isn't available in this build." },
+      { frameId: 0 },
+    );
+    expect(sendMessage).toHaveBeenNthCalledWith(
+      2,
+      1,
+      { kind: 'toast', text: "Torrent support isn't available in this build." },
     );
   });
 

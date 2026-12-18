@@ -133,6 +133,18 @@ export async function collectFromTab(tabId: number, mode: BatchKind, frameId?: n
   return { ...merged, frames };
 }
 
+async function showCollectToast(tabId: number, frameId: number | undefined, text: string): Promise<void> {
+  try {
+    await api.tabs.sendMessage(tabId, { kind: 'toast', text }, { frameId: frameId ?? 0 });
+  } catch {
+    try {
+      await api.tabs.sendMessage(tabId, { kind: 'toast', text });
+    } catch {
+      /* page has no content script */
+    }
+  }
+}
+
 /** Collect + send `batch`. Returns the number of items sent. */
 export async function collectAndSend(tabId: number, mode: BatchKind, frameId?: number): Promise<number> {
   const res = await collectFromTab(tabId, mode, frameId);
@@ -142,17 +154,8 @@ export async function collectAndSend(tabId: number, mode: BatchKind, frameId?: n
     if (capabilityDenied(st.capabilities, 'torrents', st.unsupportedFeatures)) {
       const before = res.items.length;
       res.items = res.items.filter((it) => !isExplicitTorrentHandoff(it.url));
-      if (res.items.length < before) {
-        try {
-          await api.tabs.sendMessage(
-            tabId,
-            { kind: 'toast', text: t('torrentsUnsupported') },
-            frameId !== undefined ? { frameId } : undefined,
-          );
-        } catch {
-          /* page has no content script */
-        }
-      }
+      if (res.items.length < before)
+        await showCollectToast(tabId, frameId, t('torrentsUnsupported'));
       if (!res.items.length) return 0;
     }
   }

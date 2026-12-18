@@ -91,7 +91,22 @@ bool safeComponent(const QString &part) {
            && !part.contains(QChar(0));
 }
 
+QString normalizeSaveDir(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const QStringList rawParts = trimmed.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    if (rawParts.contains(QStringLiteral("..")))
+        return {};
+    const QString cleaned = QDir::cleanPath(trimmed);
+    if (cleaned.isEmpty() || cleaned == QStringLiteral("."))
+        return {};
+    return QDir(cleaned).absolutePath();
+}
+
 bool hasSymlinkBelow(const QString &base, const QString &relative) {
+    if (QFileInfo(base).isSymLink())
+        return true;
     const QStringList parts = relative.split(QLatin1Char('/'), Qt::KeepEmptyParts);
     QString current = base;
     for (const QString &part : parts) {
@@ -107,17 +122,19 @@ bool hasSymlinkBelow(const QString &base, const QString &relative) {
     return false;
 }
 
-bool validTaskPaths(const TorrentTask &task) {
-    if (task.saveDir.trimmed().isEmpty())
+bool validTaskPaths(const TorrentTask &task, QString *normalizedSave = nullptr) {
+    const QString cleanSave = normalizeSaveDir(task.saveDir);
+    if (cleanSave.isEmpty())
         return false;
-    const QFileInfo saveInfo(task.saveDir);
+    const QFileInfo saveInfo(cleanSave);
     if (saveInfo.isSymLink())
         return false;
     if (saveInfo.exists() && !saveInfo.isDir())
         return false;
     if (!task.rootName.isEmpty() && !safeComponent(task.rootName))
         return false;
-    const QString cleanSave = QDir::cleanPath(task.saveDir);
+    if (normalizedSave)
+        *normalizedSave = cleanSave;
     for (const QJsonValue &value : task.files) {
         const QString rel = value.toObject().value(QStringLiteral("path")).toString();
         if (rel.isEmpty())
@@ -1576,12 +1593,14 @@ void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused
     auto &impl = *m_impl;
     if (!impl.session)
         return;
-    if (!validTaskPaths(task)) {
+    QString normalizedSave;
+    if (!validTaskPaths(task, &normalizedSave)) {
         emit failed(task.id, QStringLiteral("invalid_torrent_path"), QString());
         return;
     }
     Impl::Task state;
     state.spec = task;
+    state.spec.saveDir = normalizedSave;
     state.files = task.files;
     state.counterUploaded = task.uploaded;
     state.counterDownloaded = task.downloaded;

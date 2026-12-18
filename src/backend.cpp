@@ -54,6 +54,8 @@
 
 namespace {
 
+QString normalizeTorrentSaveDir(const QString &raw);
+
 QString configDirectory() {
     const QString override = qEnvironmentVariable("CASCADE_CONFIG_DIR");
     if (!override.isEmpty())
@@ -1536,6 +1538,11 @@ void Backend::loadRecords() {
         record.torrentPayloadComplete = query.value(QStringLiteral("torrent_payload_complete")).toBool();
         const QJsonArray manifest = QJsonDocument::fromJson(query.value(QStringLiteral("torrent_files")).toByteArray()).array();
         record.torrentFiles = manifest;
+        if (record.kind == QStringLiteral("torrent")) {
+            const QString normalized = normalizeTorrentSaveDir(record.saveDir);
+            if (!normalized.isEmpty())
+                record.saveDir = normalized;
+        }
         if (record.kind == QStringLiteral("torrent"))
             record.torrentRatio = record.torrentDownloaded > 0
                                       ? static_cast<double>(record.torrentUploaded) / static_cast<double>(record.torrentDownloaded)
@@ -2344,7 +2351,22 @@ bool safeTorrentComponent(const QString &part) {
            && !part.contains(QChar(0));
 }
 
+QString normalizeTorrentSaveDir(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const QStringList rawParts = trimmed.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    if (rawParts.contains(QStringLiteral("..")))
+        return {};
+    const QString cleaned = QDir::cleanPath(trimmed);
+    if (cleaned.isEmpty() || cleaned == QStringLiteral("."))
+        return {};
+    return QDir(cleaned).absolutePath();
+}
+
 bool hasSymlinkBelow(const QString &base, const QString &relative) {
+    if (QFileInfo(base).isSymLink())
+        return true;
     const QStringList parts = relative.split(QLatin1Char('/'), Qt::KeepEmptyParts);
     QString current = base;
     for (const QString &part : parts) {
@@ -2415,9 +2437,10 @@ QString Backend::torrentErrorMessage(const QString &code, const QString &fallbac
 }
 
 bool Backend::validateTorrentSaveDir(const QString &saveDir) const {
-    if (saveDir.trimmed().isEmpty())
+    const QString normalized = normalizeTorrentSaveDir(saveDir);
+    if (normalized.isEmpty())
         return false;
-    const QFileInfo info(saveDir);
+    const QFileInfo info(normalized);
     if (info.isSymLink())
         return false;
     if (info.exists() && !info.isDir())
@@ -2426,7 +2449,9 @@ bool Backend::validateTorrentSaveDir(const QString &saveDir) const {
 }
 
 bool Backend::validateTorrentManifestPaths(const QString &saveDir, const QJsonArray &files) const {
-    const QString cleanSave = QDir::cleanPath(saveDir);
+    const QString cleanSave = normalizeTorrentSaveDir(saveDir);
+    if (cleanSave.isEmpty() || QFileInfo(cleanSave).isSymLink())
+        return false;
     for (const QJsonValue &value : files) {
         const QString rel = value.toObject().value(QStringLiteral("path")).toString();
         if (rel.isEmpty())
@@ -2614,9 +2639,12 @@ QString Backend::uniqueTorrentRoot(const QString &saveDir, const QString &rootNa
 
 void Backend::removeTorrentManifestFiles(const QString &saveDir, const QJsonArray &files,
                                          bool pruneDirectories) const {
-    if (QFileInfo(saveDir).isSymLink())
+    const QString cleanSave = normalizeTorrentSaveDir(saveDir);
+    if (cleanSave.isEmpty())
         return;
-    const QString cleanSave = QDir::cleanPath(saveDir);
+    const QFileInfo saveInfo(cleanSave);
+    if (saveInfo.isSymLink() || (saveInfo.exists() && !saveInfo.isDir()))
+        return;
     for (const QJsonValue &value : files) {
         const QString rel = value.toObject().value(QStringLiteral("path")).toString();
         if (rel.isEmpty())
@@ -2945,7 +2973,8 @@ QVariantMap Backend::addTorrentDownloadChecked(const QVariantMap &fields) {
     const QString baseDownloadDir = m_settings.value(QStringLiteral("downloadDir")).toString();
     if (saveDir.isEmpty() || QDir::cleanPath(saveDir) == QDir::cleanPath(baseDownloadDir))
         saveDir = folderFor(category);
-    if (!validateTorrentSaveDir(saveDir))
+    saveDir = normalizeTorrentSaveDir(saveDir);
+    if (saveDir.isEmpty() || !validateTorrentSaveDir(saveDir))
         return fail(QStringLiteral("invalid_torrent_path"));
     const QString source = fields.value(QStringLiteral("source")).toString();
     if (!isMagnet) {
@@ -3199,8 +3228,10 @@ bool Backend::torrentStartPathsValid(const Record &record) const {
 }
 
 bool Backend::ensureTorrentStartPaths(Record &record) {
-    if (torrentStartPathsValid(record))
+    if (torrentStartPathsValid(record)) {
+        record.saveDir = normalizeTorrentSaveDir(record.saveDir);
         return true;
+    }
     record.status = QStringLiteral("failed");
     record.errorCode = QStringLiteral("invalid_torrent_path");
     record.error = torrentErrorMessage(record.errorCode);

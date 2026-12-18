@@ -3026,6 +3026,72 @@ private slots:
 #endif
     }
 
+    void torrentTrailingSlashSymlinkSaveDirRejected() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+        QTemporaryDir data, config, work;
+        qputenv("CASCADE_DATA_DIR", data.path().toUtf8());
+        qputenv("CASCADE_CONFIG_DIR", config.path().toUtf8());
+        const TorrentFixture fixture = makeTorrentFixture(work.path(), QStringLiteral("probe.bin"),
+            {{QStringLiteral("probe.bin"), QByteArray(4096, 'P')}},
+            QStringLiteral("http://127.0.0.1:9/announce"));
+        const QString realDir = data.path() + QStringLiteral("/real");
+        QVERIFY(QDir().mkpath(realDir));
+        QVERIFY(write(realDir + QStringLiteral("/probe.bin"), "outside"));
+        const QString linkPath = data.path() + QStringLiteral("/link");
+        QVERIFY(QFile::link(realDir, linkPath));
+        QString id;
+        {
+            Backend backend;
+            backend.setSetting(QStringLiteral("proxyMode"), QStringLiteral("none"));
+            for (const QString &suffix : {QStringLiteral("/"), QStringLiteral("/.")}) {
+                const QVariantMap result = backend.addDownloadChecked({
+                    {QStringLiteral("url"), fixture.torrentPath},
+                    {QStringLiteral("saveDir"), linkPath + suffix},
+                    {QStringLiteral("source"), QStringLiteral("manual")},
+                    {QStringLiteral("start"), false}});
+                QCOMPARE(result.value(QStringLiteral("errorCode")).toString(),
+                         QStringLiteral("invalid_torrent_path"));
+                QVERIFY(result.value(QStringLiteral("id")).toString().isEmpty());
+                QVERIFY(QFileInfo::exists(realDir + QStringLiteral("/probe.bin")));
+                QCOMPARE(backend.totalCount(), 0);
+            }
+            const QVariantMap added = backend.addDownloadChecked({
+                {QStringLiteral("url"), fixture.torrentPath},
+                {QStringLiteral("saveDir"), data.path() + QStringLiteral("/safe-save")},
+                {QStringLiteral("source"), QStringLiteral("manual")},
+                {QStringLiteral("start"), false}});
+            id = added.value(QStringLiteral("id")).toString();
+            QVERIFY2(!id.isEmpty(), qPrintable(added.value(QStringLiteral("errorMessage")).toString()));
+        }
+        for (const QString &suffix : {QStringLiteral("/"), QStringLiteral("/.")}) {
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                            QStringLiteral("trailing-slash-symlink-db"));
+                db.setDatabaseName(data.path() + QStringLiteral("/cascade.db"));
+                QVERIFY(db.open());
+                QSqlQuery query(db);
+                query.prepare(QStringLiteral("UPDATE downloads SET save_dir=? WHERE id=?"));
+                query.addBindValue(linkPath + suffix);
+                query.addBindValue(id);
+                QVERIFY(query.exec());
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(QStringLiteral("trailing-slash-symlink-db"));
+            Backend reopened;
+            reopened.setSetting(QStringLiteral("proxyMode"), QStringLiteral("none"));
+            QSignalSpy toastSpy(&reopened, &Backend::toast);
+            reopened.removeDownload(id, true);
+            QTRY_VERIFY_WITH_TIMEOUT(toastSpy.count() >= 1, 5000);
+            QVERIFY(reopened.rowForDownload(id) >= 0);
+            QVERIFY(QFileInfo::exists(realDir + QStringLiteral("/probe.bin")));
+        }
+        qunsetenv("CASCADE_DATA_DIR");
+        qunsetenv("CASCADE_CONFIG_DIR");
+#else
+        QSKIP("built without libtorrent-rasterbar");
+#endif
+    }
+
     void torrentRecordsHiddenWithoutLibtorrent() {
 #ifndef CASCADE_HAVE_LIBTORRENT
         QTemporaryDir data, config;
