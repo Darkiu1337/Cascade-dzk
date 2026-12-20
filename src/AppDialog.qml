@@ -25,9 +25,11 @@ Popup {
 
     modal: true
     focus: true
-    padding: 0
+    padding: 1
+    parent: Overlay.overlay
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    anchors.centerIn: Overlay.overlay
+    x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
+    y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
     width: Math.min((Overlay.overlay ? Overlay.overlay.width : 900) - 48, dialogWidth + 48)
     Material.roundedScale: theme.radiusLg
     Overlay.modal: Rectangle { color: theme.scrim }
@@ -106,10 +108,10 @@ Popup {
         Flickable {
             id: bodyView
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(bodyColumn.implicitHeight + 40,
-                                             Math.max(140, (Overlay.overlay ? Overlay.overlay.height : 860) - 196))
+            Layout.preferredHeight: Math.min(Math.ceil(bodyColumn.implicitHeight) + 40,
+                                             Math.max(140, (Overlay.overlay ? Math.floor(Overlay.overlay.height) : 860) - 198))
             contentWidth: width
-            contentHeight: bodyColumn.implicitHeight + 40
+            contentHeight: Math.ceil(bodyColumn.implicitHeight) + 40
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: AppScrollBar {}
@@ -133,7 +135,7 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: 60
             color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, theme.light ? 0.35 : 0.45)
-            radius: theme.radiusLg
+            radius: Math.max(0, theme.radiusLg - 1)
 
             RowLayout {
                 anchors.fill: parent
