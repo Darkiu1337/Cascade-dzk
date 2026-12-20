@@ -1,6 +1,6 @@
 # Signed Firefox package
 
-`cascade-firefox-1.0.1-signed.xpi` is the Mozilla AMO-signed **unlisted
+`cascade-firefox-1.0.2-signed.xpi` is the Mozilla AMO-signed **unlisted
 (self-distributed)** Firefox package for the extension ID `cascade@cascade.local`.
 `install.sh` installs the latest `cascade-firefox-*.xpi` from this directory into
 detected Firefox profiles (or uses the path in `CASCADE_FIREFOX_XPI`).
