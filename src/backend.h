@@ -217,6 +217,7 @@ public:
     Q_INVOKABLE void showToast(const QString &message, const QString &kind = QStringLiteral("info"));
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void dismissPendingDownload();
+    Q_INVOKABLE void activatePendingDownload(const QVariantMap &payload);
     Q_INVOKABLE QVariantMap pendingDownload() const { return m_pendingDownload; }
     Q_INVOKABLE QString resolveDuplicate(const QString &action, const QString &customName = {});
     Q_INVOKABLE void dismissDuplicate();
@@ -382,6 +383,11 @@ private:
     QString uniqueFileName(const QString &directory, const QString &fileName) const;
     QString suggestRedownloadName(const QString &directory, const QString &fileName) const;
     void handleIpc(const QJsonObject &message, IpcServer::Reply reply);
+    bool resolveLinkForPopup(const QString &input, const QVariantMap &meta, const QString &source,
+                             std::function<void(const QVariantMap &)> onPayload,
+                             QString *errorCode, QString *errorMessage);
+    void showDownloadPopup(const QVariantMap &payload);
+    void showNextPendingDownload();
     QVariantMap captureSettings() const;
     void runVideoProbe(const QString &url, const QString &cookies, const QString &userAgent,
                        std::function<void(const QJsonObject &)> done, bool flatPlaylist = false,
@@ -451,6 +457,7 @@ private:
     QVariantMap m_settings;
     QVariantMap m_detail;
     QVariantMap m_pendingDownload;
+    QList<QVariantMap> m_pendingPopupQueue;
     QVariantMap m_pendingDuplicateFields;
     QVariantMap m_pendingDuplicateInfo;
     QVariantMap m_themeTokens;

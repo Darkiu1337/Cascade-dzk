@@ -1,5 +1,5 @@
 /** Feature names the app may list in its `hello` reply. */
-export type Capability = 'queue' | 'control' | 'resolveFolder' | 'diagnostics' | 'refreshCookies' | 'torrents';
+export type Capability = 'queue' | 'control' | 'resolveFolder' | 'diagnostics' | 'refreshCookies' | 'torrents' | 'addLink';
 
 /**
  * Normalizes the optional `capabilities` field from an app reply. `undefined` means the app is

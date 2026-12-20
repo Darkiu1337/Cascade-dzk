@@ -464,5 +464,26 @@
   },
   "torrentsUnsupported": {
     "message": "Torrent support isn't available in this build."
+  },
+  "addLinkLabel": {
+    "message": "Add link"
+  },
+  "addLinkPlaceholder": {
+    "message": "Paste a link or magnet"
+  },
+  "addLinkButton": {
+    "message": "Add"
+  },
+  "addLinkSending": {
+    "message": "Adding…"
+  },
+  "addLinkOpened": {
+    "message": "Opening in Cascade"
+  },
+  "addLinkInvalid": {
+    "message": "Use an http(s), ftp or magnet link"
+  },
+  "addLinkUnsupported": {
+    "message": "This version of Cascade can't add links"
   }
 }

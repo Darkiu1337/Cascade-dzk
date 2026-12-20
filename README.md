@@ -123,11 +123,15 @@ Browser → Repair* rewrites the host manifest if the connection is ever lost.
 
 ## Desktop integration and CLI
 
-The desktop entry (`share/cascade.desktop`) launches `cascade %U`, so URLs,
-magnet links and `.torrent` files handed to it by the launcher or desktop are
-forwarded to the running instance (or start Cascade). It declares
-`application/x-bittorrent` and `x-scheme-handler/magnet` MIME associations
-and four launcher actions:
+The desktop entry (`share/cascade.desktop`) launches `cascade %U`. Positional
+arguments without a subcommand — URLs, magnet links and `.torrent` files sent
+by the launcher, file manager or `xdg-open` — resolve their metadata and open
+the standalone download popup (name, size, save folder and options) in the
+running instance, starting Cascade in the background when none is running.
+They never open the main window. It declares
+`application/x-bittorrent` and `x-scheme-handler/magnet` MIME associations so
+`xdg-open` and the desktop hand magnet links and `.torrent` files directly to
+Cascade instead of falling back to a web browser, plus four launcher actions:
 
 | Launcher action | Command | Purpose |
 |---|---|---|
@@ -141,24 +145,30 @@ Run `cascade --help` for the compact summary; the full reference is in
 
 | Command | Purpose |
 |---|---|
-| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url\|magnet\|file.torrent...>` | Add HTTP/FTP URLs, magnet links or local .torrent paths to the queue (forwards to the running instance or starts one in the background); JSON output includes `ids`, `count` and per-item `errors` |
+| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url\|magnet\|file.torrent...>` | Add HTTP/FTP URLs, magnet links or local .torrent paths directly to the queue in the background without the download popup (for CLI and scripts); JSON output includes `ids`, `count` and per-item `errors` |
 | `cascade batch [options] <url...>` | Add a batch of URLs using the batch-link parser; accepts the same options as `add` |
 | `cascade list` / `cascade status` | Print queue state as JSON; exits non-zero if no instance is running |
 | `cascade pause <id>` / `resume <id>` / `remove <id> [--delete-file]` | Control one download; `remove` without `--delete-file` leaves the file on disk |
 | `cascade open <id>` / `extract <id>` / `verify <id>` | Open the file, extract a completed archive (with libarchive), or verify its checksum |
 | `cascade pause-all` / `resume-all` / `open-folder` | Queue-wide actions used by the launcher; pausing also pauses seeding torrents |
 | `cascade --new-download` | Show the app and open the New Download dialog |
-| `cascade [--background] [--show] [url...]` | Main entry: launch the app, or forward positional URLs from the launcher (`%U`) to it |
+| `cascade [--background] [url...]` | Main entry: launch the app, or open positional URLs, magnet links or `.torrent` files from the launcher (`%U`) in the standalone download popup without showing the main window (`--show` applies only to `add`/`batch` and to showing the app without links) |
 
 `--json` is accepted for script compatibility; commands that return results
-print JSON objects. See `share/man/cascade.1` for the full command reference,
-files and environment variables.
+print JSON objects. `install.sh` rewrites the installed desktop entry's
+`Exec` lines (including launcher actions) to the absolute binary path. It
+leaves the path unquoted when it is safe (for example
+`/home/you/.local/bin/cascade`) and applies desktop-entry quoting only when it
+contains spaces or other reserved characters; a safe unquoted path is what
+lets `xdg-open` locate `cascade` directly instead of falling back to
+`$BROWSER` or Firefox. See `share/man/cascade.1` for the full command
+reference, files and environment variables.
 
 Autostart is opt-in and off by default. `./install.sh --autostart` writes
 `$XDG_CONFIG_HOME/autostart/cascade.desktop` (usually
 `~/.config/autostart/cascade.desktop`) with an absolute
-`Exec="<PREFIX>/bin/cascade" --background`; `./install.sh --no-autostart` or
-deleting that file disables it.
+`Exec=<PREFIX>/bin/cascade --background` (quoted only when the path needs it);
+`./install.sh --no-autostart` or deleting that file disables it.
 
 ### Permissions and security notes
 

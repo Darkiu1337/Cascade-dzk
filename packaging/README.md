@@ -28,13 +28,21 @@ an older CMake file.
 
 ## Desktop entry and actions
 
-The main entry uses `Exec=cascade %U`: launchers pass one or more URLs,
-magnet links or `.torrent` files to Cascade, which forwards them to the
-running instance (or starts it). The entry declares
-`MimeType=application/x-bittorrent;x-scheme-handler/magnet;` so the desktop
-can route torrent files and magnet links to Cascade, and `install.sh`/
-`PKGBUILD` refresh the desktop database when `update-desktop-database` is
-available. The four launcher actions use the local CLI contract:
+The main entry uses `Exec=cascade %U`: launchers, file managers and
+`xdg-open` pass URLs, magnet links or `.torrent` files to Cascade as
+positional arguments without a subcommand. Cascade resolves them and opens
+the standalone download popup (without the main window) in the running
+instance, or starts a background instance when none is running; `cascade add`
+still queues downloads directly in the background for CLI and scripts. The
+entry declares `MimeType=application/x-bittorrent;x-scheme-handler/magnet;` so
+the desktop routes `.torrent` files and magnet links to Cascade via
+`xdg-open` instead of a web browser, and `install.sh`/`PKGBUILD` refresh the
+desktop database when `update-desktop-database` is available. `install.sh`
+writes the installed `Exec` lines (including actions) with the absolute
+binary path unquoted when it is safe (for example
+`/home/you/.local/bin/cascade`) and quotes/escapes it only when the path
+contains spaces or other reserved characters, keeping `xdg-open`'s command
+lookup working. The four launcher actions use the local CLI contract:
 
 | Action | `Exec=` | Purpose |
 |---|---|---|
@@ -46,21 +54,23 @@ available. The four launcher actions use the local CLI contract:
 CLI surface documented in `man cascade` and the completions: `add <url|magnet|file.torrent...>`,
 `batch <url...>`, `list`/`status`, `pause`/`resume`/`remove`/`open`/`extract`/
 `verify <id>`, `pause-all`, `resume-all`, `open-folder`, `--new-download`,
-`--background`, `--show`, `--json`, `--paused`/`--no-start`, `--dir`,
+`--background`, `--show` (with `add`/`batch` or no links), `--json`, `--paused`/`--no-start`, `--dir`,
 `--connections`, and `--delete-file`. If the CLI contract changes, update the
 desktop actions and completions together.
 
 Torrent MIME associations (`application/x-bittorrent` and
-`x-scheme-handler/magnet`) are declared because the binary accepts local
-`.torrent` paths and `magnet:` links. Cascade also exports/imports a JSON
-queue format (`cascade-queue`), but no file-open handler for a dedicated
-queue MIME type is wired into the binary, so that association is not claimed.
+`x-scheme-handler/magnet`) route `.torrent` files and `magnet:` links through
+`xdg-open` to Cascade's standalone download popup, without a browser
+fallback. Cascade also exports/imports a JSON queue format
+(`cascade-queue`), but no file-open handler for a dedicated queue MIME type
+is wired into the binary, so that association is not claimed.
 
 Autostart is opt-in through the installer (`./install.sh --autostart`),
 which writes `$XDG_CONFIG_HOME/autostart/cascade.desktop` (usually
-`~/.config/autostart/cascade.desktop`) with an absolute, quoted
-`Exec="<prefix>/bin/cascade" --background`. It is not installed by default;
-remove it with `./install.sh --no-autostart` or by deleting the file.
+`~/.config/autostart/cascade.desktop`) with an absolute
+`Exec=<prefix>/bin/cascade --background` (quoted only when the path needs it).
+It is not installed by default; remove it with `./install.sh --no-autostart`
+or by deleting the file.
 
 ## Arch / Omarchy package
 

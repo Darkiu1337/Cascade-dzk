@@ -51,6 +51,7 @@ export type InternalMessage =
   | { kind: 'queue' }
   | { kind: 'control'; action: ControlAction; id: string }
   | { kind: 'resolveFolder'; url: string; tabId?: number }
+  | { kind: 'addLink'; url: string; tabId?: number }
   | { kind: 'diagnostics' };
 
 export interface PopupState {

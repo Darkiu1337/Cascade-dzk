@@ -75,8 +75,10 @@ of them can win, so disable them while using Cascade.
   (`formatId: "best"`: the app picks the best format within the preferred quality). Elsewhere first *This video* — what the hovered element itself plays
   (`currentSrc`, `src`, `<source>` children, a `data-sources` quality list as on LinkedIn), best
   quality first — then the tab's other sniffed streams (other posts, autoplaying ads).
-* **Popup** — connection state (with a fix hint), pause-capture toggle, media on the page with
-  per-item Download, "All links / images / videos", Open Cascade, Options. Follows the system theme.
+* **Popup** — connection state (with a fix hint), pause-capture toggle, **Add link** field
+  (http(s)/ftp(s)/magnet: asks the app to resolve metadata and open its standalone download popup
+  without opening the main window), media on the page with per-item Download, "All links / images /
+  videos", Open Cascade, Options. Follows the system theme.
 * **Context menus** — Download with Cascade (link/image/video/audio; a video that plays a `blob:`
   stream opens the Cascade menu over it, or the app's video window without the in-page button), Download selection links,
   all links, all images, all videos (collected in every frame with `scripting.executeScript`).
@@ -105,7 +107,8 @@ use names such as `downloadId`, `videoId` or `formatId`. Replies must be < 1 MiB
 show UI asynchronously after replying.
 
 Extension timeouts: `hello` 4 s, `status` 2.5 s, `download`/`batch`/`video`/`open` 5 s when the
-app is known to be up, 12 s otherwise (lets the host launch it), `probeVideo` 60 s.
+app is known to be up, 12 s otherwise (lets the host launch it), `addLink` 20 s (link metadata
+resolution), `probeVideo` 60 s.
 
 ### `hello`
 Sent on worker start, browser start, install, every minute (all with `noLaunch: true`) and on
@@ -120,7 +123,7 @@ extension only when the browser doesn't update it by itself (not for `normal` / 
 Reply:
 ```json
 { "ok": true, "app": { "name": "Cascade", "version": "1.0.0" }, "protocol": 1,
-  "capabilities": ["queue", "control", "resolveFolder", "diagnostics", "refreshCookies", "torrents"],
+  "capabilities": ["queue", "control", "resolveFolder", "diagnostics", "refreshCookies", "torrents", "addLink"],
   "settings": {
     "captureEnabled": true,
     "extensions": ["ZIP", "ISO", "R0*", "…"],
@@ -132,7 +135,8 @@ Reply:
     "videoSites": ["youtube.com", "vimeo.com", "…"] } }
 ```
 `capabilities` lists optional app features; `torrents` appears only when Cascade
-was built with BitTorrent support. All `settings` fields are optional (missing →
+was built with BitTorrent support, and `addLink` when it supports adding user-entered links. All
+`settings` fields are optional (missing →
 extension defaults, see `src/shared/settings.ts`).
 `extensions`: upper-case, no dot, `*`/`?` wildcards. `mimeTypes`: entries ending in `/`, `-` or
 `*` are prefixes, others exact. `minSize`: bytes, 0 = none. `excludedSites`: `host` (incl.
@@ -162,6 +166,37 @@ Reply: `{ "ok": true, "accepted": true, "downloadId": "…" }`. `accepted: false
 `capture` the browser keeps the download itself. Any error → also fail-open. When
 `accepted` is false, an optional `error: { code, message }` explains the refusal
 (for example `unsupported` for a magnet on a build without torrent support).
+
+### `addLink`
+The popup's **Add link** field (shown when the `addLink` capability is allowed).
+```json
+{ "id": "…", "type": "addLink",
+  "url": "https://host/file.zip | magnet:?xt=… | ftps://…",
+  "pageUrl": "https://host/page",   // active tab URL, when available
+  "referrer": "https://host/page",  // active tab URL, when available
+  "cookies": "session=abc",         // '' for magnets (the cookie API is not called)
+  "userAgent": "Mozilla/5.0 …",
+  "incognito": false,
+  "browser": "chrome" }
+```
+The app resolves the link's metadata and always opens the standalone download popup
+(`BrowserPromptWindow`), regardless of *ask where to save*, and never opens the main window.
+For http(s)/ftp(s) the app must not send the `cookies` header on its metadata probe (HEAD) —
+only the final download in the popup uses it; a failed or timed-out probe still accepts the link
+with a fallback name from the URL. For magnets, the app inspects the magnet (name, hash) and
+rejects duplicates/invalid links.
+Reply:
+```json
+{ "ok": true, "accepted": true, "kind": "http|torrent",
+  "fileName": "file.zip", "size": 2097152, "mime": "application/zip" }
+```
+or `{ "ok": true, "accepted": false, "error": { "code": "invalid_link|invalid_magnet|unsupported|duplicate_torrent",
+"message": "…" } }`. An `accepted: false` reply is shown as an error toast (the input keeps its
+value). If the app rejects a magnet because this build lacks torrent support (`torrents` not in
+`capabilities`), the extension shows the app's torrent message and keeps the Add link field for
+http(s)/ftp(s) links. Only when `addLink` itself is unsupported does the extension remember the
+feature as unsupported and hide the field. A successful add clears the input and shows
+"Opening in Cascade".
 
 ### `batch`
 "Download all links / images / videos / selection links" (context menu or popup).
@@ -288,4 +323,7 @@ accepts explicit `magnet:` links from the context menu and link collection
 (including selection links and dropped text via context-menu handoff). Automatic
 download capture never takes over magnets. If the capability is denied, the
 extension filters magnets from links/selection, shows "Torrent support isn't
-available in this build." and does not send them to the app.
+available in this build." and does not send them to the app. The popup's **Add link** field also
+accepts magnet links (sent as `addLink`); without torrent support a magnet shows the app's
+torrent message while the field stays available for http(s)/ftp(s) links. Only an `addLink`
+feature rejected as unsupported hides the field.

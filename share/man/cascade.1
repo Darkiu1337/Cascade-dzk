@@ -4,7 +4,7 @@
 cascade \- fast, native download manager for Linux
 .SH SYNOPSIS
 .B cascade
-[\fB\-\-background\fR] [\fB\-\-show\fR] [\fIURL\fR|\fImagnet:\fR|\fIFILE.torrent\fR ...]
+[\fB\-\-background\fR] [\fIURL\fR|\fImagnet:\fR|\fIFILE.torrent\fR ...]
 .br
 .B cascade
 \fB\-\-new\-download\fR
@@ -63,7 +63,10 @@ Show or raise the Cascade window. With
 .B add
 or
 .BR batch ,
-show the window after queuing the downloads.
+show the window after queuing the downloads. Positional links (from the desktop entry, file manager or
+.BR xdg\-open (1))
+open only the standalone download popup and ignore
+.BR \-\-show .
 .TP
 .BR \-v ", " \-\-version
 Print the version and exit.
@@ -110,8 +113,9 @@ and
 .SH COMMANDS
 .TP
 .BI "add \fR[\fIOPTIONS\fR] \fIURL\fR|\fImagnet:\fR|\fIFILE.torrent\fR..."
-Add one or more HTTP/FTP URLs, magnet links or local .torrent paths to the
-download queue. Relative local paths are resolved to absolute paths before
+Add one or more HTTP/FTP URLs, magnet links or local .torrent paths directly
+to the download queue, without opening the download popup. Relative local
+paths are resolved to absolute paths before
 forwarding to the running instance or starting a background instance (unless
 .B \-\-show
 is given). Prints a JSON result with
@@ -187,15 +191,31 @@ is also accepted.
 .PP
 Positional arguments without a subcommand, as passed by the desktop entry's
 .B Exec=cascade %U
-line, are forwarded to the running instance (or start it), added as
-downloads, and shown in the window.
+line, a file manager, or
+.BR xdg\-open (1)
+for magnet links and .torrent files, are resolved and open the standalone
+download popup (name, size, save folder and options) in the running instance,
+or start a background instance when none is running. They never show the main
+window. Use
+.B cascade add
+to queue downloads directly without the popup.
 .SH DESKTOP INTEGRATION
 The installed desktop entry declares
 \fBapplication/x-bittorrent\fR and \fBx-scheme-handler/magnet\fR so
-\&.torrent files and magnet links can open in Cascade. Installers refresh the
-desktop database with
+\&.torrent files and magnet links can open in Cascade through
+.BR xdg\-open (1)
+without falling back to a web browser. Installers refresh the desktop
+database with
 .BR update-desktop-database (1)
-when available. The main launcher entry and four actions are:
+when available.
+.B install.sh
+writes the installed
+.B Exec
+lines (including launcher actions) with the absolute binary path unquoted
+when the path is safe, quoting it only when it contains spaces or other
+reserved characters, so
+.BR xdg\-open (1)
+can resolve the command. The main launcher entry and four actions are:
 .TP
 .B New Download
 .B cascade \-\-new\-download

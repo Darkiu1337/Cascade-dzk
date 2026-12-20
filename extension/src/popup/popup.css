@@ -57,6 +57,57 @@ main {
 .row .tx b { display: block; font-size: 12px; font-weight: 600; }
 .row .tx span { font-size: 11px; color: var(--text-2); }
 
+.section.add-link {
+  margin: 10px 10px 0;
+  padding: 8px 9px 9px;
+}
+.add-link-label {
+  display: block;
+  margin: 0 2px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .09em;
+  color: var(--text-2);
+}
+.add-link-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.add-link-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.add-link-input::placeholder { color: var(--text-2); }
+.add-link-input:hover { border-color: var(--border-strong); }
+.add-link-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+.add-link-input:disabled { opacity: .6; cursor: default; }
+.add-link-form .btn {
+  flex: none;
+  min-width: 72px;
+  padding: 0 10px;
+}
+.add-link-form .btn.primary:disabled {
+  opacity: 1;
+  background: var(--surface-raised);
+  border-color: var(--border);
+  color: var(--text-2);
+  cursor: default;
+}
+
 .section {
   margin: 8px 10px 0;
   padding: 6px;

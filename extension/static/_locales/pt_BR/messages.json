@@ -176,5 +176,12 @@
   "diagnosticsUnsupported": {
     "message": "Esta versão do Cascade não oferece diagnóstico."
   },
-  "torrentsUnsupported": { "message": "O suporte a torrent não está disponível nesta compilação." }
+  "torrentsUnsupported": { "message": "O suporte a torrent não está disponível nesta compilação." },
+  "addLinkLabel": { "message": "Adicionar link" },
+  "addLinkPlaceholder": { "message": "Cole um link ou magnet" },
+  "addLinkButton": { "message": "Adicionar" },
+  "addLinkSending": { "message": "Adicionando…" },
+  "addLinkOpened": { "message": "Abrindo no Cascade" },
+  "addLinkInvalid": { "message": "Use um link http(s), ftp ou magnet" },
+  "addLinkUnsupported": { "message": "Esta versão do Cascade não adiciona links" }
 }

@@ -2412,6 +2412,109 @@ bool writePrivateFile0600(const QString &path, const QByteArray &data) {
     QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     return true;
 }
+
+QStringList splitHeaderParams(const QString &header) {
+    QStringList out;
+    QString current;
+    bool quoted = false;
+    bool escaped = false;
+    for (const QChar ch : header) {
+        if (escaped) {
+            current.append(ch);
+            escaped = false;
+            continue;
+        }
+        if (ch == QLatin1Char('\\') && quoted) {
+            escaped = true;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('"')) {
+            quoted = !quoted;
+            current.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char(';') && !quoted) {
+            out << current;
+            current.clear();
+            continue;
+        }
+        current.append(ch);
+    }
+    out << current;
+    return out;
+}
+
+QString unquoteParam(QString value) {
+    value = value.trimmed();
+    if (value.size() >= 2 && value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"'))) {
+        value = value.mid(1, value.size() - 2);
+        value.replace(QStringLiteral("\\\""), QStringLiteral("\""));
+        value.replace(QStringLiteral("\\\\"), QStringLiteral("\\"));
+    }
+    return value;
+}
+
+QString decodeRfc5987(const QByteArray &raw) {
+    QByteArray value = raw.trimmed();
+    if (value.size() >= 2 && value.startsWith('"') && value.endsWith('"'))
+        value = value.mid(1, value.size() - 2);
+    QByteArray charset = "utf-8";
+    QByteArray encoded = value;
+    const int firstQuote = value.indexOf('\'');
+    if (firstQuote >= 0) {
+        const int secondQuote = value.indexOf('\'', firstQuote + 1);
+        if (secondQuote > firstQuote) {
+            charset = value.left(firstQuote).toLower();
+            encoded = value.mid(secondQuote + 1);
+        }
+    }
+    const QByteArray decoded = QByteArray::fromPercentEncoding(encoded);
+    if (charset == "iso-8859-1" || charset == "latin1")
+        return QString::fromLatin1(decoded);
+    return QString::fromUtf8(decoded);
+}
+
+QString contentDispositionFileName(const QByteArray &header) {
+    const QString text = QString::fromUtf8(header);
+    if (text.trimmed().isEmpty())
+        return {};
+    QString plain;
+    QString extended;
+    const QStringList parts = splitHeaderParams(text);
+    for (const QString &part : parts) {
+        const int equals = part.indexOf(QLatin1Char('='));
+        if (equals <= 0)
+            continue;
+        const QString name = part.left(equals).trimmed().toLower();
+        const QString rawValue = part.mid(equals + 1);
+        if (name == QStringLiteral("filename*"))
+            extended = decodeRfc5987(rawValue.trimmed().toUtf8());
+        else if (name == QStringLiteral("filename"))
+            plain = unquoteParam(rawValue);
+    }
+    const QString chosen = !extended.isEmpty() ? extended : plain;
+    return cleanFileName(chosen).trimmed();
+}
+
+qint64 contentRangeTotal(const QByteArray &header) {
+    const QString text = QString::fromLatin1(header).trimmed();
+    const int slash = text.lastIndexOf(QLatin1Char('/'));
+    if (slash < 0)
+        return -1;
+    bool ok = false;
+    const qint64 total = text.mid(slash + 1).trimmed().toLongLong(&ok);
+    return ok && total >= 0 ? total : -1;
+}
+
+QString fallbackUrlFileName(const QString &url) {
+    QString name = cleanFileName(QUrl(url).fileName()).trimmed();
+    if (name.isEmpty())
+        name = cleanFileName(QUrl(url).host()).trimmed();
+    if (name.isEmpty())
+        name = QStringLiteral("download");
+    return name;
+}
 } // namespace
 
 bool Backend::torrentsAvailable() const {
@@ -3809,11 +3912,224 @@ QString Backend::acceptDownload(const QVariantMap &fields) {
     if (!fields.value(QStringLiteral("fileName")).toString().isEmpty())
         merged.insert(QStringLiteral("fileName"), fields.value(QStringLiteral("fileName")));
     m_pendingDownload.clear();
-    return addDownload(merged);
+    const QString id = addDownload(merged);
+    QTimer::singleShot(0, this, [this] { showNextPendingDownload(); });
+    return id;
 }
 
 void Backend::dismissPendingDownload() {
     m_pendingDownload.clear();
+    QTimer::singleShot(0, this, [this] { showNextPendingDownload(); });
+}
+
+void Backend::activatePendingDownload(const QVariantMap &payload) {
+    m_pendingDownload = payload;
+}
+
+void Backend::showDownloadPopup(const QVariantMap &payload) {
+    if (!m_pendingDownload.isEmpty()) {
+        m_pendingPopupQueue.append(payload);
+        return;
+    }
+    m_pendingDownload = payload;
+    emit downloadRequested(payload);
+}
+
+void Backend::showNextPendingDownload() {
+    if (!m_pendingDownload.isEmpty() || m_pendingPopupQueue.isEmpty())
+        return;
+    const QVariantMap next = m_pendingPopupQueue.takeFirst();
+    m_pendingDownload = next;
+    emit downloadRequested(next);
+}
+
+bool Backend::resolveLinkForPopup(const QString &input, const QVariantMap &meta, const QString &source,
+                                  std::function<void(const QVariantMap &)> onPayload,
+                                  QString *errorCode, QString *errorMessage) {
+    const auto fail = [&](const QString &code, const QString &message = {}) {
+        if (errorCode)
+            *errorCode = code;
+        if (errorMessage)
+            *errorMessage = message.isEmpty() ? torrentErrorMessage(code) : message;
+        return false;
+    };
+    const QString trimmed = input.trimmed();
+    if (trimmed.isEmpty())
+        return fail(QStringLiteral("invalid_link"));
+    QVariantMap payloadBase;
+    payloadBase.insert(QStringLiteral("pageUrl"), meta.value(QStringLiteral("pageUrl")).toString());
+    payloadBase.insert(QStringLiteral("referrer"), meta.value(QStringLiteral("referrer")).toString());
+    payloadBase.insert(QStringLiteral("cookies"), meta.value(QStringLiteral("cookies")).toString());
+    payloadBase.insert(QStringLiteral("finalUrlCookies"),
+                       meta.value(QStringLiteral("finalUrlCookies")).toString());
+    payloadBase.insert(QStringLiteral("userAgent"), meta.value(QStringLiteral("userAgent")).toString());
+    payloadBase.insert(QStringLiteral("incognito"), meta.value(QStringLiteral("incognito")).toBool());
+    payloadBase.insert(QStringLiteral("headers"), meta.value(QStringLiteral("headers")).toMap());
+    payloadBase.insert(QStringLiteral("source"), source);
+    const auto basePayload = [payloadBase]() { return payloadBase; };
+
+    const auto queueTorrent = [&](const QString &kindUrl, const QString &fileName, const QString &absoluteTorrent,
+                                  const QString &infoHash, const QString &hashV1, const QString &hashV2,
+                                  qint64 size, int fileCount, bool isMagnet) {
+        if (!torrentsAvailable())
+            return fail(QStringLiteral("unsupported"));
+        for (const QString &existingId : m_order) {
+            const Record *existing = record(existingId);
+            if (existing && !existing->archived && existing->kind == QStringLiteral("torrent")
+                && hashMatchesRecord(*existing, hashV1, hashV2, infoHash)) {
+                return fail(QStringLiteral("duplicate_torrent"));
+            }
+        }
+        QVariantMap payload = basePayload();
+        payload.insert(QStringLiteral("kind"), QStringLiteral("torrent"));
+        payload.insert(QStringLiteral("url"), kindUrl);
+        payload.insert(QStringLiteral("fileName"), fileName);
+        payload.insert(QStringLiteral("infoHash"), infoHash);
+        if (isMagnet) {
+            payload.insert(QStringLiteral("magnet"), kindUrl);
+            payload.insert(QStringLiteral("fileSize"), -1);
+            payload.insert(QStringLiteral("size"), -1);
+        } else {
+            payload.insert(QStringLiteral("torrentFile"), absoluteTorrent);
+            payload.insert(QStringLiteral("fileSize"), size);
+            payload.insert(QStringLiteral("size"), size);
+            payload.insert(QStringLiteral("fileCount"), fileCount);
+        }
+        onPayload(payload);
+        return true;
+    };
+
+    if (trimmed.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive)) {
+        if (!torrentsAvailable())
+            return fail(QStringLiteral("unsupported"));
+        const QVariantMap inspected = TorrentEngine::inspectMagnet(trimmed);
+        if (!inspected.value(QStringLiteral("ok")).toBool())
+            return fail(inspected.value(QStringLiteral("errorCode")).toString());
+        const QString hash = inspected.value(QStringLiteral("infoHash")).toString();
+        const QString hashV1 = inspected.value(QStringLiteral("hashV1")).toString();
+        const QString hashV2 = inspected.value(QStringLiteral("hashV2")).toString();
+        QString rootName = inspected.value(QStringLiteral("rootName")).toString();
+        if (!safeTorrentComponent(rootName))
+            rootName = QStringLiteral("Torrent ") + hash.left(8);
+        return queueTorrent(trimmed, rootName, {}, hash, hashV1, hashV2, -1, 0, true);
+    }
+
+    const QUrl parsed(trimmed);
+    const QString scheme = parsed.scheme().toLower();
+    if (scheme == QStringLiteral("file") || scheme.isEmpty()) {
+        const QString localPath = scheme == QStringLiteral("file") ? parsed.toLocalFile() : trimmed;
+        if (!localPath.endsWith(QStringLiteral(".torrent"), Qt::CaseInsensitive))
+            return fail(QStringLiteral("invalid_link"));
+        if (!torrentsAvailable())
+            return fail(QStringLiteral("unsupported"));
+        const QString absoluteTorrent = QFileInfo(localPath).absoluteFilePath();
+        const QVariantMap inspected = TorrentEngine::inspectTorrentFile(absoluteTorrent);
+        if (!inspected.value(QStringLiteral("ok")).toBool())
+            return fail(inspected.value(QStringLiteral("errorCode")).toString());
+        const QString hash = inspected.value(QStringLiteral("infoHash")).toString();
+        const QString hashV1 = inspected.value(QStringLiteral("hashV1")).toString();
+        const QString hashV2 = inspected.value(QStringLiteral("hashV2")).toString();
+        QString rootName = inspected.value(QStringLiteral("rootName")).toString();
+        if (!safeTorrentComponent(rootName))
+            rootName = QStringLiteral("Torrent ") + hash.left(8);
+        const qint64 size = static_cast<qint64>(inspected.value(QStringLiteral("size")).toDouble());
+        const int fileCount = inspected.value(QStringLiteral("fileCount")).toInt();
+        return queueTorrent(QUrl::fromLocalFile(absoluteTorrent).toString(), rootName, absoluteTorrent, hash,
+                            hashV1, hashV2, size, fileCount, false);
+    }
+
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")
+        && scheme != QStringLiteral("ftp") && scheme != QStringLiteral("ftps")) {
+        return fail(QStringLiteral("invalid_link"));
+    }
+    if (!parsed.isValid() || parsed.host().isEmpty())
+        return fail(QStringLiteral("invalid_link"));
+    if (!m_net) {
+        QVariantMap payload = basePayload();
+        payload.insert(QStringLiteral("kind"), QStringLiteral("http"));
+        payload.insert(QStringLiteral("url"), trimmed);
+        const QString fileName = fallbackUrlFileName(trimmed);
+        payload.insert(QStringLiteral("filename"), fileName);
+        payload.insert(QStringLiteral("fileName"), fileName);
+        payload.insert(QStringLiteral("fileSize"), -1);
+        payload.insert(QStringLiteral("size"), -1);
+        payload.insert(QStringLiteral("mime"), QString());
+        onPayload(payload);
+        return true;
+    }
+
+    QNetworkRequest request(parsed);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    QString userAgent = meta.value(QStringLiteral("userAgent")).toString().trimmed();
+    if (userAgent.isEmpty()) {
+        const QString version = QCoreApplication::applicationVersion();
+        userAgent = version.isEmpty() ? QStringLiteral("Cascade") : QStringLiteral("Cascade/") + version;
+    }
+    request.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
+    const QString referrer = meta.value(QStringLiteral("referrer")).toString().trimmed();
+    if (!referrer.isEmpty())
+        request.setRawHeader("Referer", referrer.toUtf8());
+    request.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net->head(request);
+    auto *timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    timer->setInterval(4500);
+    connect(timer, &QTimer::timeout, reply, [reply] {
+        if (reply->isRunning())
+            reply->abort();
+    });
+    timer->start();
+    connect(reply, &QNetworkReply::finished, this,
+            [reply, trimmed, basePayload, onPayload] {
+                const QString finalUrl = reply->url().toString();
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const bool good = reply->error() == QNetworkReply::NoError
+                                  && (status == 0 || (status >= 200 && status < 400));
+                QString finalName;
+                qint64 size = -1;
+                QString mime;
+                if (good) {
+                    const QString resolvedUrl = finalUrl.isEmpty() ? trimmed : finalUrl;
+                    finalName = contentDispositionFileName(reply->rawHeader("Content-Disposition"));
+                    if (finalName.isEmpty())
+                        finalName = fallbackUrlFileName(resolvedUrl);
+                    const QVariant lengthHeader = reply->header(QNetworkRequest::ContentLengthHeader);
+                    if (lengthHeader.isValid()) {
+                        bool ok = false;
+                        const qint64 value = lengthHeader.toLongLong(&ok);
+                        if (ok && value >= 0)
+                            size = value;
+                    }
+                    if (size < 0)
+                        size = contentRangeTotal(reply->rawHeader("Content-Range"));
+                    QString contentType = QString::fromLatin1(reply->rawHeader("Content-Type")).trimmed();
+                    if (contentType.isEmpty())
+                        contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().trimmed();
+                    const int semi = contentType.indexOf(QLatin1Char(';'));
+                    if (semi >= 0)
+                        contentType = contentType.left(semi).trimmed();
+                    mime = contentType;
+                } else {
+                    finalName = fallbackUrlFileName(trimmed);
+                }
+                if (finalName.isEmpty())
+                    finalName = fallbackUrlFileName(trimmed);
+                QVariantMap payload = basePayload();
+                payload.insert(QStringLiteral("kind"), QStringLiteral("http"));
+                payload.insert(QStringLiteral("url"), trimmed);
+                if (!finalUrl.isEmpty() && finalUrl != trimmed)
+                    payload.insert(QStringLiteral("finalUrl"), finalUrl);
+                payload.insert(QStringLiteral("filename"), finalName);
+                payload.insert(QStringLiteral("fileName"), finalName);
+                payload.insert(QStringLiteral("fileSize"), size);
+                payload.insert(QStringLiteral("size"), size);
+                payload.insert(QStringLiteral("mime"), mime);
+                reply->deleteLater();
+                onPayload(payload);
+            });
+    return true;
 }
 
 QString Backend::suggestRedownloadName(const QString &directory, const QString &fileName) const {
@@ -6533,6 +6849,52 @@ QString Backend::handleCommand(const QString &command, const QVariantMap &args) 
             out.insert(QStringLiteral("error"), tr("No links were provided."));
         if (args.value(QStringLiteral("show"), false).toBool())
             emit showRequested();
+    } else if (cmd == QStringLiteral("open-links")) {
+        QStringList urls;
+        const QVariant rawUrls = args.value(QStringLiteral("urls"));
+        if (rawUrls.metaType().id() == QMetaType::QStringList)
+            urls = rawUrls.toStringList();
+        else if (rawUrls.metaType().id() == QMetaType::QVariantList) {
+            for (const QVariant &v : rawUrls.toList())
+                urls << v.toString();
+        }
+        if (args.contains(QStringLiteral("url")))
+            urls << args.value(QStringLiteral("url")).toString();
+        QJsonArray errors;
+        int count = 0;
+        QString firstError;
+        for (const QString &raw : urls) {
+            const QString input = raw.trimmed();
+            if (input.isEmpty())
+                continue;
+            QString code;
+            QString message;
+            const QVariantMap meta;
+            const bool accepted = resolveLinkForPopup(
+                input, meta, QStringLiteral("desktop"),
+                [this](const QVariantMap &payload) { showDownloadPopup(payload); }, &code, &message);
+            if (accepted) {
+                ++count;
+                continue;
+            }
+            if (message.isEmpty())
+                message = torrentErrorMessage(code);
+            if (firstError.isEmpty())
+                firstError = message;
+            errors.append(QJsonObject{{QStringLiteral("input"), input},
+                                      {QStringLiteral("code"), code},
+                                      {QStringLiteral("message"), message}});
+            notify(message, QStringLiteral("error"));
+            sendDesktopNotification(QStringLiteral("Cascade"), message);
+        }
+        out.insert(QStringLiteral("count"), count);
+        if (!errors.isEmpty())
+            out.insert(QStringLiteral("errors"), errors);
+        if (count == 0) {
+            out.insert(QStringLiteral("ok"), false);
+            out.insert(QStringLiteral("error"),
+                       firstError.isEmpty() ? tr("No links were provided.") : firstError);
+        }
     } else if (cmd == QStringLiteral("pause-all") || cmd == QStringLiteral("--pause-all")) {
         pauseAll();
     } else if (cmd == QStringLiteral("resume-all") || cmd == QStringLiteral("--resume-all")) {
@@ -6663,7 +7025,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         answer.insert(QStringLiteral("protocol"), 1);
         QJsonArray capabilities{QStringLiteral("queue"), QStringLiteral("control"),
                                   QStringLiteral("resolveFolder"), QStringLiteral("diagnostics"),
-                                  QStringLiteral("refreshCookies")};
+                                  QStringLiteral("refreshCookies"), QStringLiteral("addLink")};
         if (torrentsAvailable())
             capabilities.append(QStringLiteral("torrents"));
         answer.insert(QStringLiteral("capabilities"), capabilities);
@@ -6683,7 +7045,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                       captureSettings().value(QStringLiteral("captureEnabled")).toBool());
         QJsonArray capabilities{QStringLiteral("queue"), QStringLiteral("control"),
                                   QStringLiteral("resolveFolder"), QStringLiteral("diagnostics"),
-                                  QStringLiteral("refreshCookies")};
+                                  QStringLiteral("refreshCookies"), QStringLiteral("addLink")};
         if (torrentsAvailable())
             capabilities.append(QStringLiteral("torrents"));
         answer.insert(QStringLiteral("capabilities"), capabilities);
@@ -6852,6 +7214,50 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         reply(answer);
         return;
     }
+    if (type == QStringLiteral("addLink")) {
+        const QString browser = message.value(QStringLiteral("browser")).toString();
+        markBrowserSeen(browser, !browser.isEmpty());
+        QVariantMap meta;
+        meta.insert(QStringLiteral("pageUrl"), message.value(QStringLiteral("pageUrl")).toString());
+        meta.insert(QStringLiteral("referrer"), message.value(QStringLiteral("referrer")).toString());
+        meta.insert(QStringLiteral("cookies"), message.value(QStringLiteral("cookies")).toString());
+        meta.insert(QStringLiteral("finalUrlCookies"),
+                    message.value(QStringLiteral("finalUrlCookies")).toString());
+        meta.insert(QStringLiteral("userAgent"), message.value(QStringLiteral("userAgent")).toString());
+        meta.insert(QStringLiteral("incognito"), message.value(QStringLiteral("incognito")).toBool());
+        const QJsonValue headerValue = message.value(QStringLiteral("headers"));
+        if (headerValue.isObject())
+            meta.insert(QStringLiteral("headers"), headerValue.toObject().toVariantMap());
+        QString code;
+        QString errorMessage;
+        const QString url = message.value(QStringLiteral("url")).toString().trimmed();
+        const bool queued = resolveLinkForPopup(
+            url, meta, QStringLiteral("browser"),
+            [this, reply](const QVariantMap &payload) {
+                showDownloadPopup(payload);
+                QJsonObject accepted;
+                accepted.insert(QStringLiteral("ok"), true);
+                accepted.insert(QStringLiteral("accepted"), true);
+                accepted.insert(QStringLiteral("kind"), payload.value(QStringLiteral("kind")).toString());
+                accepted.insert(QStringLiteral("fileName"), payload.value(QStringLiteral("fileName")).toString());
+                accepted.insert(QStringLiteral("size"),
+                                static_cast<double>(payload.value(QStringLiteral("size"), -1).toLongLong()));
+                const QString mime = payload.value(QStringLiteral("mime")).toString();
+                if (!mime.isEmpty())
+                    accepted.insert(QStringLiteral("mime"), mime);
+                reply(accepted);
+            },
+            &code, &errorMessage);
+        if (!queued) {
+            answer.insert(QStringLiteral("ok"), true);
+            answer.insert(QStringLiteral("accepted"), false);
+            answer.insert(QStringLiteral("error"),
+                          QJsonObject{{QStringLiteral("code"), code},
+                                      {QStringLiteral("message"), errorMessage}});
+            reply(answer);
+        }
+        return;
+    }
     if (type == QStringLiteral("download")) {
         const QString browser = message.value(QStringLiteral("browser")).toString();
         markBrowserSeen(browser, !browser.isEmpty());
@@ -6910,8 +7316,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
                 }
             }
             if (m_settings.value(QStringLiteral("askWhereToSave")).toBool()) {
-                m_pendingDownload = payload;
-                emit downloadRequested(payload);
+                showDownloadPopup(payload);
                 answer.insert(QStringLiteral("accepted"), true);
                 reply(answer);
                 return;
@@ -6938,8 +7343,7 @@ void Backend::handleIpc(const QJsonObject &message, IpcServer::Reply reply) {
         if (!m_settings.value(QStringLiteral("askWhereToSave")).toBool()) {
             downloadId = addDownload(payload);
         } else {
-            m_pendingDownload = payload;
-            emit downloadRequested(payload);
+            showDownloadPopup(payload);
         }
         answer.insert(QStringLiteral("accepted"), true);
         if (!downloadId.isEmpty())

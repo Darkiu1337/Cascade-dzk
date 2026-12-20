@@ -464,5 +464,26 @@
   },
   "torrentsUnsupported": {
     "message": "このビルドではトレントが利用できません。"
+  },
+  "addLinkLabel": {
+    "message": "リンクを追加"
+  },
+  "addLinkPlaceholder": {
+    "message": "リンクまたはマグネットを貼り付け"
+  },
+  "addLinkButton": {
+    "message": "追加"
+  },
+  "addLinkSending": {
+    "message": "追加中…"
+  },
+  "addLinkOpened": {
+    "message": "Cascade で開いています"
+  },
+  "addLinkInvalid": {
+    "message": "http(s)、ftp、マグネットのリンクを入力してください"
+  },
+  "addLinkUnsupported": {
+    "message": "このバージョンの Cascade はリンクを追加できません"
   }
 }

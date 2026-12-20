@@ -1,3 +1,4 @@
+import { isSupportedAddLinkUrl } from '../shared/add-link';
 import { setDocumentLanguage, t } from '../shared/i18n';
 import { api, sendInternal } from '../shared/api';
 import { capabilityAllowed, capabilityDenied, markCapabilityDenied } from '../shared/capabilities';
@@ -37,6 +38,8 @@ let queueTimer: ReturnType<typeof setTimeout> | undefined;
 let queueInFlight = false;
 let queueRetryDelay = QUEUE_POLL_MS;
 let popupClosed = false;
+let addLinkDraft = '';
+let addLinkSending = false;
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -235,12 +238,48 @@ function queueSection(): string {
   </section>`;
 }
 
+function addLinkSection(): string {
+  return `<section class="section glass add-link" id="add-link-section">
+    <label class="add-link-label" for="add-link-input">${t('addLinkLabel')}</label>
+    <form class="add-link-form" id="add-link-form" novalidate>
+      <input id="add-link-input" class="add-link-input" type="text" inputmode="url" spellcheck="false" autocomplete="off"
+        placeholder="${esc(t('addLinkPlaceholder'))}" value="${esc(addLinkDraft)}" ${addLinkSending ? 'disabled' : ''}>
+      <button id="add-link-submit" class="btn primary" type="submit" ${addLinkSending || !addLinkDraft.trim() ? 'disabled' : ''}>${
+        addLinkSending ? t('addLinkSending') : t('addLinkButton')
+      }</button>
+    </form>
+  </section>`;
+}
+
+function updateAddLinkButton(): void {
+  const input = document.getElementById('add-link-input') as HTMLInputElement | null;
+  const button = document.getElementById('add-link-submit') as HTMLButtonElement | null;
+  if (!button) return;
+  button.disabled = addLinkSending || !(input?.value ?? addLinkDraft).trim();
+  button.textContent = addLinkSending ? t('addLinkSending') : t('addLinkButton');
+}
+
+function setAddLinkSendingUi(sending: boolean): void {
+  const input = document.getElementById('add-link-input') as HTMLInputElement | null;
+  if (input) input.disabled = sending;
+  updateAddLinkButton();
+}
+
 function render(): void {
   if (!state) return;
   const { connection, media, state: st } = state;
   const capturing = st.settings.captureEnabled && !st.paused;
   const folderUrl =
     state.tabUrl && isFolderUrl(state.tabUrl) && capabilityAllowed(st.capabilities, 'resolveFolder', st.unsupportedFeatures) ? state.tabUrl : '';
+  const addLinkAllowed = capabilityAllowed(st.capabilities, 'addLink', st.unsupportedFeatures);
+  const existingInput = document.getElementById('add-link-input') as HTMLInputElement | null;
+  if (existingInput) addLinkDraft = existingInput.value;
+  const active = document.activeElement;
+  const focusId = active instanceof HTMLElement && active.id && app.contains(active) ? active.id : undefined;
+  const selection =
+    active instanceof HTMLInputElement && active.type === 'text' && active.selectionStart !== null && active.selectionEnd !== null
+      ? ([active.selectionStart, active.selectionEnd] as const)
+      : undefined;
   app.innerHTML = `
     <header class="top">
       <span class="tile">${cascadeMark(24)}</span>
@@ -256,6 +295,7 @@ function render(): void {
         st.settings.captureEnabled ? '' : 'disabled'
       } aria-label="${t('captureDownloads')}"><span></span></label>
     </section>
+    ${addLinkAllowed ? addLinkSection() : ''}
     <div id="queue-host">${queueSection()}</div>
     <section class="section glass" id="media-section">${mediaSection(media)}</section>
     <section class="grab">
@@ -269,6 +309,19 @@ function render(): void {
       <span class="spacer"></span>
       <button class="btn ghost icon" data-act="options" title="${t('options')}" aria-label="${t('options')}">${icons.gear(16)}</button>
     </footer>`;
+  if (focusId) {
+    const focused = document.getElementById(focusId);
+    if (focused instanceof HTMLElement) {
+      focused.focus({ preventScroll: true });
+      if (focused instanceof HTMLInputElement && selection) {
+        try {
+          focused.setSelectionRange(selection[0], selection[1]);
+        } catch {
+          /* input type without selection support */
+        }
+      }
+    }
+  }
   flushFollowIfPending();
 }
 
@@ -429,6 +482,53 @@ async function refreshStatus(forceQueueRetry = false): Promise<void> {
   }
 }
 
+async function submitAddLink(): Promise<void> {
+  if (addLinkSending) return;
+  const input = document.getElementById('add-link-input') as HTMLInputElement | null;
+  const draft = input?.value ?? addLinkDraft;
+  const value = draft.trim();
+  if (!value) return;
+  if (!isSupportedAddLinkUrl(value)) {
+    toast(t('addLinkInvalid'), true);
+    input?.focus();
+    return;
+  }
+  addLinkDraft = draft;
+  const hadFocus = document.activeElement === input;
+  let restoreFocus = false;
+  addLinkSending = true;
+  setAddLinkSendingUi(true);
+  try {
+    const r = await sendInternal<ActionResult>({ kind: 'addLink', url: value, tabId });
+    if (r?.ok) {
+      addLinkDraft = '';
+      const currentInput = document.getElementById('add-link-input') as HTMLInputElement | null;
+      if (currentInput) currentInput.value = '';
+      toast(t('addLinkOpened'));
+    } else if (r?.code === 'unsupported') {
+      if (state) {
+        const next = markCapabilityDenied(state.state.capabilities, state.state.unsupportedFeatures, 'addLink');
+        if (next.capabilities === undefined) delete state.state.capabilities;
+        else state.state.capabilities = next.capabilities;
+        state.state.unsupportedFeatures = next.unsupportedFeatures;
+      }
+      addLinkDraft = draft;
+      addLinkSending = false;
+      render();
+      toast(t('addLinkUnsupported'), true);
+      return;
+    } else {
+      addLinkDraft = draft;
+      restoreFocus = hadFocus;
+      toast(r ? r.error || t('somethingWentWrong') : t('extensionRestarting'), true);
+    }
+  } finally {
+    addLinkSending = false;
+    setAddLinkSendingUi(false);
+    if (restoreFocus) (document.getElementById('add-link-input') as HTMLInputElement | null)?.focus();
+  }
+}
+
 async function act(el: HTMLElement): Promise<void> {
   if (busy) return;
   const a = el.dataset.act;
@@ -534,6 +634,20 @@ async function act(el: HTMLElement): Promise<void> {
 app.addEventListener('click', (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
   if (el) void act(el);
+});
+app.addEventListener('input', (e) => {
+  const target = e.target as HTMLElement;
+  if (target.id === 'add-link-input') {
+    addLinkDraft = (target as HTMLInputElement).value;
+    updateAddLinkButton();
+  }
+});
+app.addEventListener('submit', (e) => {
+  const form = (e.target as HTMLElement).closest<HTMLFormElement>('form');
+  if (form?.id === 'add-link-form') {
+    e.preventDefault();
+    void submitAddLink();
+  }
 });
 app.addEventListener('change', async (e) => {
   const t = e.target as HTMLInputElement;

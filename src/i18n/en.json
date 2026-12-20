@@ -17,6 +17,10 @@
     "one": "%n download are still running. Their progress is kept and resumes next time.",
     "other": "%n download(s) are still running. Their progress is kept and resumes next time."
   },
+  "%n file(s)": {
+    "one": "%n file",
+    "other": "%n file(s)"
+  },
   "%n file(s) selected": {
     "one": "%n file selected",
     "other": "%n file(s) selected"

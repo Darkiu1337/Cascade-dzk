@@ -13,7 +13,16 @@ ApplicationWindow {
     property var context: ({})
     property bool showAdvanced: false
     property bool acceptedOnce: false
-    readonly property bool isTorrent: String(context.url || "").toLowerCase().startsWith("magnet:")
+    property bool popupOpen: false
+    readonly property bool isTorrent: {
+        const c = context || ({})
+        if (c.kind === "torrent" || c.torrentFile || c.magnet)
+            return true
+        const url = String(c.url || "").toLowerCase()
+        const path = url.split("?")[0].split("#")[0]
+        return url.startsWith("magnet:") ||
+               (path.startsWith("file:") && path.endsWith(".torrent"))
+    }
     readonly property int baseWidth: 540
     readonly property int baseCollapsedHeight: 432
     readonly property int baseExpandedHeight: 616
@@ -52,10 +61,17 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     function openBrowser(payload) {
+        showPayload(payload || ({}))
+    }
+
+    function showPayload(payload) {
+        popupOpen = true
         acceptedOnce = false
         showAdvanced = false
-        context = payload || ({})
+        context = payload
+        backend.activatePendingDownload(context)
         urlField.text = context.url || ""
+        urlField.cursorPosition = 0
         const name = context.filename || context.fileName || Format.fileNameFromUrl(context.url || "")
         nameField.text = name
         folderField.text = context.saveDir || backend.downloadDir
@@ -66,6 +82,8 @@ ApplicationWindow {
         speedLimitBox.currentIndex = 0
         startPausedSwitch.checked = false
         Qt.callLater(function() {
+            if (!popupOpen)
+                return
             show()
             raise()
             requestActivate()
@@ -77,6 +95,11 @@ ApplicationWindow {
                 nameField.selectAll()
             }
         })
+    }
+
+    function hideAndAdvance() {
+        popupOpen = false
+        hide()
     }
 
     function submit() {
@@ -102,13 +125,13 @@ ApplicationWindow {
                 fields.cookies = cookiesField.text.trim()
         }
         backend.acceptDownload(fields)
-        hide()
+        hideAndAdvance()
     }
 
     function dismiss() {
         if (!acceptedOnce)
             backend.dismissPendingDownload()
-        hide()
+        hideAndAdvance()
     }
 
     onClosing: function(close) {
@@ -244,12 +267,42 @@ ApplicationWindow {
                     anchors.rightMargin: 10
                     spacing: 10
                     AppIcon { name: "magnet"; size: 16; color: theme.accent }
-                    Label {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: qsTr("Torrent magnet link")
-                        color: theme.foreground
-                        font.pixelSize: Math.max(10, theme.textSize - 1)
-                        wrapMode: Text.Wrap
+                        spacing: 2
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                const c = promptWin.context || ({})
+                                if (c.fileName || c.filename)
+                                    return c.fileName || c.filename
+                                return String(c.url || "").toLowerCase().startsWith("magnet:")
+                                       ? qsTr("Torrent magnet link") : qsTr("Torrent file")
+                            }
+                            color: theme.foreground
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.weight: Font.Medium
+                            elide: Text.ElideMiddle
+                        }
+                        Label {
+                            readonly property string details: {
+                                const c = promptWin.context || ({})
+                                const parts = []
+                                const sz = Number(c.fileSize || c.size || 0)
+                                if (sz > 0)
+                                    parts.push(Format.bytes(sz))
+                                const count = Number(c.fileCount || 0)
+                                if (count > 0)
+                                    parts.push(qsTr("%n file(s)", "", count))
+                                return parts.join(" · ")
+                            }
+                            visible: details !== ""
+                            Layout.fillWidth: true
+                            text: details
+                            color: theme.muted
+                            font.pixelSize: Math.max(10, theme.textSize - 2)
+                            elide: Text.ElideRight
+                        }
                     }
                 }
             }

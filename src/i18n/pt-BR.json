@@ -21,6 +21,11 @@
     "one": "%n download ainda está em andamento. O progresso é mantido e continua na próxima vez.",
     "other": "%n downloads ainda estão em andamento. O progresso é mantido e continua na próxima vez."
   },
+  "%n file(s)": {
+    "many": "%n arquivos",
+    "one": "%n arquivo",
+    "other": "%n arquivos"
+  },
   "%n file(s) selected": {
     "many": "%n arquivos selecionados",
     "one": "%n arquivo selecionado",

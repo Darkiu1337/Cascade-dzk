@@ -519,6 +519,7 @@ cmake --install "$root/build" --prefix "$prefix" >/dev/null
 installed_desktop="$prefix/share/applications/cascade.desktop"
 if [ -f "$installed_desktop" ]; then
   python3 - "$installed_desktop" "$prefix/bin/cascade" <<'PY'
+import re
 import sys
 path, binary = sys.argv[1], sys.argv[2]
 def desktop_quote(value):
@@ -527,14 +528,19 @@ def desktop_quote(value):
     # The key-file layer also consumes backslash escapes, so double them.
     value = value.replace("\\", "\\\\")
     return '"' + value + '"'
-quoted = desktop_quote(binary)
+def desktop_exec(value):
+    escaped = value.replace("%", "%%")
+    if re.fullmatch(r"[A-Za-z0-9/._+-]+", escaped):
+        return escaped
+    return desktop_quote(value)
+exec_arg = desktop_exec(binary)
 try_exec = binary.replace("\\", "\\\\")
 with open(path) as f:
     lines = f.read().splitlines()
 out = []
 for line in lines:
     if line.startswith("Exec=cascade"):
-        out.append("Exec=" + quoted + line[len("Exec=cascade"):])
+        out.append("Exec=" + exec_arg + line[len("Exec=cascade"):])
     elif line.startswith("TryExec=cascade"):
         out.append("TryExec=" + try_exec)
     else:
@@ -844,6 +850,7 @@ if [ "$autostart" -eq 1 ]; then
   say "Installing the autostart entry"
   mkdir -p "$(dirname "$autostart_file")"
   python3 - "$autostart_file" "$prefix/bin/cascade" <<'PY'
+import re
 import sys
 path, binary = sys.argv[1], sys.argv[2]
 def desktop_quote(value):
@@ -851,7 +858,12 @@ def desktop_quote(value):
     value = value.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
     value = value.replace("\\", "\\\\")
     return '"' + value + '"'
-escaped = desktop_quote(binary)[1:-1]
+def desktop_exec(value):
+    escaped = value.replace("%", "%%")
+    if re.fullmatch(r"[A-Za-z0-9/._+-]+", escaped):
+        return escaped
+    return desktop_quote(value)
+exec_arg = desktop_exec(binary)
 text = f"""[Desktop Entry]
 Type=Application
 Version=1.0
@@ -859,7 +871,7 @@ Name=Cascade
 Name[pt_BR]=Cascade
 Comment=Start Cascade in the background for browser downloads
 Comment[pt_BR]=Iniciar o Cascade em segundo plano para downloads do navegador
-Exec="{escaped}" --background
+Exec={exec_arg} --background
 Icon=cascade
 Terminal=false
 Hidden=false

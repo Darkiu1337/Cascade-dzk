@@ -132,13 +132,14 @@ int main(int argc, char *argv[]) {
     }
     if (!positionalUrls.isEmpty()) {
         if (!cliPresent) {
-            cliCommand = QStringLiteral("add");
+            cliCommand = QStringLiteral("open-links");
             cliPresent = true;
-        }
-        if (cliCommand == QStringLiteral("add"))
             cliArgs.insert(QStringLiteral("urls"), positionalUrls);
-        else if (cliCommand == QStringLiteral("batch"))
+        } else if (cliCommand == QStringLiteral("add")) {
+            cliArgs.insert(QStringLiteral("urls"), positionalUrls);
+        } else if (cliCommand == QStringLiteral("batch")) {
             cliArgs.insert(QStringLiteral("text"), positionalUrls.join(' '));
+        }
     }
     if (cliPresent && (cliCommand == QStringLiteral("add") || cliCommand == QStringLiteral("batch"))) {
         if (!cliArgs.contains(QStringLiteral("show")) && !explicitAddCommand
@@ -154,6 +155,8 @@ int main(int argc, char *argv[]) {
         cliArgs.insert(QStringLiteral("show"), true);
     if (cliPresent && (cliCommand == QStringLiteral("add") || cliCommand == QStringLiteral("batch"))
         && !cliArgs.value(QStringLiteral("show"), false).toBool())
+        background = true;
+    if (cliPresent && cliCommand == QStringLiteral("open-links"))
         background = true;
     if (cliPresent) {
         QString validationError;
@@ -223,7 +226,7 @@ int main(int argc, char *argv[]) {
                "       cascade status|list [--json]\n"
                "       cascade pause|resume|remove|open|extract|verify <id>\n"
                "       cascade pause-all | resume-all | open-folder | --new-download\n"
-               "       cascade [--background] [--show] URL|magnet|FILE.torrent...\n\n"
+               "       cascade [--background] URL|magnet|FILE.torrent...\n\n"
                "  --delete-file  with remove, also delete the file from disk\n"
                "  --background   start without showing the window (the browser may use it)\n"
                "  --version      print the version\n"
@@ -296,7 +299,8 @@ int main(int argc, char *argv[]) {
             return 1;
         }
         const bool canStartBackground = cliCommand == QStringLiteral("add")
-            || cliCommand == QStringLiteral("batch") || cliCommand == QStringLiteral("open-folder");
+            || cliCommand == QStringLiteral("batch") || cliCommand == QStringLiteral("open-links")
+            || cliCommand == QStringLiteral("open-folder");
         if (canStartBackground && (cliCommand == QStringLiteral("open-folder")
                                    || !cliArgs.value(QStringLiteral("show"), false).toBool())) {
             // Start a detached background instance, forward the command and let
@@ -332,7 +336,8 @@ int main(int argc, char *argv[]) {
             return 0;
         }
         if (cliCommand != QStringLiteral("add") && cliCommand != QStringLiteral("batch")
-            && cliCommand != QStringLiteral("new-download") && cliCommand != QStringLiteral("show")) {
+            && cliCommand != QStringLiteral("open-links") && cliCommand != QStringLiteral("new-download")
+            && cliCommand != QStringLiteral("show")) {
             QTextStream(stdout) << "{\"ok\":false,\"error\":\"" << "Cascade is not running" << "\"}\n";
             return 1;
         }

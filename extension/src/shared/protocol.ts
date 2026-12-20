@@ -79,7 +79,7 @@ export interface HelloReply extends OkReply {
   app: AppInfo;
   protocol?: number;
   /** Optional feature list for backward compatibility; values may include "queue", "control",
-   *  "resolveFolder", "diagnostics", "refreshCookies" and "torrents". */
+   *  "resolveFolder", "diagnostics", "refreshCookies", "torrents" and "addLink". */
   capabilities?: string[];
   /** Partial settings are merged over the defaults. */
   settings?: Partial<CaptureSettings>;
@@ -126,6 +126,29 @@ export interface DownloadReply extends OkReply {
   accepted: boolean;
   downloadId?: string;
   /** Present when accepted is false (e.g. unsupported torrents, invalid magnet). */
+  error?: ProtocolError;
+}
+
+// ---- addLink -------------------------------------------------------------
+
+export interface AddLinkRequest {
+  type: 'addLink';
+  url: string;
+  pageUrl?: string;
+  referrer?: string;
+  cookies?: string;
+  userAgent: string;
+  incognito: boolean;
+  browser?: BrowserName;
+}
+
+export interface AddLinkReply extends OkReply {
+  accepted: boolean;
+  kind?: 'http' | 'torrent';
+  fileName?: string;
+  size?: number;
+  mime?: string;
+  /** Present when accepted is false (invalid link/magnet, unsupported, duplicate). */
   error?: ProtocolError;
 }
 
@@ -378,6 +401,7 @@ export type AppRequest =
   | QueueRequest
   | ControlRequest
   | ResolveFolderRequest
+  | AddLinkRequest
   | DiagnosticsRequest
   | RefreshCookiesRequest
   | { type: 'hostPing' };
@@ -385,6 +409,7 @@ export type AppRequest =
 export interface ReplyMap {
   hello: HelloReply;
   download: DownloadReply;
+  addLink: AddLinkReply;
   batch: BatchReply;
   video: VideoReply;
   probeVideo: ProbeVideoReply;

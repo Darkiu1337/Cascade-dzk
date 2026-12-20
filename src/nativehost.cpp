@@ -149,6 +149,8 @@ int timeoutForType(const QString &type) {
         return 58000;
     if (type == QStringLiteral("probeStream"))
         return 35000;
+    if (type == QStringLiteral("addLink"))
+        return 20000;
     if (type == QStringLiteral("hello") || type == QStringLiteral("status"))
         return 4000;
     return 20000;

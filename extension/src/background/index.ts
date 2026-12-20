@@ -16,6 +16,7 @@ import type {
 import { streamRowCount, visibleMedia } from '../shared/media';
 import { PROTOCOL_VERSION } from '../shared/protocol';
 import { normalizeSettings } from '../shared/settings';
+import { handleAddLink } from './add-link';
 import { reflectConnection, setActiveCount, setTabCount, showUnreachable } from './badge';
 import { bypass, initChromiumCapture, initFirefoxCapture, lastCapture } from './capture';
 import { collectAndSend } from './collect';
@@ -261,6 +262,8 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
         throw err;
       }
     }
+    case 'addLink':
+      return handleAddLink(msg.url, msg.tabId);
     case 'resolveFolder': {
       const st = await getState();
       if (capabilityDenied(st.capabilities, 'resolveFolder', st.unsupportedFeatures)) {
