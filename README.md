@@ -1,270 +1,172 @@
+<div align="center">
+
+<img src="./share/cascade.svg" alt="Cascade logo" width="84" height="84" />
+
 # Cascade
 
-A fast, native download manager for Linux, built with Qt Quick and libcurl.
-It splits a file into up to 16 connections, survives pauses and restarts,
-takes over downloads from the browser, grabs video and audio with yt-dlp, and
-downloads BitTorrent magnets and .torrent files when built with libtorrent.
+**A fast, native download manager for Linux — Qt Quick, libcurl, zero bloat.**
 
 No web view. No accounts. No telemetry. No AI. One small process, one window.
 
-![Cascade](./docs/screenshot.png)
+[![License: MIT](https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square)](./LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Darkiu1337/Cascade-dzk/test.yml?branch=master&style=flat-square&label=tests)](https://github.com/Darkiu1337/Cascade-dzk/actions)
+[![Platform](https://img.shields.io/badge/platform-Linux-a78bfa?style=flat-square)](#install)
+[![Stack](https://img.shields.io/badge/stack-C%2B%2B17%20%C2%B7%20Qt%206%20%C2%B7%20libcurl-5eead4?style=flat-square)](#architecture--security)
 
-## What it does
+[Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [CLI & Keys](#cli--keyboard-shortcuts) · [Security](#architecture--security)
 
-- **Segmented HTTP(S) downloads** with up to 16 connections (FTP uses a single
-  stream), dynamic work stealing, positioned writes into a single
-  `.cascadepart`, and resumable segment state that survives a crash or a reboot.
-- **Pause, resume, retry and restart** without losing what is already on disk.
-  Servers that change the file are detected through `If-Range` and validators.
-- **A real browser integration** — Chromium family and Firefox, through the
-  same native messaging protocol IDM uses (loopback HTTP with a bearer token).
-  Click a link and Cascade takes it over; hold Alt to leave it to the browser.
-- **Video and audio** from YouTube, Vimeo, SoundCloud and 1,800+ other sites.
-  Pick a resolution and get MP4, or MP3 only. Captured HLS and DASH streams
-  work too.
-- **BitTorrent** (optional, built with libtorrent-rasterbar): paste a magnet
-  link, pick a .torrent file or drop one on the window. Choose files in the
-  inspector, cap download and upload speeds, and optionally seed by ratio,
-  time or manually (off by default). Settings control the listen port and
-  DHT, peer exchange, local discovery and UPnP/NAT-PMP defaults.
-- **Batch links**: paste a list, or expand `file[001-100].zip` and
-  `file{a-f}.zip` patterns.
-- **Site grabber**: walk a page to a chosen depth, filter by extension, pick
-  what to download.
-- **System tray, clipboard watch, proxy & rules**: closes to the system tray,
-  supports HTTP/SOCKS proxies, category subfolders, duplicate-file rules, queues,
-  global and per-download speed limits, and a download time window.
-- **Verification, priorities and extraction**: verify downloaded files with
-  SHA-256/SHA-512 (and MD5/SHA-1 for compatibility) from a pasted hash, a
-  sidecar file or server digest; reorder and prioritize queued downloads; and
-  extract ZIP/7z/RAR/tar archives (single-file archives) when built with
-  libarchive. Metalink (`.meta4`/`.metalink`) manifests queue their files and
-  mirrors with checksums.
-- **Follows Omarchy**: reads the desktop theme (light and dark tonal ramp),
-  window rounding, language and right-to-left layout live, with an optional
-  built-in Cascade Midnight palette.
+</div>
+
+<p align="center">
+  <img src="./docs/screenshot.png" alt="Cascade main window showing active segmented download, speed graph, and queue" width="100%" />
+</p>
+
+## Features
+
+| Area | What Cascade does |
+|---|---|
+| **Segmented HTTP(S)** | Up to **16 connections** per file (FTP uses 1), dynamic work stealing, positioned writes into a single `.cascadepart`, and 1.5 s checkpointing that survives pauses, crashes, and reboots. Detects changed remote files via `If-Range` and validators. |
+| **Browser Capture** | Chromium-family and Firefox MV3 extension over a local native messaging host (`127.0.0.1` + bearer token). Takes over downloads before Save-As; hold `Alt` to bypass. Includes media sniffing, floating video download button, and **Add link** popup. |
+| **Video & Audio** | Downloads from YouTube, Vimeo, SoundCloud, and 1,800+ sites (plus captured HLS/DASH streams) via `yt-dlp` and `ffmpeg`. Pick a resolution for MP4 or extract MP3 audio. |
+| **BitTorrent** *(optional)* | Built with `libtorrent-rasterbar`. Supports magnet links and `.torrent` files, inspector file selection, speed caps, optional seeding (ratio/time/manual, off by default), listen port, DHT, PEX, LSD, and UPnP/NAT-PMP. |
+| **Batch & Site Grabber** | Paste URL lists or expand patterns (`file[001-100].zip`, `file{a-f}.zip`). Walk pages to a chosen depth with extension filters, or resolve MediaFire, Gofile, Pixeldrain, and Archive.org links. |
+| **Verify & Extract** | Checksums (`SHA-256`, `SHA-512`, `MD5`, `SHA-1`) from pasted hash, sidecar file, or server digest. Metalink (`.meta4`/`.metalink`) queues files, mirrors, and hashes. Optional `libarchive` extraction for ZIP/7z/RAR/tar single-file archives. |
+| **Queue & Controls** | Priorities, duplicate-file rules, category subfolders, clipboard watch, HTTP/SOCKS proxies, custom User-Agent, per-host site rules, global/per-item speed limits, lane mode, download time window, and system tray (`StatusNotifierItem`). |
+| **Themes & i18n** | Follows Omarchy theme (light/dark), window rounding, language, and RTL live — or switch to the built-in **Cascade Midnight** palette. Includes English and Brazilian Portuguese catalogs. |
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/torrent.png" alt="BitTorrent inspector with peers, ratio, and file selection" /><br />
+      <sub><b>BitTorrent inspector</b> — peers, ratio, tracker & file selection</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/add-download.png" alt="New download dialog supporting URLs, magnet links, and .torrent files" /><br />
+      <sub><b>New download</b> — URL, magnet, <code>.torrent</code> & connections</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/grabber.png" alt="Site grabber dialog with link depth and extension filters" /><br />
+      <sub><b>Site grabber</b> — depth crawl, hosters & extension filters</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/settings-downloads.png" alt="Download settings with concurrency, proxy, and site rules" /><br />
+      <sub><b>Settings</b> — limits, proxies, site rules & post-queue actions</sub>
+    </td>
+  </tr>
+</table>
 
 ## Install
 
-Requires Qt 6, libcurl, cmake, a C++ compiler, pkg-config, and `python3` for
-the native host registration. `libarchive` enables archive extraction when
-present at build time. `libtorrent-rasterbar` (with Boost headers, package
-`boost` on Arch) enables native BitTorrent support when present at build time;
-without it Cascade still builds and torrent controls stay hidden. On
-Omarchy/Arch:
+### 1. Dependencies (Arch / Omarchy)
+
+Required: Qt 6 (`base`, `declarative`, `svg`), `libcurl`, `sqlite`, `cmake`, `pkg-config`, a C++17 compiler, and `python3`.  
+Optional build deps: `libarchive` (extraction), `libtorrent-rasterbar` + `boost` (BitTorrent).  
+Optional runtime deps: `yt-dlp`, `ffmpeg` (video/audio).
 
 ```sh
 sudo pacman -S --needed base-devel cmake pkgconf qt6-base qt6-declarative \
   qt6-svg curl sqlite hicolor-icon-theme python libarchive boost libtorrent-rasterbar
 ```
 
-Optional runtime tools: `yt-dlp` and `ffmpeg` for video/audio.
-
-Then:
+### 2. Build & Install
 
 ```sh
+git clone https://github.com/Darkiu1337/Cascade-dzk.git
+cd Cascade-dzk
 ./install.sh
 ```
 
-It installs to `~/.local` (or `PREFIX`), registers the native messaging host
-for Chrome, Chromium, Brave, Edge, Vivaldi and Opera (plus existing Firefox
-profiles), copies the unpacked extension to `~/.local/share/cascade/extension`,
-enables the extension in detected Chromium-family browsers (through their
-`--load-extension` flags file) and installs the signed Firefox XPI into detected
-Firefox profiles, and adds the launcher entry, icon, AppStream metadata, man
-page (`man cascade`) and bash/zsh/fish shell completions. The CMake install
-places all of these package files; `install.sh` also builds/copies the extension
-if npm is available and writes the browser host manifests.
+`install.sh` installs to `~/.local` (override with `PREFIX`), sets up launcher entry, icons, AppStream metadata, `man cascade`, and bash/zsh/fish completions, registers the browser native messaging host, and configures detected browsers automatically:
 
-Installer options:
+- **Chromium, Brave/Brave Origin, Edge, Vivaldi, Helium, Thorium** — adds `--load-extension=~/.local/share/cascade/extension/chromium` to `~/.config/<browser>-flags.conf`.
+- **Firefox & forks** — installs the signed XPI (`cascade-firefox-signed.xpi`) into detected profiles listed in `profiles.ini`.
 
-| Option | Effect |
+Restart your browser once after installing. Use *Settings → Browser → Repair* if the bridge ever disconnects.
+
+<details>
+<summary><b>Installer options & manual browser setup</b></summary>
+
+| Command | Effect |
 |---|---|
-| `./install.sh` | Build and install for the current user; does not create an autostart entry (use `--no-autostart` to remove an existing one) |
-| `./install.sh --autostart` | Also create `~/.config/autostart/cascade.desktop` running `<PREFIX>/bin/cascade --background` |
-| `./install.sh --no-autostart` | Remove any existing Cascade autostart entry |
-| `./install.sh --uninstall` | Remove binaries, desktop entry, icon, license, AppStream metadata, man page, completions, extension copy, auto-installed browser extensions, browser native host manifests and autostart entry. Keeps settings, history and downloads. |
-| `./install.sh --uninstall --purge` | Same as `--uninstall`, and also removes `~/.local/share/cascade` and `~/.config/cascade` (history, settings, extension data). Never removes your downloads or download folder. |
-| `./install.sh --help` | Show usage and environment variables |
+| `./install.sh` | Build and install for the current user (autostart off by default) |
+| `./install.sh --autostart` | Also add `~/.config/autostart/cascade.desktop` (`--background`) |
+| `./install.sh --no-autostart` | Remove any existing autostart entry |
+| `./install.sh --uninstall` | Remove app, desktop files, and browser integration (keeps history/settings/downloads) |
+| `./install.sh --uninstall --purge` | Also delete `~/.local/share/cascade` and `~/.config/cascade` (never touches downloads) |
 
-`PREFIX` controls the installation prefix for binaries and packaged share files
-(desktop entry, icon, man page, completions); the default is `~/.local`.
-`XDG_DATA_HOME` and `XDG_CONFIG_HOME` select the user data/config directories
-for the extension copy, history, settings and browser manifests.
-`CASCADE_FIREFOX_XPI` overrides which signed Firefox XPI is installed; by
-default `install.sh` uses the latest file in `extension/signed/`. Missing
-build dependencies are reported with the matching Arch/Omarchy package names.
+Environment overrides: `PREFIX`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `CASCADE_FIREFOX_XPI`.
 
-For the browser extension, `install.sh` configures what it can find:
+**Manual fallback** (e.g. Google Chrome, which ignores `--load-extension`):
+- **Chromium-family:** `chrome://extensions` → Developer mode → *Load unpacked* → `~/.local/share/cascade/extension/chromium`
+- **Firefox:** open `~/.local/share/cascade/extension/cascade-firefox-signed.xpi` to install permanently (or load `extension/firefox/manifest.json` temporarily in `about:debugging`).
 
-1. **Chromium-family browsers (Chromium, Brave/Brave Origin, Edge, Vivaldi,
-   Helium, Thorium)** — it appends `--load-extension=<extension_dir>/chromium`
-   to the browser's `~/.config/<browser>-flags.conf`, which is honored by
-   the Arch/Omarchy browser wrappers. Restart the browser to load it.
-2. **Firefox and Firefox-based forks** — it copies the Mozilla-signed XPI
-   `cascade-firefox-signed.xpi` into each profile's `extensions/` directory
-   listed in `profiles.ini` (including profiles under `~/.config/mozilla/firefox`
-   and existing fork roots). Restart Firefox to load it.
+See [`packaging/README.md`](./packaging/README.md) for the Arch `PKGBUILD` recipe and [`extension/README.md`](./extension/README.md) for extension development details.
 
-Manual fallback if a browser was not detected (for example Google Chrome,
-which ignores `--load-extension`):
+</details>
 
-- **Chromium / Brave / Edge / Vivaldi / Opera** — open `chrome://extensions`,
-  enable Developer mode, choose *Load unpacked*, and select
-  `~/.local/share/cascade/extension/chromium`.
-- **Firefox** — open `about:debugging#/runtime/this-firefox`, choose
-  *Load Temporary Add-on*, and select
-  `~/.local/share/cascade/extension/firefox/manifest.json`, or open the
-  signed XPI `~/.local/share/cascade/extension/cascade-firefox-signed.xpi` to
-  install it permanently.
+## CLI & Keyboard Shortcuts
 
-Restart the browser once if it was open during installation. *Settings →
-Browser → Repair* rewrites the host manifest if the connection is ever lost.
+Launching a URL, `magnet:` link, or `.torrent` file from a file manager or `xdg-open` opens only the **standalone download popup** in the running instance (starting Cascade in the background if needed) without raising the main window.
 
-## Desktop integration and CLI
-
-The desktop entry (`share/cascade.desktop`) launches `cascade %U`. Positional
-arguments without a subcommand — URLs, magnet links and `.torrent` files sent
-by the launcher, file manager or `xdg-open` — resolve their metadata and open
-the standalone download popup (name, size, save folder and options) in the
-running instance, starting Cascade in the background when none is running.
-They never open the main window. It declares
-`application/x-bittorrent` and `x-scheme-handler/magnet` MIME associations so
-`xdg-open` and the desktop hand magnet links and `.torrent` files directly to
-Cascade instead of falling back to a web browser, plus four launcher actions:
-
-| Launcher action | Command | Purpose |
-|---|---|---|
-| New Download | `cascade --new-download` | Show the app and open the New Download dialog |
-| Pause All | `cascade pause-all` | Pause all active downloads |
-| Resume All | `cascade resume-all` | Resume paused downloads |
-| Open Download Folder | `cascade open-folder` | Open the configured download folder in the file manager |
-
-Run `cascade --help` for the compact summary; the full reference is in
-`man cascade`. The local CLI surface is:
-
-| Command | Purpose |
+| Command | Action |
 |---|---|
-| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url\|magnet\|file.torrent...>` | Add HTTP/FTP URLs, magnet links or local .torrent paths directly to the queue in the background without the download popup (for CLI and scripts); JSON output includes `ids`, `count` and per-item `errors` |
-| `cascade batch [options] <url...>` | Add a batch of URLs using the batch-link parser; accepts the same options as `add` |
-| `cascade list` / `cascade status` | Print queue state as JSON; exits non-zero if no instance is running |
-| `cascade pause <id>` / `resume <id>` / `remove <id> [--delete-file]` | Control one download; `remove` without `--delete-file` leaves the file on disk |
-| `cascade open <id>` / `extract <id>` / `verify <id>` | Open the file, extract a completed archive (with libarchive), or verify its checksum |
-| `cascade pause-all` / `resume-all` / `open-folder` | Queue-wide actions used by the launcher; pausing also pauses seeding torrents |
-| `cascade --new-download` | Show the app and open the New Download dialog |
-| `cascade [--background] [url...]` | Main entry: launch the app, or open positional URLs, magnet links or `.torrent` files from the launcher (`%U`) in the standalone download popup without showing the main window (`--show` applies only to `add`/`batch` and to showing the app without links) |
+| `cascade add [--paused\|--no-start] [--dir DIR] [--connections N] [--show] [--json] <url\|magnet\|file.torrent...>` | Queue downloads directly in the background |
+| `cascade batch [options] <url...>` | Queue URLs using the batch pattern parser |
+| `cascade list` / `cascade status` | Print queue state as JSON |
+| `cascade pause\|resume\|remove\|open\|extract\|verify <id>` | Control one download (`remove --delete-file` deletes from disk) |
+| `cascade pause-all` / `resume-all` / `open-folder` | Queue-wide actions (also exposed as launcher actions) |
+| `cascade --new-download` / `--background` | Open the New Download dialog / start hidden |
 
-`--json` is accepted for script compatibility; commands that return results
-print JSON objects. `install.sh` rewrites the installed desktop entry's
-`Exec` lines (including launcher actions) to the absolute binary path. It
-leaves the path unquoted when it is safe (for example
-`/home/you/.local/bin/cascade`) and applies desktop-entry quoting only when it
-contains spaces or other reserved characters; a safe unquoted path is what
-lets `xdg-open` locate `cascade` directly instead of falling back to
-`$BROWSER` or Firefox. See `share/man/cascade.1` for the full command
-reference, files and environment variables.
+Run `man cascade` or `cascade --help` for the full reference.
 
-Autostart is opt-in and off by default. `./install.sh --autostart` writes
-`$XDG_CONFIG_HOME/autostart/cascade.desktop` (usually
-`~/.config/autostart/cascade.desktop`) with an absolute
-`Exec=<PREFIX>/bin/cascade --background` (quoted only when the path needs it);
-`./install.sh --no-autostart` or deleting that file disables it.
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
 
-### Permissions and security notes
+| Key | Action | Key | Action |
+|---|---|---|---|
+| `N` | New download | `Space` | Pause / resume selected |
+| `B` | Batch links | `Enter` | Open selected file |
+| `G` | Site grabber | `Delete` | Remove from list |
+| `/` | Search | `↑` `↓` / `Home` `End` / `PgUp` `PgDn` | Navigate list |
+| `,` | Settings (`1`–`6` switch tabs) | `Ctrl+Shift+P` / `Ctrl+Shift+R` | Pause / resume queue |
+| `?` | Shortcuts & help | `Ctrl+O` | Open download folder |
+| `Esc` | Clear focus / selection | `Ctrl+Q` | Quit |
 
-- Cascade runs entirely as the current user. It has no daemon, no privileged
-  helper, no accounts and no telemetry.
-- The browser bridge listens only on `127.0.0.1` (the loopback interface) and
-  requires a random bearer token. The port and token are kept in
-  `~/.local/share/cascade/ipc.json` with owner-only permissions; do not expose
-  or share `CASCADE_DATA_DIR`.
-- Native messaging manifests allow only the Cascade Chromium extension ID
-  and the Firefox ID `cascade@cascade.local`. `install.sh` writes manifests
-  for known Chromium-family browsers plus discovered profiles and existing
-  Firefox profiles; *Settings → Browser → Repair* rewrites them on demand.
-- Settings (`~/.config/cascade/settings.json`), history and captured cookies
-  (`~/.local/share/cascade/cascade.db`) are private per-user files. They stay
-  on disk after `--uninstall` unless `--uninstall --purge` is used.
-- Downloads are written to the configured download folder (normally
-  `~/Downloads`); uninstalling or purging never deletes downloads, and purge
-  skips any data/config folder that contains the configured download folder.
+</details>
 
-## Packaging
+## Architecture & Security
 
-Packaging assets live alongside the app sources:
+- **Single native process:** C++17 + compiled Qt Quick UI with one `libcurl` network thread (plus an optional `libtorrent` thread). No embedded browser, daemon, or privileged helper.
+- **Direct offset writes:** Segments write straight into one `.cascadepart` file, then `fsync` and rename on completion.
+- **Private local IPC:** The browser bridge binds only to `127.0.0.1` with a random bearer token stored in owner-only `~/.local/share/cascade/ipc.json`. Native messaging manifests allow only Cascade's Chromium ID and `cascade@cascade.local`.
+- **Your data stays yours:** Settings (`~/.config/cascade/settings.json`), SQLite history/cookies (`~/.local/share/cascade/cascade.db`), and torrent state (`~/.local/share/cascade/torrents/`) are per-user. Uninstalling or purging never deletes downloaded files.
 
-- `share/cascade.desktop` — launcher entry and actions.
-- `share/dev.cascade.Cascade.metainfo.xml` — AppStream metadata (`CC0-1.0`
-  metadata, MIT project license).
-- `share/man/cascade.1` — man page (`man cascade`).
-- `share/completions/cascade.{bash,zsh,fish}` — shell completions.
-- `packaging/arch/PKGBUILD` — Arch/Omarchy package recipe.
-- `packaging/README.md` — install paths, CMake rules, PKGBUILD walkthrough and
-  validation commands.
+<details>
+<summary><b>Repository layout</b></summary>
 
-The Arch recipe expects a local release archive named
-`cascade-1.0.0.tar.gz` with a top-level `cascade-1.0.0/` directory until a
-tagged upstream release tarball URL exists; see `packaging/README.md` for the
-`git archive` command, checksum step and `makepkg -si` instructions. The
-package installs the browser extension under `/usr/share/cascade/extension`
-when built with npm, including the signed Firefox XPI; *Load unpacked* from that
-folder for Chromium or open the signed XPI for Firefox. `install.sh` remains
-the option that writes native messaging manifests and installs the browser
-extensions into your home directory.
-
-## Keys
-
-| Key | Action |
-|---|---|
-| `N` | New download (auto-detects video pages) |
-| `B` | Batch links |
-| `G` | Site grabber |
-| `/` | Search |
-| `Space` | Pause or resume the selected download |
-| `Enter` | Open the selected file |
-| `Delete` | Remove from the list |
-| `↑` `↓` | Move through the list |
-| `Home` / `End` | First or last download |
-| `PageUp` / `PageDown` | Move a page in the list |
-| `Ctrl+Shift+P` / `Ctrl+Shift+R` | Pause or resume the queue |
-| `Ctrl+O` | Open download folder |
-| `Tab` | Move focus between controls |
-| `,` | Settings |
-| `?` | Shortcuts and help |
-| `Ctrl+Q` | Quit |
-
-## How it is built
-
-```
-src/downloadengine.*     libcurl multi loop: probe, segments, retries, writes
-src/torrentengine.*      libtorrent session on its own thread (optional build)
-src/backend.*            queue, SQLite history, settings, IPC, grabber, videos
-src/extractor.*          archive extraction (libarchive when available)
-src/ipcserver.*          loopback HTTP for the native host (token protected)
-src/nativehost.cpp       the browser's stdio native messaging host
-src/portalfilepicker.*   folder and .torrent chooser through xdg-desktop-portal
-src/tray.*               system tray icon and menu (StatusNotifierItem)
-src/Main.qml             the window; the rest of src/*.qml are its parts
-extension/               MV3 extension for Chromium and Firefox
-share/                   desktop entry, AppStream metadata, man page, completions
+```text
+src/downloadengine.*     libcurl multi loop (probe, segments, retries, writes)
+src/torrentengine.*      optional libtorrent session thread
+src/backend.*            queue, SQLite history, settings, IPC, grabber, video
+src/extractor.*          optional libarchive extraction
+src/ipcserver.*          token-protected loopback HTTP bridge
+src/nativehost.cpp       browser stdio native messaging host
+src/portalfilepicker.*   xdg-desktop-portal folder and .torrent picker
+src/tray.*               StatusNotifierItem tray icon and menu
+src/*.qml                Qt Quick interface
+extension/               MV3 extension source (Chromium & Firefox) + signed XPI
+share/                   desktop entry, icon, AppStream metadata, man page, completions
 packaging/               Arch PKGBUILD and packaging notes
 ```
 
-Downloads are written straight to their final offsets in one part file, then
-`fsync`ed and renamed. The database keeps the queue and history; the engine
-checkpoints segment positions every 1.5 seconds, so an interrupted download
-picks up where it stopped instead of starting again.
+</details>
 
-The application is a single C++ process with one network thread (plus a
-dedicated libtorrent thread when built with torrent support). The UI is
-compiled QML; there is no embedded browser and no JavaScript runtime doing the
-work. Torrent metadata, .fastresume files and resolved .torrent copies live
-only in the private data directory (`$XDG_DATA_HOME/cascade/torrents/`) with
-owner-only permissions; downloaded files stay in the chosen download folder.
+## Credits & License
 
-## Credits
+Browser extension adapted from [Prism](https://github.com/FortoGraphy/prism-download-manager) (MIT). Application scaffold and theme/translation helpers follow the Omarchy app templates by David Heinemeier Hansson (MIT).
 
-The browser extension is adapted from [Prism](https://github.com/FortoGraphy/prism-download-manager)
-(MIT), keeping its protocol and capture logic. The application scaffold and
-theme/translation helpers follow the Omarchy app templates by David Heinemeier
-Hansson (MIT). Cascade itself is MIT licensed.
+Released under the [MIT License](./LICENSE).
