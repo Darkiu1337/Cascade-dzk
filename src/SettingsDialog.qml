@@ -209,15 +209,15 @@ AppDialog {
                         spacing: 6
                         AppButton {
                             Layout.fillWidth: true
-                            text: qsTr("Follow Omarchy")
-                            primary: backend.themeMode === "omarchy"
-                            onClicked: backend.themeMode = "omarchy"
+                            text: qsTr("Cascade Crimson")
+                            primary: backend.themeMode === "cascade"
+                            onClicked: backend.themeMode = "cascade"
                         }
                         AppButton {
                             Layout.fillWidth: true
-                            text: qsTr("Cascade Midnight")
-                            primary: backend.themeMode === "cascade"
-                            onClicked: backend.themeMode = "cascade"
+                            text: qsTr("Follow Omarchy")
+                            primary: backend.themeMode === "omarchy"
+                            onClicked: backend.themeMode = "omarchy"
                         }
                     }
                 }

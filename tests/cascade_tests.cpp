@@ -508,9 +508,12 @@ private slots:
         QCOMPARE(theme.mode(), QString("omarchy"));
         theme.setMode("cascade");
         QCOMPARE(theme.mode(), QString("cascade"));
-        QCOMPARE(theme.accent(), QColor("#38BDF8"));
+        QCOMPARE(theme.accent(), QColor("#C8323C"));
+        QCOMPARE(theme.accentSecondary(), QColor("#D46238"));
+        QCOMPARE(theme.background(), QColor("#070707"));
+        QCOMPARE(theme.accentForeground(), QColor("#FFFFFF"));
         QVERIFY(!theme.light());
-        QVERIFY(theme.radius() >= 8);
+        QCOMPARE(theme.radius(), 5);
     }
 
     void themeFallsBack() {

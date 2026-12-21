@@ -71,7 +71,13 @@ Item {
             name: control.iconName
             size: control.small ? 13 : 15
             color: {
-                if (control.danger) return "#ffffff"
+                if (control.danger) {
+                    const c = theme.danger
+                    const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
+                              + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
+                              + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
+                    return lum > 0.179 ? "#050505" : "#ffffff"
+                }
                 if (control.primary) return theme.accentForeground
                 if (control.ghost) return hover.hovered ? theme.foreground : theme.muted
                 return theme.foreground
@@ -82,7 +88,13 @@ Item {
             visible: control.text !== ""
             text: control.text
             color: {
-                if (control.danger) return "#ffffff"
+                if (control.danger) {
+                    const c = theme.danger
+                    const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
+                              + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
+                              + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
+                    return lum > 0.179 ? "#050505" : "#ffffff"
+                }
                 if (control.primary) return theme.accentForeground
                 if (control.ghost) return hover.hovered ? theme.foreground : theme.muted
                 return theme.foreground

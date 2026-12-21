@@ -9,9 +9,9 @@
 #include <QTimer>
 #include <QVariantMap>
 
-// Follows the Omarchy theme live (palette, light/dark, Hyprland rounding, and
-// shell base-size) with a full semantic surface hierarchy, plus an optional
-// Cascade Midnight signature palette inspired by cascade.svg.
+// Manages Cascade Crimson's Near-OLED black & signal-red default theme with
+// optional live Omarchy theme tracking (palette, light/dark, Hyprland rounding,
+// and shell base-size).
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString mode READ mode WRITE setMode NOTIFY changed)

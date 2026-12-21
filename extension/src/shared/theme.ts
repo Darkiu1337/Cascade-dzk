@@ -1,4 +1,4 @@
-/** Live theme tokens synced from the Cascade desktop app (Omarchy or Cascade Midnight). */
+/** Live theme tokens synced from the Cascade desktop app (Cascade Crimson or Omarchy). */
 export interface ThemePalette {
   light: boolean;
   bg: string;
@@ -40,17 +40,17 @@ export function normalizeTheme(raw: unknown): ThemePalette | undefined {
     surface,
     surfaceRaised: hex(r.surfaceRaised) ?? surface,
     surfaceHover: hex(r.surfaceHover) ?? hex(r.surfaceRaised) ?? surface,
-    border: hex(r.border) ?? '#38383c',
-    borderStrong: hex(r.borderStrong) ?? hex(r.border) ?? '#525256',
+    border: hex(r.border) ?? '#242424',
+    borderStrong: hex(r.borderStrong) ?? hex(r.border) ?? '#363636',
     text,
     muted: hex(r.muted) ?? text,
     accent,
     accentHover: hex(r.accentHover) ?? accent,
-    accentText: hex(r.accentText) ?? '#000000',
+    accentText: hex(r.accentText) ?? '#ffffff',
     accentSecondary: hex(r.accentSecondary) ?? accent,
     ok: hex(r.ok) ?? accent,
     warn: hex(r.warn) ?? accent,
-    bad: hex(r.bad) ?? '#f43f5e',
+    bad: hex(r.bad) ?? '#c8323c',
   };
 }
 

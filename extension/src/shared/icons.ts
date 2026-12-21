@@ -2,14 +2,14 @@
 
 let gradSeq = 0;
 
-/** The Cascade mark: a luminous droplet with three segmented flow bars. */
+/** The Cascade mark: a luminous signal-red droplet with three segmented flow bars. */
 export function cascadeMark(size = 18): string {
   const g = `cascade-g${++gradSeq}`;
   return `<svg class="cascade-mark" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
 <defs><linearGradient id="${g}" x1="5" y1="3" x2="19" y2="21" gradientUnits="userSpaceOnUse">
-<stop offset="0" stop-color="#5eead4"/><stop offset=".48" stop-color="#38bdf8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+<stop offset="0" stop-color="#d46238"/><stop offset=".48" stop-color="#c8323c"/><stop offset="1" stop-color="#9e222b"/></linearGradient></defs>
 <path d="M12 2.5c3.4 4.2 6.2 7.8 6.2 11.2a6.2 6.2 0 0 1-12.4 0C5.8 10.3 8.6 6.7 12 2.5Z" fill="url(#${g})"/>
-<path d="M8.6 13.4h6.8M9.9 15.9h4.2M11.2 18.4h1.6" stroke="#0b0d14" stroke-width="1.5" stroke-linecap="round" opacity=".88"/>
+<path d="M8.6 13.4h6.8M9.9 15.9h4.2M11.2 18.4h1.6" stroke="#050505" stroke-width="1.5" stroke-linecap="round" opacity=".9"/>
 </svg>`;
 }
 

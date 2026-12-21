@@ -26,31 +26,31 @@ const QHash<QString, QColor> &fallbackColors() {
     return colors;
 }
 
-// Cascade Midnight signature palette derived directly from cascade.svg:
-// deep obsidian-indigo surfaces with luminous sky-cyan (#38BDF8) and
-// amethyst violet (#A78BFA) accents.
+// Cascade Crimson signature palette:
+// near-OLED neutral black surfaces with refined scarlet (#C8323C)
+// and muted ember (#D46238) secondary accents.
 const QHash<QString, QColor> &cascadePalette() {
     static const QHash<QString, QColor> colors{
-        {"accent", QColor("#38BDF8")},
-        {"accent_hover", QColor("#56CCF9")},
-        {"accent_secondary", QColor("#A78BFA")},
-        {"background", QColor("#0B0D14")},
-        {"sidebar", QColor("#10131E")},
-        {"surface", QColor("#151927")},
-        {"surface_raised", QColor("#1C2133")},
-        {"surface_hover", QColor("#252C42")},
-        {"border", QColor("#28304A")},
-        {"border_strong", QColor("#394466")},
-        {"foreground", QColor("#EEF2FF")},
-        {"selection", QColor("#232C47")},
-        {"muted", QColor("#8F98B8")},
-        {"red", QColor("#F43F5E")},
-        {"green", QColor("#34D399")},
-        {"yellow", QColor("#FBBF24")},
-        {"orange", QColor("#FB923C")},
-        {"blue", QColor("#60A5FA")},
-        {"magenta", QColor("#A78BFA")},
-        {"cyan", QColor("#5EEAD4")},
+        {"accent", QColor("#C8323C")},
+        {"accent_hover", QColor("#DB4650")},
+        {"accent_secondary", QColor("#D46238")},
+        {"background", QColor("#070707")},
+        {"sidebar", QColor("#030303")},
+        {"surface", QColor("#0E0E0E")},
+        {"surface_raised", QColor("#151515")},
+        {"surface_hover", QColor("#1E1E1E")},
+        {"border", QColor("#242424")},
+        {"border_strong", QColor("#363636")},
+        {"foreground", QColor("#FAFAFA")},
+        {"selection", QColor("#1E1E1E")},
+        {"muted", QColor("#8E8E8E")},
+        {"red", QColor("#C8323C")},
+        {"green", QColor("#00E676")},
+        {"yellow", QColor("#FFD600")},
+        {"orange", QColor("#FF6D00")},
+        {"blue", QColor("#2979FF")},
+        {"magenta", QColor("#D500F9")},
+        {"cyan", QColor("#00E5FF")},
     };
     return colors;
 }
@@ -119,6 +119,7 @@ QString Theme::resolvePreferredMonoFont() {
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
     : QObject(parent),
+      m_mode(directory.isEmpty() ? QStringLiteral("cascade") : QStringLiteral("omarchy")),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory),
       m_uiFont(resolvePreferredUiFont()),
       m_monoFont(resolvePreferredMonoFont()) {
@@ -188,7 +189,7 @@ Theme::~Theme() {
 }
 
 void Theme::setMode(const QString &mode) {
-    const QString norm = (mode == QStringLiteral("cascade")) ? QStringLiteral("cascade") : QStringLiteral("omarchy");
+    const QString norm = (mode == QStringLiteral("omarchy")) ? QStringLiteral("omarchy") : QStringLiteral("cascade");
     if (norm == m_mode)
         return;
     m_mode = norm;
@@ -291,17 +292,17 @@ void Theme::rebuildCache() {
         m_surfaceHover = p.value("surface_hover");
         m_border = p.value("border");
         m_borderStrong = p.value("border_strong");
-        m_scrim = QColor(5, 7, 14, 175);
+        m_scrim = QColor(0, 0, 0, 200);
         m_foreground = p.value("foreground");
         m_muted = p.value("muted");
         m_success = p.value("green");
         m_warning = p.value("yellow");
         m_danger = p.value("red");
-        m_dangerHover = QColor("#FB7185");
-        m_accentForeground = QColor("#06131C");
-        m_effectiveRadius = m_radius > 0 ? m_radius : 8;
-        m_radiusSm = std::min(6, m_effectiveRadius);
-        m_radiusLg = std::min(12, std::max(m_effectiveRadius, 8));
+        m_dangerHover = QColor("#DB4650");
+        m_accentForeground = QColor("#FFFFFF");
+        m_effectiveRadius = 5;
+        m_radiusSm = 4;
+        m_radiusLg = 6;
         m_colorsMap.clear();
         for (auto it = p.begin(); it != p.end(); ++it)
             m_colorsMap.insert(it.key(), it.value());

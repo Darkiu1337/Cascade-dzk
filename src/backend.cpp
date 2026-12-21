@@ -184,7 +184,7 @@ QVariantMap defaultSettings() {
     settings.insert(QStringLiteral("scheduleEnabled"), false);
     settings.insert(QStringLiteral("scheduleStart"), QStringLiteral("22:00"));
     settings.insert(QStringLiteral("scheduleStop"), QStringLiteral("06:00"));
-    settings.insert(QStringLiteral("themeMode"), QStringLiteral("omarchy"));
+    settings.insert(QStringLiteral("themeMode"), QStringLiteral("cascade"));
     settings.insert(QStringLiteral("organizeByCategory"), false);
     settings.insert(QStringLiteral("duplicateAction"), QStringLiteral("ask"));
     settings.insert(QStringLiteral("maxRetries"), 12);
@@ -2187,12 +2187,12 @@ QVariantMap Backend::categoryCounts() const {
 }
 
 QString Backend::themeMode() const {
-    const QString mode = m_settings.value(QStringLiteral("themeMode"), QStringLiteral("omarchy")).toString();
-    return mode == QStringLiteral("cascade") ? QStringLiteral("cascade") : QStringLiteral("omarchy");
+    const QString mode = m_settings.value(QStringLiteral("themeMode"), QStringLiteral("cascade")).toString();
+    return mode == QStringLiteral("omarchy") ? QStringLiteral("omarchy") : QStringLiteral("cascade");
 }
 
 void Backend::setThemeMode(const QString &mode) {
-    const QString norm = mode == QStringLiteral("cascade") ? QStringLiteral("cascade") : QStringLiteral("omarchy");
+    const QString norm = mode == QStringLiteral("omarchy") ? QStringLiteral("omarchy") : QStringLiteral("cascade");
     if (themeMode() == norm)
         return;
     setSetting(QStringLiteral("themeMode"), norm);
