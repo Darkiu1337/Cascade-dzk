@@ -62,6 +62,7 @@ Item {
     property bool itFilesSelectable: false
     property bool itRemoving: false
     property var itTorrentFiles: []
+    property int itTorrentFilesVersion: -1
     property var itTorrentFileProgress: []
     property string fileSelectionError: ""
     property int selectionSyncTick: 0
@@ -196,12 +197,23 @@ Item {
         if (itFilesSelectable !== vFilesSelectable) itFilesSelectable = vFilesSelectable
         const vRemoving = Boolean(it.removing)
         if (itRemoving !== vRemoving) itRemoving = vRemoving
+        const vTorrentFilesVersion = it.torrentFilesVersion !== undefined ? it.torrentFilesVersion : -1
         const vTorrentFiles = it.torrentFiles || emptyList
-        if (!sameTorrentFiles(itTorrentFiles, vTorrentFiles)) itTorrentFiles = vTorrentFiles
-        const vFileProgress = []
-        for (let i = 0; i < vTorrentFiles.length; ++i)
-            vFileProgress.push(vTorrentFiles[i] && vTorrentFiles[i].progress !== undefined
-                               ? vTorrentFiles[i].progress : 0)
+        if (vTorrentFilesVersion >= 0) {
+            if (itTorrentFilesVersion !== vTorrentFilesVersion || itTorrentFiles.length !== vTorrentFiles.length) {
+                itTorrentFilesVersion = vTorrentFilesVersion
+                itTorrentFiles = vTorrentFiles
+            }
+        } else if (!sameTorrentFiles(itTorrentFiles, vTorrentFiles)) {
+            itTorrentFiles = vTorrentFiles
+        }
+        let vFileProgress = it.torrentFileProgress
+        if (!vFileProgress) {
+            vFileProgress = []
+            for (let i = 0; i < vTorrentFiles.length; ++i)
+                vFileProgress.push(vTorrentFiles[i] && vTorrentFiles[i].progress !== undefined
+                                   ? vTorrentFiles[i].progress : 0)
+        }
         if (!sameNumbers(itTorrentFileProgress, vFileProgress)) itTorrentFileProgress = vFileProgress
     }
     onItemChanged: syncItem()

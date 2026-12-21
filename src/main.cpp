@@ -211,7 +211,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("cascade");
     app.setApplicationDisplayName("Cascade");
     app.setOrganizationName("Cascade");
-    app.setApplicationVersion("1.1.0");
+    app.setApplicationVersion("1.1.1");
 
     if (version) {
         QTextStream(stdout) << "Cascade " << app.applicationVersion() << "\n";

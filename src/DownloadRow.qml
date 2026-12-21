@@ -37,7 +37,6 @@ Item {
     required property string torrentTracker
     required property bool torrentMetadataAvailable
     required property bool torrentPayloadComplete
-    required property var torrentFiles
     required property bool removing
 
     signal removeRequested(string id)

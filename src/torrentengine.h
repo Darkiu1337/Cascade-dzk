@@ -58,6 +58,7 @@ public slots:
     void discardTorrent(const QString &id);
     void setFileSelection(const QString &id, const QVariantList &selectedIndices);
     void setSpeedLimit(const QString &id, qint64 bytesPerSecond);
+    void setSelectedId(const QString &id);
     void stopSeeding(const QString &id);
     void changeListenPort(int port, int requestId);
     void saveAll();
@@ -80,8 +81,11 @@ signals:
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
-    void addTorrentInternal(const TorrentTask &task, bool startPaused);
+    void addTorrentInternal(const TorrentTask &task, bool startPaused, bool skipPathValidation = false);
     void saveResume(const QString &id);
+    void drainAlerts();
+    void onStatsTick();
+    void scheduleTimer();
     void completeTask(const QString &id);
     void applyFlagsToTasks();
 };

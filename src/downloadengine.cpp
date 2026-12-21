@@ -13,6 +13,7 @@
 #include <QStorageInfo>
 #include <QTemporaryFile>
 #include <QUrl>
+#include <QtConcurrent/QtConcurrent>
 #include <QtMath>
 
 #include <curl/curl.h>
@@ -102,14 +103,33 @@ DownloadEngine::DownloadEngine(QObject *parent) : QObject(parent) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     m_multi = curl_multi_init();
     curl_multi_setopt(m_multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 64L);
+    curl_multi_setopt(m_multi, CURLMOPT_SOCKETFUNCTION, &DownloadEngine::socketTrampoline);
+    curl_multi_setopt(m_multi, CURLMOPT_SOCKETDATA, this);
+    curl_multi_setopt(m_multi, CURLMOPT_TIMERFUNCTION, &DownloadEngine::timerTrampoline);
+    curl_multi_setopt(m_multi, CURLMOPT_TIMERDATA, this);
+
     m_timer = new QTimer(this);
-    m_timer->setInterval(12);
-    m_timer->setTimerType(Qt::PreciseTimer);
+    m_timer->setInterval(static_cast<int>(kProgressMs));
+    m_timer->setTimerType(Qt::CoarseTimer);
     connect(m_timer, &QTimer::timeout, this, &DownloadEngine::tick);
+
+    m_limitTimer = new QTimer(this);
+    m_limitTimer->setInterval(12);
+    m_limitTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_limitTimer, &QTimer::timeout, this, &DownloadEngine::onLimitTick);
+
+    m_curlTimer = new QTimer(this);
+    m_curlTimer->setSingleShot(true);
+    connect(m_curlTimer, &QTimer::timeout, this, &DownloadEngine::onCurlTimeout);
+
+    m_retryTimer = new QTimer(this);
+    m_retryTimer->setSingleShot(true);
+    connect(m_retryTimer, &QTimer::timeout, this, &DownloadEngine::tick);
 }
 
 DownloadEngine::~DownloadEngine() {
     shutdown();
+    clearSockets();
     if (m_multi)
         curl_multi_cleanup(m_multi);
 }
@@ -128,6 +148,158 @@ bool DownloadEngine::hasActiveWork() const {
             return true;
     }
     return false;
+}
+
+bool DownloadEngine::hasLimitPaused() const {
+    for (const Job *job : m_jobs) {
+        if (!job || job->paused || job->canceled)
+            continue;
+        for (const Limb *limb : job->limbs) {
+            if (limb->limitPaused)
+                return true;
+        }
+    }
+    return false;
+}
+
+qint64 DownloadEngine::nextRetryDelayMs() const {
+    const qint64 moment = now();
+    qint64 soonest = -1;
+    for (const Job *job : m_jobs) {
+        if (!job || job->paused || job->canceled || job->retryAt <= moment)
+            continue;
+        const qint64 delay = job->retryAt - moment;
+        if (soonest < 0 || delay < soonest)
+            soonest = delay;
+    }
+    return soonest;
+}
+
+void DownloadEngine::scheduleHousekeeping() {
+    if (!hasActiveWork()) {
+        m_timer->stop();
+        m_limitTimer->stop();
+        m_retryTimer->stop();
+        return;
+    }
+    if (!m_timer->isActive())
+        m_timer->start();
+    if (hasLimitPaused()) {
+        if (!m_limitTimer->isActive())
+            m_limitTimer->start();
+    } else {
+        m_limitTimer->stop();
+    }
+    const qint64 retryDelay = nextRetryDelayMs();
+    if (retryDelay >= 0) {
+        m_retryTimer->start(static_cast<int>(qMin<qint64>(retryDelay, 60000)));
+    } else {
+        m_retryTimer->stop();
+    }
+}
+
+void DownloadEngine::clearSockets() {
+    for (SocketWatch *watch : m_sockets) {
+        if (watch->read) {
+            watch->read->setEnabled(false);
+            watch->read->deleteLater();
+        }
+        if (watch->write) {
+            watch->write->setEnabled(false);
+            watch->write->deleteLater();
+        }
+        delete watch;
+    }
+    m_sockets.clear();
+}
+
+int DownloadEngine::socketTrampoline(CURL *easy, curl_socket_t sock, int what, void *user, void *socketp) {
+    Q_UNUSED(easy);
+    Q_UNUSED(socketp);
+    auto *engine = static_cast<DownloadEngine *>(user);
+    if (!engine)
+        return 0;
+    engine->updateSocket(sock, what);
+    return 0;
+}
+
+int DownloadEngine::timerTrampoline(CURLM *multi, long timeoutMs, void *user) {
+    Q_UNUSED(multi);
+    auto *engine = static_cast<DownloadEngine *>(user);
+    if (!engine || !engine->m_curlTimer)
+        return 0;
+    if (timeoutMs < 0)
+        engine->m_curlTimer->stop();
+    else
+        engine->m_curlTimer->start(static_cast<int>(qMax<long>(0, timeoutMs)));
+    return 0;
+}
+
+void DownloadEngine::updateSocket(curl_socket_t sock, int what) {
+    if (what == CURL_POLL_REMOVE) {
+        SocketWatch *watch = m_sockets.take(sock);
+        if (watch) {
+            if (watch->read) {
+                watch->read->setEnabled(false);
+                watch->read->deleteLater();
+            }
+            if (watch->write) {
+                watch->write->setEnabled(false);
+                watch->write->deleteLater();
+            }
+            delete watch;
+        }
+        return;
+    }
+    SocketWatch *watch = m_sockets.value(sock);
+    if (!watch) {
+        watch = new SocketWatch;
+        watch->read = new QSocketNotifier(static_cast<qintptr>(sock), QSocketNotifier::Read, this);
+        watch->read->setEnabled(false);
+        connect(watch->read, &QSocketNotifier::activated, this, [this, sock] {
+            onSocketActivated(static_cast<int>(sock), CURL_CSELECT_IN);
+        });
+        watch->write = new QSocketNotifier(static_cast<qintptr>(sock), QSocketNotifier::Write, this);
+        watch->write->setEnabled(false);
+        connect(watch->write, &QSocketNotifier::activated, this, [this, sock] {
+            onSocketActivated(static_cast<int>(sock), CURL_CSELECT_OUT);
+        });
+        m_sockets.insert(sock, watch);
+    }
+    watch->read->setEnabled(what == CURL_POLL_IN || what == CURL_POLL_INOUT);
+    watch->write->setEnabled(what == CURL_POLL_OUT || what == CURL_POLL_INOUT);
+}
+
+void DownloadEngine::onSocketActivated(int fd, int evBitmask) {
+    if (!m_multi)
+        return;
+    refillLimitBuckets();
+    int running = 0;
+    curl_multi_socket_action(m_multi, static_cast<curl_socket_t>(fd), evBitmask, &running);
+    handleMessages();
+    scheduleHousekeeping();
+}
+
+void DownloadEngine::onCurlTimeout() {
+    if (!m_multi)
+        return;
+    refillLimitBuckets();
+    int running = 0;
+    curl_multi_socket_action(m_multi, CURL_SOCKET_TIMEOUT, 0, &running);
+    handleMessages();
+    scheduleHousekeeping();
+}
+
+void DownloadEngine::onLimitTick() {
+    if (!m_multi)
+        return;
+    refillLimitBuckets();
+    resumeLimitPaused();
+    int running = 0;
+    curl_multi_socket_action(m_multi, CURL_SOCKET_TIMEOUT, 0, &running);
+    handleMessages();
+    if (!hasLimitPaused())
+        m_limitTimer->stop();
 }
 
 QString DownloadEngine::cookiesForUrl(const Job *job, const QString &targetUrl) const {
@@ -174,8 +346,7 @@ void DownloadEngine::enqueue(const DownloadSpec &spec) {
     job->lastFsync = job->lastTick;
     m_jobs.insert(spec.id, job);
     startJob(job);
-    if (!m_timer->isActive())
-        m_timer->start();
+    scheduleHousekeeping();
 }
 
 void DownloadEngine::resume(const DownloadSpec &spec) {
@@ -200,8 +371,7 @@ void DownloadEngine::resume(const DownloadSpec &spec) {
             job->process->deleteLater();
             job->process = nullptr;
             startVideo(job);
-            if (!m_timer->isActive())
-                m_timer->start();
+            scheduleHousekeeping();
             return;
         }
 #ifdef Q_OS_UNIX
@@ -211,13 +381,11 @@ void DownloadEngine::resume(const DownloadSpec &spec) {
 #endif
         job->state = QStringLiteral("downloading");
         emit stateChanged(job->spec.id, job->state, {});
-        if (!m_timer->isActive())
-            m_timer->start();
+        scheduleHousekeeping();
         return;
     }
     startProbe(job, !job->disableRanges);
-    if (!m_timer->isActive())
-        m_timer->start();
+    scheduleHousekeeping();
 }
 
 void DownloadEngine::pause(const QString &id) {
@@ -249,8 +417,7 @@ void DownloadEngine::pause(const QString &id) {
     }
     emitProgress(job);
     emit stateChanged(id, job->state, {});
-    if (!hasActiveWork())
-        m_timer->stop();
+    scheduleHousekeeping();
 }
 
 void DownloadEngine::cancel(const QString &id, bool removeFiles) {
@@ -331,8 +498,20 @@ void DownloadEngine::setGlobalSpeedLimit(qint64 bytesPerSecond) {
     resumeLimitPaused();
 }
 
+void DownloadEngine::setSelectedId(const QString &id) {
+    if (m_selectedId == id)
+        return;
+    m_selectedId = id;
+    Job *job = m_jobs.value(id);
+    if (job && !job->paused && !job->canceled && !job->segments.isEmpty())
+        emitSegments(job);
+}
+
 void DownloadEngine::shutdown() {
     m_timer->stop();
+    m_limitTimer->stop();
+    m_curlTimer->stop();
+    m_retryTimer->stop();
     for (Job *job : QList<Job *>(m_jobs.values())) {
         if (job->process) {
             // See cancel(): no handler may delete the job while we still use it.
@@ -371,6 +550,7 @@ void DownloadEngine::shutdown() {
     }
     m_jobs.clear();
     m_limbs.clear();
+    clearSockets();
 }
 
 // ---------------------------------------------------------------------------
@@ -1170,6 +1350,8 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
     // the same buffer after curl_easy_pause(CURLPAUSE_CONT), so nothing is lost.
     if (!takeLimitBudget(job, static_cast<qint64>(bytes))) {
         limb->limitPaused = true;
+        if (m_limitTimer && !m_limitTimer->isActive())
+            m_limitTimer->start();
         return CURL_WRITEFUNC_PAUSE;
     }
     limb->bytes += static_cast<qint64>(bytes);
@@ -1186,6 +1368,31 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
         job->error = tr("The destination file was closed.");
         return 0;
     }
+#ifdef Q_OS_UNIX
+    const int fd = job->file.handle();
+    if (fd < 0) {
+        job->error = tr("The destination file was closed.");
+        return 0;
+    }
+    size_t writtenTotal = 0;
+    while (writtenTotal < take) {
+        const ssize_t n = ::pwrite(fd, data + writtenTotal, take - writtenTotal,
+                                   static_cast<off_t>(segment.pos + static_cast<qint64>(writtenTotal)));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            job->error = tr("Could not write to the destination file: %1")
+                             .arg(QString::fromLocal8Bit(std::strerror(errno)));
+            return 0;
+        }
+        if (n == 0) {
+            job->error = tr("Could not write to the destination file.");
+            return 0;
+        }
+        writtenTotal += static_cast<size_t>(n);
+    }
+    const qint64 wrote = static_cast<qint64>(writtenTotal);
+#else
     if (job->filePos != segment.pos) {
         if (!job->file.seek(segment.pos)) {
             job->filePos = -1;
@@ -1200,9 +1407,10 @@ size_t DownloadEngine::writeCallback(char *data, size_t size, size_t count, Limb
         job->error = tr("Could not write to the destination file: %1").arg(job->file.errorString());
         return 0;
     }
+    job->filePos += wrote;
+#endif
     segment.pos += wrote;
     job->received += wrote;
-    job->filePos += wrote;
     job->fsyncPending = true;
     if (take < bytes) {
         limb->trimmed = true;
@@ -1352,7 +1560,11 @@ bool DownloadEngine::prepareFile(Job *job, bool resume) {
         job->segments.clear();
     }
     job->file.setFileName(job->partPath);
+#ifdef Q_OS_UNIX
+    if (!job->file.open(QIODevice::ReadWrite | QIODevice::Unbuffered)) {
+#else
     if (!job->file.open(QIODevice::ReadWrite)) {
+#endif
         job->error = tr("Could not open %1 for writing: %2")
                          .arg(job->partPath, job->file.errorString());
         return false;
@@ -1449,15 +1661,15 @@ void DownloadEngine::resumeLimitPaused() {
     }
 }
 
-void DownloadEngine::emitProgress(Job *job) {
+void DownloadEngine::emitSegments(Job *job) {
+    if (!job || job->spec.id != m_selectedId)
+        return;
     int active = 0;
     for (const Limb *limb : job->limbs)
         if (!limb->probe)
             ++active;
-    const qint64 eta = (job->size > 0 && job->speed > 1.0)
-                           ? static_cast<qint64>((job->size - job->received) / job->speed)
-                           : -1;
     QVariantList ranges;
+    ranges.reserve(job->segments.size());
     for (const Segment &segment : job->segments) {
         QVariantMap map;
         map.insert(QStringLiteral("start"), segment.start);
@@ -1466,8 +1678,21 @@ void DownloadEngine::emitProgress(Job *job) {
         map.insert(QStringLiteral("done"), segment.done);
         ranges.append(map);
     }
-    // Send segments first so the backend can build one detail snapshot per tick.
     emit segments(job->spec.id, ranges, active);
+}
+
+void DownloadEngine::emitProgress(Job *job) {
+    int active = 0;
+    for (const Limb *limb : job->limbs)
+        if (!limb->probe)
+            ++active;
+    const qint64 eta = (job->size > 0 && job->speed > 1.0)
+                           ? static_cast<qint64>((job->size - job->received) / job->speed)
+                           : -1;
+    // Send segments first so the backend can build one detail snapshot per tick,
+    // and only build the variant list when this download is selected in the UI.
+    if (job->spec.id == m_selectedId)
+        emitSegments(job);
     emit progress(job->spec.id, job->received, job->size, job->speed, active, eta);
 }
 
@@ -1492,13 +1717,15 @@ void DownloadEngine::tick() {
     refillLimitBuckets();
     resumeLimitPaused();
     int running = 0;
-    curl_multi_perform(m_multi, &running);
+    curl_multi_socket_action(m_multi, CURL_SOCKET_TIMEOUT, 0, &running);
     handleMessages();
-    curl_multi_perform(m_multi, &running);
 
     const qint64 moment = now();
-    const QList<Job *> tickJobs = m_jobs.values();
-    for (Job *job : tickJobs) {
+    m_tickJobs.clear();
+    m_tickJobs.reserve(m_jobs.size());
+    for (Job *job : m_jobs)
+        m_tickJobs.append(job);
+    for (Job *job : m_tickJobs) {
         if (!job || job->paused || job->canceled)
             continue;
         const QString jobId = job->spec.id;
@@ -1547,18 +1774,35 @@ void DownloadEngine::tick() {
         }
         if (job->fsyncPending && moment - job->lastFsync >= kFsyncEveryMs && job->fileOpen) {
 #ifdef Q_OS_UNIX
-            if (job->file.handle() >= 0)
-                ::fsync(job->file.handle());
-#endif
+            if (job->file.handle() >= 0) {
+                if (!job->fsyncInFlight)
+                    job->fsyncInFlight = std::make_shared<std::atomic<bool>>(false);
+                if (!job->fsyncInFlight->exchange(true)) {
+                    const int dupFd = ::dup(job->file.handle());
+                    if (dupFd >= 0) {
+                        auto flag = job->fsyncInFlight;
+                        (void)QtConcurrent::run([dupFd, flag] {
+                            ::fdatasync(dupFd);
+                            ::close(dupFd);
+                            flag->store(false);
+                        });
+                        job->fsyncPending = false;
+                        job->lastFsync = moment;
+                    } else {
+                        job->fsyncInFlight->store(false);
+                    }
+                }
+            }
+#else
             job->fsyncPending = false;
             job->lastFsync = moment;
+#endif
         }
     }
 
     if (moment - m_lastProgressEmit >= kProgressMs) {
         m_lastProgressEmit = moment;
-        const QList<Job *> liveJobs = m_jobs.size() == tickJobs.size() ? tickJobs : m_jobs.values();
-        for (Job *job : liveJobs)
+        for (Job *job : m_jobs)
             if (job && !job->paused && !job->canceled)
                 emitProgress(job);
     }
@@ -1566,15 +1810,14 @@ void DownloadEngine::tick() {
         m_lastCheckpoint = moment;
         for (Job *job : m_jobs)
             if (job->state == QStringLiteral("downloading") && job->fileOpen) {
+#ifndef Q_OS_UNIX
                 job->file.flush();
+#endif
                 writeCheckpoint(job);
             }
     }
 
-    if (!hasActiveWork()) {
-        // Keep the timer alive only while active or retrying work exists.
-        m_timer->stop();
-    }
+    scheduleHousekeeping();
 }
 
 // ---------------------------------------------------------------------------
@@ -1655,8 +1898,11 @@ void DownloadEngine::removeJob(Job *job) {
         job->process = nullptr;
     }
     delete job;
-    if (m_jobs.isEmpty())
+    if (m_jobs.isEmpty()) {
         m_timer->stop();
+        m_limitTimer->stop();
+        m_retryTimer->stop();
+    }
 }
 
 // ---------------------------------------------------------------------------

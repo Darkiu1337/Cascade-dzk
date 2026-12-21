@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QSet>
+#include <QSocketNotifier>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
@@ -15,6 +16,7 @@
 
 #include <curl/curl.h>
 
+#include <atomic>
 #include <memory>
 
 typedef void CURL;
@@ -82,6 +84,7 @@ public slots:
     void setSpeedLimit(const QString &id, qint64 bytesPerSecond);
     void setConnectionCount(const QString &id, int connections);
     void setGlobalSpeedLimit(qint64 bytesPerSecond);
+    void setSelectedId(const QString &id);
     void removeActive(const QString &id);
 
 signals:
@@ -164,6 +167,7 @@ private:
         bool canceled = false;
         bool finishing = false;
         bool fsyncPending = false;
+        std::shared_ptr<std::atomic<bool>> fsyncInFlight;
         bool disableRanges = false;
         bool sawThrottle = false;
         int mirrorCursor = 0;
@@ -172,7 +176,15 @@ private:
     };
 
     void tick();
+    void onLimitTick();
+    void onCurlTimeout();
+    void onSocketActivated(int fd, int evBitmask);
+    void scheduleHousekeeping();
+    void updateSocket(curl_socket_t sock, int what);
+    void clearSockets();
     bool hasActiveWork() const;
+    bool hasLimitPaused() const;
+    qint64 nextRetryDelayMs() const;
     void writeCheckpoint(Job *job);
     void startJob(Job *job);
     void startProbe(Job *job, bool withRange = true);
@@ -190,6 +202,7 @@ private:
     void failJob(Job *job, const QString &message, const QString &code = {});
     void removeJob(Job *job);
     void emitProgress(Job *job);
+    void emitSegments(Job *job);
     void refillLimitBuckets();
     void resumeLimitPaused();
     bool takeLimitBudget(Job *job, qint64 bytes);
@@ -203,13 +216,26 @@ private:
     size_t headerCallback(char *data, size_t size, size_t count, Limb *limb);
     static size_t writeTrampoline(char *data, size_t size, size_t count, void *user);
     static size_t headerTrampoline(char *data, size_t size, size_t count, void *user);
+    static int socketTrampoline(CURL *easy, curl_socket_t sock, int what, void *user, void *socketp);
+    static int timerTrampoline(CURLM *multi, long timeoutMs, void *user);
     void handleMessages();
     qint64 now() const;
 
+    struct SocketWatch {
+        QSocketNotifier *read = nullptr;
+        QSocketNotifier *write = nullptr;
+    };
+
     CURLM *m_multi = nullptr;
     QHash<QString, Job *> m_jobs;
+    QList<Job *> m_tickJobs;
     QHash<CURL *, Limb *> m_limbs;
+    QHash<curl_socket_t, SocketWatch *> m_sockets;
     QTimer *m_timer = nullptr;
+    QTimer *m_limitTimer = nullptr;
+    QTimer *m_curlTimer = nullptr;
+    QTimer *m_retryTimer = nullptr;
+    QString m_selectedId;
     qint64 m_globalLimit = 0;
     double m_globalTokens = 0;
     qint64 m_lastRefill = 0;

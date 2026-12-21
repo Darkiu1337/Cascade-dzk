@@ -172,6 +172,7 @@ export class VideoButton {
   private observer: MutationObserver | null = null;
   private cache = new Map<string, { at: number; res: Promise<VideoOptionsResult | undefined> }>();
   private scanQueued = false;
+  private pendingScanRoots = new Set<Element>();
   /** The video under the last right-click (for the context menu's "Download with Cascade"). */
   private contextVideo: { v: HTMLVideoElement; at: number } | null = null;
 
@@ -209,14 +210,29 @@ export class VideoButton {
     });
     this.scan(document);
     this.observer = new MutationObserver((records) => {
+      let queued = false;
+      let needPrune = false;
       for (const r of records) {
         for (const n of r.addedNodes) {
-          if (n.nodeType === 1 && ((n as Element).tagName === 'VIDEO' || (n as Element).firstElementChild)) {
-            this.queueScan();
-            return;
+          if (n.nodeType !== 1) continue;
+          const el = n as Element;
+          if (el.tagName === 'VIDEO' || el.firstElementChild) {
+            this.pendingScanRoots.add(el);
+            queued = true;
+          }
+        }
+        for (const n of r.removedNodes) {
+          if (n.nodeType !== 1) continue;
+          const el = n as Element;
+          if (el.tagName === 'VIDEO') {
+            this.unregisterVideo(el as HTMLVideoElement);
+          } else if (this.videos.size > 0 && el.firstElementChild) {
+            needPrune = true;
           }
         }
       }
+      if (needPrune) this.pruneDisconnected();
+      if (queued) this.queueScan();
     });
     this.observer.observe(document.documentElement, { childList: true, subtree: true });
     window.addEventListener('pointermove', this.onMove, { capture: true, passive: true });
@@ -254,6 +270,7 @@ export class VideoButton {
     this.host?.remove();
     this.host = null;
     this.videos.clear();
+    this.pendingScanRoots.clear();
   }
 
   private queueScan(): void {
@@ -261,22 +278,49 @@ export class VideoButton {
     this.scanQueued = true;
     requestAnimationFrame(() => {
       this.scanQueued = false;
-      if (this.enabled) this.scan(document);
+      if (!this.enabled) {
+        this.pendingScanRoots.clear();
+        return;
+      }
+      const rootSet = this.pendingScanRoots;
+      this.pendingScanRoots = new Set<Element>();
+      for (const root of rootSet) {
+        if (!root.isConnected) continue;
+        // Skip roots already nested inside another queued root.
+        let nested = false;
+        for (let p = root.parentElement; p; p = p.parentElement) {
+          if (rootSet.has(p)) {
+            nested = true;
+            break;
+          }
+        }
+        if (nested) continue;
+        if (root.tagName === 'VIDEO') this.registerVideo(root as HTMLVideoElement);
+        else this.scan(root);
+      }
     });
   }
 
-  private scan(root: ParentNode): void {
-    root.querySelectorAll('video').forEach((v) => {
-      if (this.videos.has(v)) return;
-      this.videos.add(v);
-      this.io?.observe(v);
-    });
+  private registerVideo(v: HTMLVideoElement): void {
+    if (this.videos.has(v)) return;
+    this.videos.add(v);
+    this.io?.observe(v);
+  }
+
+  private unregisterVideo(v: HTMLVideoElement): void {
+    if (!this.videos.delete(v)) return;
+    this.visible.delete(v);
+    this.io?.unobserve(v);
+  }
+
+  private pruneDisconnected(): void {
     for (const v of this.videos) {
-      if (v.isConnected) continue;
-      this.videos.delete(v);
-      this.visible.delete(v);
-      this.io?.unobserve(v);
+      if (!v.isConnected) this.unregisterVideo(v);
     }
+  }
+
+  private scan(root: ParentNode): void {
+    root.querySelectorAll('video').forEach((v) => this.registerVideo(v));
   }
 
   // ---- DOM -----------------------------------------------------------------
@@ -482,6 +526,7 @@ export class VideoButton {
   private onNavigate = (): void => {
     this.cache.clear();
     this.hide(true);
+    this.pendingScanRoots.add(document.documentElement);
     this.queueScan();
   };
 

@@ -630,7 +630,7 @@ void Backend::initialize() {
                     record->size = total;
                 record->resumable = resumable;
                 if (!m_quitting)
-                    saveRecord(*record, false);
+                    saveHttpCheckpoint(*record);
             });
     connect(m_engine, &DownloadEngine::segments, this,
             [this](const QString &id, const QVariantList &segments, int active) {
@@ -793,6 +793,13 @@ void Backend::initialize() {
                     Record *record = this->record(id);
                     if (!record || record->kind != QStringLiteral("torrent") || m_removingIds.contains(id))
                         return;
+                    if (stats.value(QStringLiteral("filesProgressOnly")).toBool()) {
+                        if (stats.contains(QStringLiteral("filesProgress")))
+                            m_torrentFileProgress.insert(id, stats.value(QStringLiteral("filesProgress")).toList());
+                        if (id == m_selected)
+                            updateDetail();
+                        return;
+                    }
                     const qint64 nextSize = static_cast<qint64>(stats.value(QStringLiteral("size")).toDouble());
                     const qint64 received = static_cast<qint64>(stats.value(QStringLiteral("received")).toDouble());
                     const double downloadRate = stats.value(QStringLiteral("downloadRate")).toDouble();
@@ -824,7 +831,7 @@ void Backend::initialize() {
                     emitRow(id, {ReceivedRole, SizeRole, ProgressRole, SpeedRole, EtaRole,
                                  TorrentUploadRateRole, TorrentRatioRole, TorrentPeersRole,
                                  TorrentSeedsRole, TorrentUploadedRole, TorrentDownloadedRole,
-                                 TorrentSeedSecondsRole, TorrentTrackerRole, TorrentFilesRole});
+                                 TorrentSeedSecondsRole, TorrentTrackerRole});
                     emit speedChanged();
                     if (id == m_selected)
                         updateDetail();
@@ -1652,6 +1659,39 @@ void Backend::saveRecord(const Record &record, bool insert) {
         qWarning("cascade: could not save %s: %s", qPrintable(record.id), qPrintable(query.lastError().text()));
 }
 
+void Backend::saveHttpCheckpoint(const Record &record) {
+    if (!m_db.isOpen())
+        return;
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE downloads SET segments=?, received=?, size=?, resumable=? WHERE id=?"));
+    query.addBindValue(QString::fromUtf8(QJsonDocument(record.segments).toJson(QJsonDocument::Compact)));
+    query.addBindValue(record.received);
+    query.addBindValue(record.size);
+    query.addBindValue(record.resumable);
+    query.addBindValue(record.id);
+    if (!query.exec())
+        qWarning("cascade: could not checkpoint %s: %s", qPrintable(record.id), qPrintable(query.lastError().text()));
+}
+
+void Backend::saveTorrentCheckpoint(const Record &record) {
+    if (!m_db.isOpen())
+        return;
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE downloads SET received=?, size=?, torrent_uploaded=?, torrent_downloaded=?,"
+        " torrent_seed_seconds=? WHERE id=?"));
+    query.addBindValue(record.received);
+    query.addBindValue(record.size);
+    query.addBindValue(record.torrentUploaded);
+    query.addBindValue(record.torrentDownloaded);
+    query.addBindValue(record.torrentSeedSeconds);
+    query.addBindValue(record.id);
+    if (!query.exec())
+        qWarning("cascade: could not checkpoint torrent %s: %s",
+                 qPrintable(record.id), qPrintable(query.lastError().text()));
+}
+
 void Backend::deleteRecord(const QString &id) {
     if (!m_db.isOpen())
         return;
@@ -1897,12 +1937,17 @@ void Backend::refreshVisible() {
         if (filterCategory && record->category != m_category)
             continue;
         if (!search.isEmpty()) {
-            const QString host = hostOf(record->finalUrl.isEmpty() ? record->url : record->finalUrl).toLower();
-            const QString haystack = QStringList{record->fileName, record->url, record->finalUrl, host,
-                                                 record->category, record->status, record->error,
-                                                 record->packageName, record->saveDir}
-                                         .join(QChar(' ')).toLower();
-            if (!haystack.contains(search))
+            const QString host = hostOf(record->finalUrl.isEmpty() ? record->url : record->finalUrl);
+            const bool matched = record->fileName.contains(search, Qt::CaseInsensitive)
+                                 || record->url.contains(search, Qt::CaseInsensitive)
+                                 || record->finalUrl.contains(search, Qt::CaseInsensitive)
+                                 || host.contains(search, Qt::CaseInsensitive)
+                                 || record->category.contains(search, Qt::CaseInsensitive)
+                                 || record->status.contains(search, Qt::CaseInsensitive)
+                                 || record->error.contains(search, Qt::CaseInsensitive)
+                                 || record->packageName.contains(search, Qt::CaseInsensitive)
+                                 || record->saveDir.contains(search, Qt::CaseInsensitive);
+            if (!matched)
                 continue;
         }
         VisibleEntry entry;
@@ -1987,7 +2032,6 @@ void Backend::refreshVisible() {
             beginRemoveRows({}, start, i);
             for (int k = i; k >= start; --k)
                 m_visible.removeAt(k);
-            rebuildVisibleIndex();
             endRemoveRows();
             i = start - 1;
         }
@@ -2006,10 +2050,10 @@ void Backend::refreshVisible() {
             beginInsertRows({}, cursor, cursor + (newPos - start) - 1);
             for (int k = 0; k < newPos - start; ++k)
                 m_visible.insert(cursor + k, next.at(start + k));
-            rebuildVisibleIndex();
             endInsertRows();
             cursor += newPos - start;
         }
+        rebuildVisibleIndex();
     }
 }
 
@@ -2238,6 +2282,20 @@ void Backend::markState(Record &record, const QString &status, const QString &er
 }
 
 void Backend::updateDetail() {
+    if (m_syncedSelected != m_selected) {
+        m_syncedSelected = m_selected;
+        const QString id = m_selected;
+        if (m_engine) {
+            QMetaObject::invokeMethod(m_engine, [engine = m_engine, id] {
+                engine->setSelectedId(id);
+            }, Qt::QueuedConnection);
+        }
+        if (m_torrentEngine) {
+            QMetaObject::invokeMethod(m_torrentEngine, [engine = m_torrentEngine, id] {
+                engine->setSelectedId(id);
+            }, Qt::QueuedConnection);
+        }
+    }
     const Record *record = this->record(m_selected);
     if (!record) {
         if (!m_detail.isEmpty()) {
@@ -2305,20 +2363,43 @@ void Backend::updateDetail() {
                       && (record->status == QStringLiteral("downloading")
                           || record->status == QStringLiteral("paused")
                           || record->status == QStringLiteral("failed")));
-    QVariantList torrentFiles;
     const QVariantList progressList = m_torrentFileProgress.value(record->id);
-    for (int i = 0; i < record->torrentFiles.size(); ++i) {
-        QVariantMap entry = record->torrentFiles.at(i).toObject().toVariantMap();
-        const QVariant selectedValue = entry.value(QStringLiteral("selected"));
-        const bool selected = selectedValue.isValid() ? selectedValue.toBool() : true;
-        entry.insert(QStringLiteral("index"), i);
-        entry.insert(QStringLiteral("progress"),
-                     i < progressList.size()
-                         ? progressList.at(i).toDouble()
-                         : (record->torrentPayloadComplete && selected ? 1.0 : 0.0));
-        torrentFiles.append(entry);
+    if (m_torrentFilesCacheId != record->id
+        || m_torrentFilesCacheVersion != record->torrentFilesVersion
+        || m_torrentFilesCacheCompleted != record->torrentPayloadComplete
+        || m_torrentFilesCache.size() != record->torrentFiles.size()) {
+        QVariantList torrentFiles;
+        torrentFiles.reserve(record->torrentFiles.size());
+        for (int i = 0; i < record->torrentFiles.size(); ++i) {
+            QVariantMap entry = record->torrentFiles.at(i).toObject().toVariantMap();
+            const QVariant selectedValue = entry.value(QStringLiteral("selected"));
+            const bool selected = selectedValue.isValid() ? selectedValue.toBool() : true;
+            entry.insert(QStringLiteral("index"), i);
+            entry.insert(QStringLiteral("progress"),
+                         i < progressList.size()
+                             ? progressList.at(i).toDouble()
+                             : (record->torrentPayloadComplete && selected ? 1.0 : 0.0));
+            torrentFiles.append(entry);
+        }
+        m_torrentFilesCacheId = record->id;
+        m_torrentFilesCacheVersion = record->torrentFilesVersion;
+        m_torrentFilesCacheCompleted = record->torrentPayloadComplete;
+        m_torrentFilesCache = std::move(torrentFiles);
     }
-    detail.insert(QStringLiteral("torrentFiles"), torrentFiles);
+    detail.insert(QStringLiteral("torrentFiles"), m_torrentFilesCache);
+    detail.insert(QStringLiteral("torrentFilesVersion"), static_cast<qint64>(record->torrentFilesVersion));
+    if (progressList.size() == record->torrentFiles.size()) {
+        detail.insert(QStringLiteral("torrentFileProgress"), progressList);
+    } else if (record->torrentPayloadComplete && !record->torrentFiles.isEmpty()) {
+        QVariantList completedProgress;
+        completedProgress.reserve(record->torrentFiles.size());
+        for (int i = 0; i < record->torrentFiles.size(); ++i) {
+            const bool selected = record->torrentFiles.at(i).toObject()
+                                      .value(QStringLiteral("selected")).toBool(true);
+            completedProgress.append(selected ? 1.0 : 0.0);
+        }
+        detail.insert(QStringLiteral("torrentFileProgress"), completedProgress);
+    }
     QVariantList speeds;
     for (double speed : record->speedHistory)
         speeds << speed;
@@ -2376,20 +2457,30 @@ QString normalizeTorrentSaveDir(const QString &raw) {
     return QDir(cleaned).absolutePath();
 }
 
-bool hasSymlinkBelow(const QString &base, const QString &relative) {
-    if (QFileInfo(base).isSymLink())
-        return true;
+bool hasSymlinkBelow(const QString &base, const QString &relative, QSet<QString> *checkedDirs = nullptr) {
+    if (!checkedDirs || !checkedDirs->contains(base)) {
+        if (QFileInfo(base).isSymLink())
+            return true;
+        if (checkedDirs)
+            checkedDirs->insert(base);
+    }
     const QStringList parts = relative.split(QLatin1Char('/'), Qt::KeepEmptyParts);
     QString current = base;
-    for (const QString &part : parts) {
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString &part = parts.at(i);
         if (!safeTorrentComponent(part))
             return true;
         current = QDir(current).filePath(part);
+        const bool isLast = (i == parts.size() - 1);
+        if (!isLast && checkedDirs && checkedDirs->contains(current))
+            continue;
         const QFileInfo info(current);
         if (info.isSymLink())
             return true;
         if (!info.exists() && !info.isSymLink())
             return false;
+        if (!isLast && checkedDirs)
+            checkedDirs->insert(current);
     }
     return false;
 }
@@ -2567,6 +2658,8 @@ bool Backend::validateTorrentManifestPaths(const QString &saveDir, const QJsonAr
     const QString cleanSave = normalizeTorrentSaveDir(saveDir);
     if (cleanSave.isEmpty() || QFileInfo(cleanSave).isSymLink())
         return false;
+    QSet<QString> checkedDirs;
+    checkedDirs.insert(cleanSave);
     for (const QJsonValue &value : files) {
         const QString rel = value.toObject().value(QStringLiteral("path")).toString();
         if (rel.isEmpty())
@@ -2581,7 +2674,7 @@ bool Backend::validateTorrentManifestPaths(const QString &saveDir, const QJsonAr
         const QString target = QDir::cleanPath(QDir(cleanSave).filePath(rel));
         if (!target.startsWith(cleanSave + QLatin1Char('/')))
             return false;
-        if (hasSymlinkBelow(cleanSave, rel))
+        if (hasSymlinkBelow(cleanSave, rel, &checkedDirs))
             return false;
     }
     return true;
@@ -2727,6 +2820,7 @@ QJsonArray Backend::rewriteTorrentRoot(const QJsonArray &files, const QString &o
 
 QString Backend::uniqueTorrentRoot(const QString &saveDir, const QString &rootName,
                                    const QJsonArray &files) const {
+    Q_UNUSED(files);
     const QString base = safeTorrentComponent(rootName) ? rootName : QStringLiteral("torrent");
     for (int i = 0; i < 10000; ++i) {
         const QString candidate = i == 0 ? base : QStringLiteral("%1 (%2)").arg(base).arg(i);
@@ -2736,18 +2830,8 @@ QString Backend::uniqueTorrentRoot(const QString &saveDir, const QString &rootNa
         const QFileInfo rootInfo(rootPath);
         if (rootInfo.exists() || rootInfo.isSymLink())
             continue;
-        const QJsonArray rewritten = rewriteTorrentRoot(files, rootName, candidate);
-        bool targetTaken = false;
-        for (const QJsonValue &value : rewritten) {
-            const QFileInfo info(QDir(saveDir).filePath(
-                value.toObject().value(QStringLiteral("path")).toString()));
-            if (info.exists() || info.isSymLink()) {
-                targetTaken = true;
-                break;
-            }
-        }
-        if (!targetTaken)
-            return candidate;
+        // On POSIX filesystems no entry can exist beneath a non-existent root.
+        return candidate;
     }
     return base;
 }
@@ -2760,6 +2844,8 @@ void Backend::removeTorrentManifestFiles(const QString &saveDir, const QJsonArra
     const QFileInfo saveInfo(cleanSave);
     if (saveInfo.isSymLink() || (saveInfo.exists() && !saveInfo.isDir()))
         return;
+    QSet<QString> checkedDirs;
+    checkedDirs.insert(cleanSave);
     for (const QJsonValue &value : files) {
         const QString rel = value.toObject().value(QStringLiteral("path")).toString();
         if (rel.isEmpty())
@@ -2772,7 +2858,7 @@ void Backend::removeTorrentManifestFiles(const QString &saveDir, const QJsonArra
                 break;
             }
         }
-        if (!safe || hasSymlinkBelow(cleanSave, rel))
+        if (!safe || hasSymlinkBelow(cleanSave, rel, &checkedDirs))
             continue;
         const QString target = QDir::cleanPath(QDir(cleanSave).filePath(rel));
         if (!target.startsWith(cleanSave + QLatin1Char('/')))
@@ -2813,8 +2899,12 @@ void Backend::persistTorrentRecord(Record &record, bool force) {
     if (!force && record.torrentLastSave > 0 && now - record.torrentLastSave < 1500)
         return;
     record.torrentLastSave = now;
-    if (!record.id.startsWith(QStringLiteral("demo-")))
+    if (record.id.startsWith(QStringLiteral("demo-")))
+        return;
+    if (force)
         saveRecord(record, false);
+    else
+        saveTorrentCheckpoint(record);
 }
 
 QVariantMap Backend::torrentProxyConfig() const {
@@ -3199,6 +3289,7 @@ QVariantMap Backend::addTorrentDownloadChecked(const QVariantMap &fields) {
         record.fileName = rootName;
         record.torrentPath = privatePath;
         record.torrentFiles = files;
+        ++record.torrentFilesVersion;
         record.size = totalSize;
         record.received = 0;
     }
@@ -3264,6 +3355,7 @@ bool Backend::setTorrentFileSelection(const QString &id, const QVariantList &sel
         updated.append(entry);
     }
     record->torrentFiles = updated;
+    ++record->torrentFilesVersion;
     record->size = selectedSize;
     persistTorrentRecord(*record, true);
     if (m_torrentEngine) {
@@ -3490,6 +3582,7 @@ bool Backend::applyTorrentCollisionResolution(const QString &id, const QString &
             return false;
         }
         record->torrentFiles = rewritten;
+        ++record->torrentFilesVersion;
         record->fileName = newRoot;
     }
     if (!torrentStartPathsValid(*record)) {
@@ -3571,6 +3664,7 @@ void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, 
     record->torrentHashV2 = hashV2;
     record->fileName = rootName;
     record->torrentFiles = files;
+    ++record->torrentFilesVersion;
     record->size = totalSize;
     record->received = 0;
     record->category = QStringLiteral("Torrents");
@@ -3634,6 +3728,7 @@ void Backend::handleTorrentMetadata(const QString &id, const QString &infoHash, 
         if (mode == QStringLiteral("rename")) {
             const QString newRoot = uniqueTorrentRoot(record->saveDir, rootName, files);
             record->torrentFiles = rewriteTorrentRoot(files, rootName, newRoot);
+            ++record->torrentFilesVersion;
             record->fileName = newRoot;
         } else if (mode == QStringLiteral("overwrite")) {
             if (!canOverwriteTorrentRoot(record->saveDir, rootName, files, id)) {
@@ -4522,6 +4617,7 @@ void Backend::resumeDownloadImpl(const QString &id, bool deferred) {
                     const QString newRoot = uniqueTorrentRoot(record->saveDir, record->fileName, record->torrentFiles);
                     if (newRoot != record->fileName) {
                         record->torrentFiles = rewriteTorrentRoot(record->torrentFiles, record->fileName, newRoot);
+                        ++record->torrentFilesVersion;
                         record->fileName = newRoot;
                         qint64 selectedSize = 0;
                         for (const QJsonValue &value : record->torrentFiles) {

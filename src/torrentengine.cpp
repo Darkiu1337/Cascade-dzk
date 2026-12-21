@@ -15,6 +15,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <chrono>
 #include <vector>
@@ -104,20 +105,30 @@ QString normalizeSaveDir(const QString &raw) {
     return QDir(cleaned).absolutePath();
 }
 
-bool hasSymlinkBelow(const QString &base, const QString &relative) {
-    if (QFileInfo(base).isSymLink())
-        return true;
+bool hasSymlinkBelow(const QString &base, const QString &relative, QSet<QString> *checkedDirs = nullptr) {
+    if ((!checkedDirs || !checkedDirs->contains(base))) {
+        if (QFileInfo(base).isSymLink())
+            return true;
+        if (checkedDirs)
+            checkedDirs->insert(base);
+    }
     const QStringList parts = relative.split(QLatin1Char('/'), Qt::KeepEmptyParts);
     QString current = base;
-    for (const QString &part : parts) {
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString &part = parts.at(i);
         if (!safeComponent(part))
             return true;
         current = QDir(current).filePath(part);
+        const bool isLast = (i == parts.size() - 1);
+        if (!isLast && checkedDirs && checkedDirs->contains(current))
+            continue;
         const QFileInfo info(current);
         if (info.isSymLink())
             return true;
         if (!info.exists() && !info.isSymLink())
             return false;
+        if (!isLast && checkedDirs)
+            checkedDirs->insert(current);
     }
     return false;
 }
@@ -135,6 +146,8 @@ bool validTaskPaths(const TorrentTask &task, QString *normalizedSave = nullptr) 
         return false;
     if (normalizedSave)
         *normalizedSave = cleanSave;
+    QSet<QString> checkedDirs;
+    checkedDirs.insert(cleanSave);
     for (const QJsonValue &value : task.files) {
         const QString rel = value.toObject().value(QStringLiteral("path")).toString();
         if (rel.isEmpty())
@@ -147,7 +160,7 @@ bool validTaskPaths(const TorrentTask &task, QString *normalizedSave = nullptr) 
         const QString target = QDir::cleanPath(QDir(cleanSave).filePath(rel));
         if (!target.startsWith(cleanSave + QLatin1Char('/')))
             return false;
-        if (hasSymlinkBelow(cleanSave, rel))
+        if (hasSymlinkBelow(cleanSave, rel, &checkedDirs))
             return false;
     }
     return true;
@@ -523,6 +536,7 @@ struct TorrentEngine::Impl {
         qint64 addedMs = 0;
         qint64 lastEmitMs = 0;
         qint64 lastSaveMs = 0;
+        qint64 lastTrackerMs = 0;
         QString tracker;
         int trackerCount = 0;
         qint64 received = 0;
@@ -557,6 +571,9 @@ struct TorrentEngine::Impl {
 
     std::unique_ptr<lt::session> session;
     QTimer *timer = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<std::atomic<bool>> alertQueued = std::make_shared<std::atomic<bool>>(false);
+    QString selectedId;
     QHash<QString, Task> tasks;
     QHash<QString, QString> hashToId;
     QHash<QString, QString> pendingRemovals;
@@ -697,124 +714,57 @@ void TorrentEngine::start() {
     pack.set_int(lt::settings_pack::active_seeds, -1);
     pack.set_int(lt::settings_pack::active_limit, -1);
     m_impl->session = std::make_unique<lt::session>(pack);
-    m_impl->timer = new QTimer(this);
-    m_impl->timer->setInterval(120);
-    connect(m_impl->timer, &QTimer::timeout, this, [this] {
-        auto &impl = *m_impl;
-        if (!impl.session)
+    m_impl->alive->store(true);
+    m_impl->alertQueued->store(false);
+    auto alive = m_impl->alive;
+    auto alertQueued = m_impl->alertQueued;
+    m_impl->session->set_alert_notify([this, alive, alertQueued] {
+        if (!alive->load(std::memory_order_acquire))
             return;
-        std::vector<lt::alert *> alerts;
-        impl.session->pop_alerts(&alerts);
-        for (lt::alert *alert : alerts) {
-            if (auto *removedAlert = lt::alert_cast<lt::torrent_removed_alert>(alert)) {
-                const QStringList keys = hashKeyList(removedAlert->info_hashes);
-                QString matchedKey;
-                for (const QString &key : keys) {
-                    if (impl.pendingRemovals.contains(key) || impl.pendingDiscards.contains(key)) {
-                        matchedKey = key;
-                        break;
-                    }
-                }
-                if (!matchedKey.isEmpty() && impl.pendingRemovals.contains(matchedKey)) {
-                    const QString id = impl.pendingRemovals.take(matchedKey);
-                    impl.pendingRemovalAt.remove(matchedKey);
-                    emit removed(id, true, QString());
-                }
-                if (!matchedKey.isEmpty() && impl.pendingDiscards.contains(matchedKey)) {
-                    const QString id = impl.pendingDiscards.take(matchedKey);
-                    impl.pendingDiscardAt.remove(matchedKey);
-                    emit discarded(id, true, QString());
-                }
-                continue;
-            }
-            if (auto *meta = lt::alert_cast<lt::metadata_received_alert>(alert)) {
-                const QStringList alertKeys = hashKeyList(meta->handle.info_hashes());
-                const QString hash = hashHex(meta->handle.info_hashes());
-                QString id;
-                for (const QString &key : alertKeys) {
-                    if (impl.hashToId.contains(key)) {
-                        id = impl.hashToId.value(key);
-                        break;
-                    }
-                }
-                if (id.isEmpty() || !impl.tasks.contains(id))
-                    continue;
-                auto &task = impl.tasks[id];
-                if (task.metadataReceived)
-                    continue;
-                const auto info = meta->handle.torrent_file();
-                if (!info)
-                    continue;
-                QJsonArray files;
-                QString root;
-                qint64 total = 0;
-                QString errorCode;
-                if (!validateRawTorrentPaths(*info, &errorCode)
-                    || !validateTorrentInfo(*info, &files, &root, &total, &errorCode)) {
-                    try {
-                        impl.session->remove_torrent(meta->handle);
-                    } catch (...) {
-                    }
-                    impl.forgetHashKeys(task.hashKeys);
-                    impl.tasks.remove(id);
-                    emit failed(id, errorCode, QString());
-                    continue;
-                }
-                bool hashConflict = false;
-                for (const QString &key : alertKeys) {
-                    if (impl.hashToId.contains(key) && impl.hashToId.value(key) != id) {
-                        hashConflict = true;
-                        break;
-                    }
-                }
-                if (hashConflict) {
-                    try {
-                        impl.session->remove_torrent(meta->handle);
-                    } catch (...) {
-                    }
-                    impl.forgetHashKeys(task.hashKeys);
-                    impl.tasks.remove(id);
-                    emit failed(id, QStringLiteral("duplicate_torrent"), QString());
-                    continue;
-                }
-                for (const QString &key : alertKeys) {
-                    if (!key.isEmpty() && !task.hashKeys.contains(key)) {
-                        task.hashKeys << key;
-                        impl.hashToId.insert(key, id);
-                    }
-                }
-                task.metadataReceived = true;
-                task.awaitingConfirm = true;
-                task.files = files;
-                task.spec.rootName = root;
-                if (!hash.isEmpty())
-                    task.spec.infoHash = hash;
-                task.spec.files = files;
-                try {
-                    task.handle.pause();
-                } catch (...) {
-                }
-                const QString torrentPath = impl.privateTorrentPath(task);
-                bool wrote = false;
-                try {
-                    lt::add_torrent_params atp;
-                    atp.ti = std::make_shared<lt::torrent_info>(*info);
-                    for (const auto &tracker : meta->handle.trackers())
-                        atp.trackers.push_back(tracker.url);
-                    const auto buf = lt::write_torrent_file_buf(atp, lt::write_flags::allow_missing_piece_layer);
-                    wrote = writePrivateFile(torrentPath, QByteArray(buf.data(), static_cast<int>(buf.size())));
-                } catch (...) {
-                    wrote = false;
-                }
-                if (wrote)
-                    task.spec.torrentPath = torrentPath;
-                emit metadataReady(id, task.spec.infoHash, hashV1Hex(meta->handle.info_hashes()),
-                                   hashV2Hex(meta->handle.info_hashes()), root, files, total,
-                                   wrote ? torrentPath : QString());
-                continue;
-            }
-            if (auto *err = lt::alert_cast<lt::torrent_error_alert>(alert)) {
-                const QStringList keys = hashKeyList(err->handle.info_hashes());
+        if (alertQueued->exchange(true, std::memory_order_acq_rel))
+            return;
+        QMetaObject::invokeMethod(this, [this, alive, alertQueued] {
+            alertQueued->store(false, std::memory_order_release);
+            if (!alive->load(std::memory_order_acquire))
+                return;
+            drainAlerts();
+        }, Qt::QueuedConnection);
+    });
+    m_impl->timer = new QTimer(this);
+    m_impl->timer->setInterval(static_cast<int>(kProgressMs));
+    m_impl->timer->setTimerType(Qt::CoarseTimer);
+    connect(m_impl->timer, &QTimer::timeout, this, &TorrentEngine::onStatsTick);
+    scheduleTimer();
+#endif
+}
+
+void TorrentEngine::scheduleTimer() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+    auto &impl = *m_impl;
+    if (!impl.timer)
+        return;
+    const bool busy = !impl.tasks.isEmpty() || !impl.pendingRemovals.isEmpty() || !impl.pendingDiscards.isEmpty();
+    if (busy) {
+        if (!impl.timer->isActive())
+            impl.timer->start();
+    } else if (impl.timer->isActive()) {
+        impl.timer->stop();
+    }
+#endif
+}
+
+void TorrentEngine::drainAlerts() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+    auto &impl = *m_impl;
+    if (!impl.session)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    std::vector<lt::alert *> alerts;
+    impl.session->pop_alerts(&alerts);
+    for (lt::alert *alert : alerts) {
+        if (auto *upd = lt::alert_cast<lt::state_update_alert>(alert)) {
+            for (const lt::torrent_status &status : upd->status) {
+                const QStringList keys = hashKeyList(status.handle.info_hashes());
                 QString id;
                 for (const QString &key : keys) {
                     if (impl.hashToId.contains(key)) {
@@ -822,47 +772,360 @@ void TorrentEngine::start() {
                         break;
                     }
                 }
-                if (id.isEmpty() || !impl.tasks.contains(id))
+                if (id.isEmpty())
                     continue;
-                auto &task = impl.tasks[id];
-                if (task.terminal)
+                auto it = impl.tasks.find(id);
+                if (it == impl.tasks.end())
                     continue;
-                task.terminal = true;
-                try {
-                    impl.session->remove_torrent(task.handle);
-                } catch (...) {
+                Impl::Task &task = it.value();
+                if (task.terminal || task.paused)
+                    continue;
+                if (task.awaitingConfirm && task.metadataReceived)
+                    continue;
+                const qint64 targetSize = status.total_wanted > 0 ? status.total_wanted : task.size;
+                const qint64 received = status.total_wanted_done;
+                task.observeCounters(status);
+                const qint64 uploaded = task.uploaded;
+                const qint64 downloaded = task.downloaded;
+                const bool finishedNow = status.is_finished || status.is_seeding;
+                if (finishedNow) {
+                    if (task.seedStartedMs == 0)
+                        task.seedStartedMs = now;
+                    task.seedSeconds = task.seedBaseSeconds
+                                       + qMax<qint64>(0, (now - task.seedStartedMs) / 1000);
+                } else {
+                    task.seedStartedMs = 0;
+                    task.seedSeconds = task.seedBaseSeconds;
                 }
-                impl.forgetHashKeys(task.hashKeys);
-                impl.tasks.remove(id);
-                emit failed(id, QStringLiteral("torrent_error"), QString::fromStdString(err->error.message()));
-                continue;
-            }
-            if (auto *fileErr = lt::alert_cast<lt::file_error_alert>(alert)) {
-                const QStringList keys = hashKeyList(fileErr->handle.info_hashes());
-                QString id;
-                for (const QString &key : keys) {
-                    if (impl.hashToId.contains(key)) {
-                        id = impl.hashToId.value(key);
-                        break;
+                const qint64 seedSeconds = task.seedSeconds;
+                task.received = received;
+                if (targetSize > 0)
+                    task.size = targetSize;
+                if (finishedNow) {
+                    const double ratio = downloaded > 0
+                                             ? static_cast<double>(uploaded) / static_cast<double>(downloaded)
+                                             : 0.0;
+                    bool shouldComplete = (impl.seedMode == QStringLiteral("off"));
+                    if (!shouldComplete && impl.seedMode == QStringLiteral("ratio") && ratio >= impl.seedRatio)
+                        shouldComplete = true;
+                    if (!shouldComplete && impl.seedMode == QStringLiteral("time")
+                        && seedSeconds >= static_cast<qint64>(impl.seedMinutes) * 60)
+                        shouldComplete = true;
+                    if (shouldComplete) {
+                        const qint64 finalSize = task.size > 0 ? task.size : received;
+                        const QString doneId = task.spec.id;
+                        const qint64 finalReceived = task.received;
+                        const qint64 finalUploaded = task.uploaded;
+                        const qint64 finalDownloaded = task.downloaded;
+                        const qint64 finalSeedSeconds = task.seedSeconds;
+                        const QStringList taskKeys = task.hashKeys;
+                        lt::torrent_handle doneHandle = task.handle;
+                        saveResume(doneId);
+                        try {
+                            impl.session->remove_torrent(doneHandle);
+                        } catch (...) {
+                        }
+                        impl.forgetHashKeys(taskKeys);
+                        impl.tasks.remove(doneId);
+                        emit completed(doneId, finalReceived, finalSize, finalUploaded, finalDownloaded,
+                                       finalSeedSeconds);
+                        continue;
+                    }
+                    if (!task.seeding) {
+                        task.seeding = true;
+                        task.reportedState.clear();
+                    }
+                    if (task.reportedState != QStringLiteral("seeding")) {
+                        task.reportedState = QStringLiteral("seeding");
+                        emit stateChanged(id, QStringLiteral("seeding"), QString(), QString());
+                    }
+                } else {
+                    const QString nextState = status.has_metadata ? QStringLiteral("downloading")
+                                                                  : QStringLiteral("probing");
+                    if (task.reportedState != nextState) {
+                        task.reportedState = nextState;
+                        emit stateChanged(id, nextState, QString(), QString());
                     }
                 }
-                if (id.isEmpty() || !impl.tasks.contains(id))
-                    continue;
-                auto &task = impl.tasks[id];
-                if (task.terminal)
-                    continue;
-                task.terminal = true;
-                try {
-                    impl.session->remove_torrent(task.handle);
-                } catch (...) {
+                if (now - task.lastEmitMs >= kProgressMs) {
+                    task.lastEmitMs = now;
+                    QVariantMap stats;
+                    stats.insert(QStringLiteral("state"), task.reportedState);
+                    stats.insert(QStringLiteral("received"), static_cast<double>(task.received));
+                    stats.insert(QStringLiteral("size"), static_cast<double>(task.size));
+                    stats.insert(QStringLiteral("downloadRate"), status.download_rate);
+                    stats.insert(QStringLiteral("uploadRate"), status.upload_rate);
+                    stats.insert(QStringLiteral("peers"), status.num_peers);
+                    stats.insert(QStringLiteral("seeds"), status.num_seeds);
+                    stats.insert(QStringLiteral("uploaded"), static_cast<double>(task.uploaded));
+                    stats.insert(QStringLiteral("downloaded"), static_cast<double>(task.downloaded));
+                    stats.insert(QStringLiteral("seedSeconds"), static_cast<double>(task.seedSeconds));
+                    stats.insert(QStringLiteral("ratio"),
+                                 task.downloaded > 0 ? static_cast<double>(task.uploaded) / task.downloaded : 0.0);
+                    stats.insert(QStringLiteral("eta"),
+                                 status.download_rate > 0 && task.size > task.received
+                                     ? static_cast<double>((task.size - task.received) / status.download_rate)
+                                     : -1.0);
+                    if (id == impl.selectedId && !task.files.isEmpty() && task.handle.is_valid()) {
+                        try {
+                            task.handle.post_file_progress(lt::torrent_handle::piece_granularity);
+                        } catch (...) {
+                        }
+                    }
+                    if (task.lastTrackerMs == 0 || now - task.lastTrackerMs >= 30000) {
+                        task.lastTrackerMs = now;
+                        try {
+                            const auto trackers = task.handle.trackers();
+                            task.trackerCount = static_cast<int>(trackers.size());
+                            task.tracker = trackers.empty() ? QString() : QString::fromStdString(trackers.front().url);
+                        } catch (...) {
+                        }
+                    }
+                    stats.insert(QStringLiteral("tracker"), task.tracker);
+                    stats.insert(QStringLiteral("trackerCount"), task.trackerCount);
+                    emit progress(id, stats);
+                    if (now - task.lastSaveMs >= kStateSaveMs) {
+                        task.lastSaveMs = now;
+                        try {
+                            if (task.handle.is_valid() && !task.awaitingConfirm)
+                                task.handle.save_resume_data(lt::torrent_handle::save_info_dict);
+                        } catch (...) {
+                        }
+                    }
                 }
-                impl.forgetHashKeys(task.hashKeys);
-                impl.tasks.remove(id);
-                emit failed(id, QStringLiteral("file_error"), QString::fromStdString(fileErr->error.message()));
-                continue;
             }
+            continue;
         }
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (auto *fp = lt::alert_cast<lt::file_progress_alert>(alert)) {
+            const QStringList keys = hashKeyList(fp->handle.info_hashes());
+            QString id;
+            for (const QString &key : keys) {
+                if (impl.hashToId.contains(key)) {
+                    id = impl.hashToId.value(key);
+                    break;
+                }
+            }
+            if (id.isEmpty() || id != impl.selectedId || !impl.tasks.contains(id))
+                continue;
+            const auto &task = impl.tasks[id];
+            if (task.files.isEmpty())
+                continue;
+            QVariantList fileProgress;
+            fileProgress.reserve(task.files.size());
+            for (int i = 0; i < task.files.size(); ++i) {
+                const QJsonObject entry = task.files.at(i).toObject();
+                const int libtorrentIndex = entry.value(QStringLiteral("index")).toInt(i);
+                const qint64 total = static_cast<qint64>(entry.value(QStringLiteral("size")).toDouble());
+                const qint64 got = libtorrentIndex >= 0
+                                           && libtorrentIndex < static_cast<int>(fp->files.size())
+                                       ? fp->files[lt::file_index_t{libtorrentIndex}]
+                                       : 0;
+                double frac = total > 0 ? static_cast<double>(got) / total : 0.0;
+                fileProgress.append(qBound(0.0, frac, 1.0));
+            }
+            QVariantMap stats;
+            stats.insert(QStringLiteral("filesProgressOnly"), true);
+            stats.insert(QStringLiteral("filesProgress"), fileProgress);
+            emit progress(id, stats);
+            continue;
+        }
+        if (auto *saved = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
+            const QStringList keys = hashKeyList(saved->handle.info_hashes());
+            QString id;
+            for (const QString &key : keys) {
+                if (impl.hashToId.contains(key)) {
+                    id = impl.hashToId.value(key);
+                    break;
+                }
+            }
+            if (id.isEmpty() || !impl.tasks.contains(id))
+                continue;
+            const auto &task = impl.tasks[id];
+            if (task.awaitingConfirm)
+                continue;
+            try {
+                const auto buf = lt::write_resume_data_buf(saved->params);
+                writePrivateFile(impl.privateResumePath(task),
+                                 QByteArray(buf.data(), static_cast<int>(buf.size())));
+                if (task.metadataReceived && !QFileInfo::exists(impl.privateTorrentPath(task))) {
+                    const auto tbuf = lt::write_torrent_file_buf(
+                        saved->params, lt::write_flags::allow_missing_piece_layer);
+                    writePrivateFile(impl.privateTorrentPath(task),
+                                     QByteArray(tbuf.data(), static_cast<int>(tbuf.size())));
+                }
+            } catch (...) {
+            }
+            continue;
+        }
+        if (auto *removedAlert = lt::alert_cast<lt::torrent_removed_alert>(alert)) {
+            const QStringList keys = hashKeyList(removedAlert->info_hashes);
+            QString matchedKey;
+            for (const QString &key : keys) {
+                if (impl.pendingRemovals.contains(key) || impl.pendingDiscards.contains(key)) {
+                    matchedKey = key;
+                    break;
+                }
+            }
+            if (!matchedKey.isEmpty() && impl.pendingRemovals.contains(matchedKey)) {
+                const QString id = impl.pendingRemovals.take(matchedKey);
+                impl.pendingRemovalAt.remove(matchedKey);
+                emit removed(id, true, QString());
+            }
+            if (!matchedKey.isEmpty() && impl.pendingDiscards.contains(matchedKey)) {
+                const QString id = impl.pendingDiscards.take(matchedKey);
+                impl.pendingDiscardAt.remove(matchedKey);
+                emit discarded(id, true, QString());
+            }
+            continue;
+        }
+        if (auto *meta = lt::alert_cast<lt::metadata_received_alert>(alert)) {
+            const QStringList alertKeys = hashKeyList(meta->handle.info_hashes());
+            const QString hash = hashHex(meta->handle.info_hashes());
+            QString id;
+            for (const QString &key : alertKeys) {
+                if (impl.hashToId.contains(key)) {
+                    id = impl.hashToId.value(key);
+                    break;
+                }
+            }
+            if (id.isEmpty() || !impl.tasks.contains(id))
+                continue;
+            auto &task = impl.tasks[id];
+            if (task.metadataReceived)
+                continue;
+            const auto info = meta->handle.torrent_file();
+            if (!info)
+                continue;
+            QJsonArray files;
+            QString root;
+            qint64 total = 0;
+            QString errorCode;
+            if (!validateRawTorrentPaths(*info, &errorCode)
+                || !validateTorrentInfo(*info, &files, &root, &total, &errorCode)) {
+                try {
+                    impl.session->remove_torrent(meta->handle);
+                } catch (...) {
+                }
+                impl.forgetHashKeys(task.hashKeys);
+                impl.tasks.remove(id);
+                emit failed(id, errorCode, QString());
+                continue;
+            }
+            bool hashConflict = false;
+            for (const QString &key : alertKeys) {
+                if (impl.hashToId.contains(key) && impl.hashToId.value(key) != id) {
+                    hashConflict = true;
+                    break;
+                }
+            }
+            if (hashConflict) {
+                try {
+                    impl.session->remove_torrent(meta->handle);
+                } catch (...) {
+                }
+                impl.forgetHashKeys(task.hashKeys);
+                impl.tasks.remove(id);
+                emit failed(id, QStringLiteral("duplicate_torrent"), QString());
+                continue;
+            }
+            for (const QString &key : alertKeys) {
+                if (!key.isEmpty() && !task.hashKeys.contains(key)) {
+                    task.hashKeys << key;
+                    impl.hashToId.insert(key, id);
+                }
+            }
+            task.metadataReceived = true;
+            task.awaitingConfirm = true;
+            task.files = files;
+            task.spec.rootName = root;
+            if (!hash.isEmpty())
+                task.spec.infoHash = hash;
+            task.spec.files = files;
+            try {
+                task.handle.pause();
+            } catch (...) {
+            }
+            const QString torrentPath = impl.privateTorrentPath(task);
+            bool wrote = false;
+            try {
+                lt::add_torrent_params atp;
+                atp.ti = std::make_shared<lt::torrent_info>(*info);
+                for (const auto &tracker : meta->handle.trackers())
+                    atp.trackers.push_back(tracker.url);
+                const auto buf = lt::write_torrent_file_buf(atp, lt::write_flags::allow_missing_piece_layer);
+                wrote = writePrivateFile(torrentPath, QByteArray(buf.data(), static_cast<int>(buf.size())));
+            } catch (...) {
+                wrote = false;
+            }
+            if (wrote)
+                task.spec.torrentPath = torrentPath;
+            emit metadataReady(id, task.spec.infoHash, hashV1Hex(meta->handle.info_hashes()),
+                               hashV2Hex(meta->handle.info_hashes()), root, files, total,
+                               wrote ? torrentPath : QString());
+            continue;
+        }
+        if (auto *err = lt::alert_cast<lt::torrent_error_alert>(alert)) {
+            const QStringList keys = hashKeyList(err->handle.info_hashes());
+            QString id;
+            for (const QString &key : keys) {
+                if (impl.hashToId.contains(key)) {
+                    id = impl.hashToId.value(key);
+                    break;
+                }
+            }
+            if (id.isEmpty() || !impl.tasks.contains(id))
+                continue;
+            auto &task = impl.tasks[id];
+            if (task.terminal)
+                continue;
+            task.terminal = true;
+            try {
+                impl.session->remove_torrent(task.handle);
+            } catch (...) {
+            }
+            impl.forgetHashKeys(task.hashKeys);
+            impl.tasks.remove(id);
+            emit failed(id, QStringLiteral("torrent_error"), QString::fromStdString(err->error.message()));
+            continue;
+        }
+        if (auto *fileErr = lt::alert_cast<lt::file_error_alert>(alert)) {
+            const QStringList keys = hashKeyList(fileErr->handle.info_hashes());
+            QString id;
+            for (const QString &key : keys) {
+                if (impl.hashToId.contains(key)) {
+                    id = impl.hashToId.value(key);
+                    break;
+                }
+            }
+            if (id.isEmpty() || !impl.tasks.contains(id))
+                continue;
+            auto &task = impl.tasks[id];
+            if (task.terminal)
+                continue;
+            task.terminal = true;
+            try {
+                impl.session->remove_torrent(task.handle);
+            } catch (...) {
+            }
+            impl.forgetHashKeys(task.hashKeys);
+            impl.tasks.remove(id);
+            emit failed(id, QStringLiteral("file_error"), QString::fromStdString(fileErr->error.message()));
+            continue;
+        }
+    }
+    scheduleTimer();
+#endif
+}
+
+void TorrentEngine::onStatsTick() {
+#ifdef CASCADE_HAVE_LIBTORRENT
+    auto &impl = *m_impl;
+    if (!impl.session)
+        return;
+    drainAlerts();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool needUpdate = false;
+    if (!impl.tasks.isEmpty()) {
         const QList<QString> ids = impl.tasks.keys();
         for (const QString &id : ids) {
             auto it = impl.tasks.find(id);
@@ -877,161 +1140,31 @@ void TorrentEngine::start() {
                 impl.tasks.erase(it);
                 continue;
             }
-            if (!task.metadataReceived && !task.paused) {
-                if (now - task.addedMs > kMetadataTimeoutMs) {
-                    task.terminal = true;
-                    try {
-                        impl.session->remove_torrent(task.handle);
-                    } catch (...) {
-                    }
-                    impl.forgetHashKeys(task.hashKeys);
-                    impl.tasks.erase(it);
-                    emit failed(id, QStringLiteral("metadata_timeout"), QString());
-                    continue;
-                }
-            }
-            if (task.awaitingConfirm && !task.metadataReceived) {
-                // still fetching metadata
-            }
-            if (task.awaitingConfirm && task.metadataReceived) {
-                // waiting for the Backend to validate root/collision before writing files
-                continue;
-            }
-            if (task.paused)
-                continue;
-            lt::torrent_status status;
-            try {
-                status = task.handle.status();
-            } catch (...) {
-                continue;
-            }
-            const qint64 targetSize = status.total_wanted > 0 ? status.total_wanted : task.size;
-            const qint64 received = status.total_wanted_done;
-            task.observeCounters(status);
-            const qint64 uploaded = task.uploaded;
-            const qint64 downloaded = task.downloaded;
-            const bool finishedNow = status.is_finished || status.is_seeding;
-            if (finishedNow) {
-                if (task.seedStartedMs == 0)
-                    task.seedStartedMs = now;
-                task.seedSeconds = task.seedBaseSeconds
-                                    + qMax<qint64>(0, (now - task.seedStartedMs) / 1000);
-            } else {
-                task.seedStartedMs = 0;
-                task.seedSeconds = task.seedBaseSeconds;
-            }
-            const qint64 seedSeconds = task.seedSeconds;
-            task.received = received;
-            if (targetSize > 0)
-                task.size = targetSize;
-            if (task.metadataReceived && status.has_metadata && task.files.isEmpty()) {
-                // restored torrent metadata (e.g. .torrent loaded directly)
-            }
-            const bool finished = status.is_finished || status.is_seeding;
-            if (finished) {
-                const double ratio = downloaded > 0 ? static_cast<double>(uploaded) / static_cast<double>(downloaded) : 0.0;
-                bool shouldComplete = (impl.seedMode == QStringLiteral("off"));
-                if (!shouldComplete && impl.seedMode == QStringLiteral("ratio") && ratio >= impl.seedRatio)
-                    shouldComplete = true;
-                if (!shouldComplete && impl.seedMode == QStringLiteral("time")
-                    && seedSeconds >= static_cast<qint64>(impl.seedMinutes) * 60)
-                    shouldComplete = true;
-                if (shouldComplete) {
-                    auto emitCompleted = [&]() {
-                        const qint64 finalSize = task.size > 0 ? task.size : received;
-                        const QString doneId = task.spec.id;
-                        const qint64 finalReceived = task.received;
-                        const qint64 finalUploaded = task.uploaded;
-                        const qint64 finalDownloaded = task.downloaded;
-                        const qint64 finalSeedSeconds = task.seedSeconds;
-                        const QStringList keys = task.hashKeys;
-                        saveResume(doneId);
-                        try {
-                            impl.session->remove_torrent(task.handle);
-                        } catch (...) {
-                        }
-                        impl.forgetHashKeys(keys);
-                        impl.tasks.remove(doneId);
-                        emit completed(doneId, finalReceived, finalSize, finalUploaded, finalDownloaded,
-                                       finalSeedSeconds);
-                    };
-                    emitCompleted();
-                    continue;
-                }
-                if (!task.seeding) {
-                    task.seeding = true;
-                    task.reportedState.clear();
-                }
-                if (task.reportedState != QStringLiteral("seeding")) {
-                    task.reportedState = QStringLiteral("seeding");
-                    emit stateChanged(id, QStringLiteral("seeding"), QString(), QString());
-                }
-            } else {
-                const QString nextState = status.has_metadata ? QStringLiteral("downloading")
-                                                              : QStringLiteral("probing");
-                if (task.reportedState != nextState) {
-                    task.reportedState = nextState;
-                    emit stateChanged(id, nextState, QString(), QString());
-                }
-            }
-            if (task.reportedState == QStringLiteral("seeding") && !finished)
-                task.reportedState.clear();
-            if (now - task.lastEmitMs >= kProgressMs) {
-                task.lastEmitMs = now;
-                QVariantMap stats;
-                stats.insert(QStringLiteral("state"), task.reportedState);
-                stats.insert(QStringLiteral("received"), static_cast<double>(task.received));
-                stats.insert(QStringLiteral("size"), static_cast<double>(task.size));
-                stats.insert(QStringLiteral("downloadRate"), status.download_rate);
-                stats.insert(QStringLiteral("uploadRate"), status.upload_rate);
-                stats.insert(QStringLiteral("peers"), status.num_peers);
-                stats.insert(QStringLiteral("seeds"), status.num_seeds);
-                stats.insert(QStringLiteral("uploaded"), static_cast<double>(task.uploaded));
-                stats.insert(QStringLiteral("downloaded"), static_cast<double>(task.downloaded));
-                stats.insert(QStringLiteral("seedSeconds"), static_cast<double>(task.seedSeconds));
-                stats.insert(QStringLiteral("ratio"),
-                             task.downloaded > 0 ? static_cast<double>(task.uploaded) / task.downloaded : 0.0);
-                stats.insert(QStringLiteral("eta"),
-                             status.download_rate > 0 && task.size > task.received
-                                 ? static_cast<double>((task.size - task.received) / status.download_rate)
-                                 : -1.0);
-                if (!task.files.isEmpty()) {
-                    QVariantList fileProgress;
-                    try {
-                        const auto progress = task.handle.file_progress(lt::torrent_handle::piece_granularity);
-                        fileProgress.reserve(task.files.size());
-                        for (int i = 0; i < task.files.size(); ++i) {
-                            const QJsonObject entry = task.files.at(i).toObject();
-                            const int libtorrentIndex = entry.value(QStringLiteral("index")).toInt(i);
-                            const qint64 total = static_cast<qint64>(
-                                entry.value(QStringLiteral("size")).toDouble());
-                            const qint64 got = libtorrentIndex >= 0
-                                                       && libtorrentIndex < static_cast<int>(progress.size())
-                                                   ? progress[static_cast<size_t>(libtorrentIndex)]
-                                                   : 0;
-                            double frac = total > 0 ? static_cast<double>(got) / total : 0.0;
-                            frac = qBound(0.0, frac, 1.0);
-                            fileProgress.append(frac);
-                        }
-                    } catch (...) {
-                    }
-                    stats.insert(QStringLiteral("filesProgress"), fileProgress);
-                }
+            if (!task.metadataReceived && !task.paused && now - task.addedMs > kMetadataTimeoutMs) {
+                task.terminal = true;
                 try {
-                    const auto trackers = task.handle.trackers();
-                    task.trackerCount = static_cast<int>(trackers.size());
-                    task.tracker = trackers.empty() ? QString() : QString::fromStdString(trackers.front().url);
+                    impl.session->remove_torrent(task.handle);
                 } catch (...) {
                 }
-                stats.insert(QStringLiteral("tracker"), task.tracker);
-                stats.insert(QStringLiteral("trackerCount"), task.trackerCount);
-                emit progress(id, stats);
-                if (now - task.lastSaveMs >= kStateSaveMs) {
-                    task.lastSaveMs = now;
-                    saveResume(id);
-                }
+                impl.forgetHashKeys(task.hashKeys);
+                impl.tasks.erase(it);
+                emit failed(id, QStringLiteral("metadata_timeout"), QString());
+                continue;
             }
+            if (task.awaitingConfirm && task.metadataReceived)
+                continue;
+            if (task.paused)
+                continue;
+            needUpdate = true;
         }
+    }
+    if (needUpdate) {
+        try {
+            impl.session->post_torrent_updates();
+        } catch (...) {
+        }
+    }
+    if (!impl.pendingRemovals.isEmpty()) {
         const QStringList removalHashes = impl.pendingRemovals.keys();
         for (const QString &hash : removalHashes) {
             if (now - impl.pendingRemovalAt.value(hash) > 4000) {
@@ -1040,6 +1173,8 @@ void TorrentEngine::start() {
                 emit removed(id, false, QString());
             }
         }
+    }
+    if (!impl.pendingDiscards.isEmpty()) {
         const QStringList discardHashes = impl.pendingDiscards.keys();
         for (const QString &hash : discardHashes) {
             if (now - impl.pendingDiscardAt.value(hash) > 4000) {
@@ -1048,8 +1183,8 @@ void TorrentEngine::start() {
                 emit discarded(id, false, QString());
             }
         }
-    });
-    m_impl->timer->start();
+    }
+    scheduleTimer();
 #endif
 }
 
@@ -1059,8 +1194,10 @@ void TorrentEngine::start() {
 void TorrentEngine::shutdown() {
 #ifdef CASCADE_HAVE_LIBTORRENT
     auto &impl = *m_impl;
+    impl.alive->store(false, std::memory_order_release);
     if (!impl.session)
         return;
+    impl.session->set_alert_notify({});
     for (const QString &id : impl.tasks.keys())
         saveResume(id);
     if (impl.timer) {
@@ -1285,7 +1422,7 @@ void TorrentEngine::addTorrent(const TorrentTask &task) {
         }
         return;
     }
-    addTorrentInternal(task, false);
+    addTorrentInternal(task, false, true);
 #else
     Q_UNUSED(task);
 #endif
@@ -1416,6 +1553,7 @@ void TorrentEngine::removeTorrent(const QString &id) {
         if (handleValid) {
             impl.pendingRemovals.insert(task.spec.infoHash, id);
             impl.pendingRemovalAt.insert(task.spec.infoHash, QDateTime::currentMSecsSinceEpoch());
+            scheduleTimer();
         } else {
             emit removed(id, true, QString());
         }
@@ -1454,6 +1592,7 @@ void TorrentEngine::discardTorrent(const QString &id) {
     if (!task.spec.infoHash.isEmpty() && handleValid) {
         impl.pendingDiscards.insert(task.spec.infoHash, id);
         impl.pendingDiscardAt.insert(task.spec.infoHash, QDateTime::currentMSecsSinceEpoch());
+        scheduleTimer();
     } else {
         emit discarded(id, true, QString());
     }
@@ -1518,6 +1657,25 @@ void TorrentEngine::setSpeedLimit(const QString &id, qint64 bytesPerSecond) {
     }
 #else
     Q_UNUSED(id); Q_UNUSED(bytesPerSecond);
+#endif
+}
+
+void TorrentEngine::setSelectedId(const QString &id) {
+#ifdef CASCADE_HAVE_LIBTORRENT
+    auto &impl = *m_impl;
+    if (impl.selectedId == id)
+        return;
+    impl.selectedId = id;
+    auto it = impl.tasks.find(id);
+    if (it != impl.tasks.end() && it.value().handle.is_valid() && !it.value().files.isEmpty()
+        && !it.value().awaitingConfirm) {
+        try {
+            it.value().handle.post_file_progress(lt::torrent_handle::piece_granularity);
+        } catch (...) {
+        }
+    }
+#else
+    Q_UNUSED(id);
 #endif
 }
 
@@ -1589,12 +1747,14 @@ QVariantMap TorrentEngine::sessionSnapshot() const {
 // Out-of-line helpers live here so the public interface above stays free of
 // libtorrent types.
 
-void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused) {
+void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused, bool skipPathValidation) {
     auto &impl = *m_impl;
     if (!impl.session)
         return;
     QString normalizedSave;
-    if (!validTaskPaths(task, &normalizedSave)) {
+    if (skipPathValidation) {
+        normalizedSave = normalizeSaveDir(task.saveDir);
+    } else if (!validTaskPaths(task, &normalizedSave)) {
         emit failed(task.id, QStringLiteral("invalid_torrent_path"), QString());
         return;
     }
@@ -1751,6 +1911,7 @@ void TorrentEngine::addTorrentInternal(const TorrentTask &task, bool startPaused
     for (const QString &key : state.hashKeys)
         impl.hashToId.insert(key, task.id);
     impl.tasks.insert(task.id, state);
+    scheduleTimer();
 }
 
 void TorrentEngine::saveResume(const QString &id) {

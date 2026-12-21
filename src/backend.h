@@ -308,6 +308,7 @@ private:
         QString torrentHashV2;
         QString torrentPath;
         QJsonArray torrentFiles;
+        quint64 torrentFilesVersion = 0;
         qint64 torrentUploaded = 0;
         qint64 torrentDownloaded = 0;
         qint64 torrentSeedSeconds = 0;
@@ -341,6 +342,8 @@ private:
     void openDatabase();
     void loadRecords();
     void saveRecord(const Record &record, bool insert);
+    void saveHttpCheckpoint(const Record &record);
+    void saveTorrentCheckpoint(const Record &record);
     void deleteRecord(const QString &id);
     void applyDefaults();
     void refreshVisible();
@@ -456,12 +459,17 @@ private:
     mutable qint64 m_totalSpeedCache = 0;
     QVariantMap m_settings;
     QVariantMap m_detail;
+    mutable QString m_torrentFilesCacheId;
+    mutable quint64 m_torrentFilesCacheVersion = 0;
+    mutable bool m_torrentFilesCacheCompleted = false;
+    mutable QVariantList m_torrentFilesCache;
     QVariantMap m_pendingDownload;
     QList<QVariantMap> m_pendingPopupQueue;
     QVariantMap m_pendingDuplicateFields;
     QVariantMap m_pendingDuplicateInfo;
     QVariantMap m_themeTokens;
     QString m_selected;
+    QString m_syncedSelected;
     QString m_filter = QStringLiteral("all");
     QString m_category = QStringLiteral("all");
     QString m_search;
