@@ -6,9 +6,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <algorithm>
 #include <cmath>
@@ -92,38 +94,158 @@ QColor contrastOnDanger(const QColor &bg) {
     return luminance(bg) > .179 ? QColor("#0a0a0c") : QColor("#ffffff");
 }
 
-} // namespace
+QString fontconfigPath() {
+    return QDir::homePath() + QStringLiteral("/.config/fontconfig/fonts.conf");
+}
 
-QString Theme::resolvePreferredUiFont() {
-    const QStringList installed = QFontDatabase::families();
-    static const QStringList preferred{
-        QStringLiteral("Adwaita Sans"),
-        QStringLiteral("Inter"),
-        QStringLiteral("Plus Jakarta Sans"),
-        QStringLiteral("IBM Plex Sans"),
-        QStringLiteral("Cantarell"),
-        QStringLiteral("Noto Sans"),
-    };
-    for (const QString &name : preferred) {
-        if (installed.contains(name, Qt::CaseInsensitive))
-            return name;
+QString unescapeXml(QString text) {
+    text.replace(QStringLiteral("&apos;"), QStringLiteral("'"));
+    text.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+    text.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+    text.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+    text.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+    return text;
+}
+
+QString readFontconfigFamily() {
+    QFile file(fontconfigPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QString content = QString::fromUtf8(file.readAll());
+    static const QRegularExpression re(
+        QStringLiteral(R"re(<edit[^>]*name=["']family["'][^>]*>[\s\S]*?<string>([^<]+)</string>)re"));
+    const auto match = re.match(content);
+    if (!match.hasMatch())
+        return {};
+    return unescapeXml(match.captured(1)).trimmed();
+}
+
+QString matchInstalledFamily(const QString &candidate, const QStringList &installed) {
+    const QString trimmed = candidate.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    for (const QString &family : installed) {
+        if (family.compare(trimmed, Qt::CaseInsensitive) == 0)
+            return family;
     }
     return {};
 }
 
-QString Theme::resolvePreferredMonoFont() {
-    const QStringList installed = QFontDatabase::families();
-    static const QStringList preferred{
-        QStringLiteral("JetBrainsMono Nerd Font"),
-        QStringLiteral("JetBrains Mono"),
-        QStringLiteral("Adwaita Mono"),
-        QStringLiteral("Fira Code"),
-        QStringLiteral("Noto Sans Mono"),
+bool isExcludedNotoFamily(const QString &family) {
+    if (!family.startsWith(QStringLiteral("Noto ")))
+        return false;
+    if (family == QStringLiteral("Noto Sans") || family == QStringLiteral("Noto Sans Mono")
+        || family == QStringLiteral("Noto Serif") || family.startsWith(QStringLiteral("Noto Sans CJK")))
+        return false;
+    return true;
+}
+
+bool isWeightOrWidthVariant(const QString &family, const QSet<QString> &installedLower) {
+    static const QStringList suffixes{
+        QStringLiteral(" ExtraLight"),
+        QStringLiteral(" UltraLight"),
+        QStringLiteral(" ExtraBold"),
+        QStringLiteral(" SemiBold"),
+        QStringLiteral(" DemiBold"),
+        QStringLiteral(" Condensed"),
+        QStringLiteral(" Compressed"),
+        QStringLiteral(" Regular"),
+        QStringLiteral(" Medium"),
+        QStringLiteral(" Light"),
+        QStringLiteral(" SemBd"),
+        QStringLiteral(" Heavy"),
+        QStringLiteral(" Black"),
+        QStringLiteral(" Ultra"),
+        QStringLiteral(" Eight"),
+        QStringLiteral(" Thin"),
+        QStringLiteral(" Hair"),
+        QStringLiteral(" Book"),
+        QStringLiteral(" Bold"),
+        QStringLiteral(" Four"),
+        QStringLiteral(" Med"),
+        QStringLiteral(" Ret"),
+        QStringLiteral(" Two"),
     };
-    for (const QString &name : preferred) {
-        if (installed.contains(name, Qt::CaseInsensitive))
-            return name;
+    for (const QString &suffix : suffixes) {
+        if (family.endsWith(suffix)) {
+            const QString base = family.left(family.size() - suffix.size()).trimmed();
+            if (!base.isEmpty() && installedLower.contains(base.toLower()))
+                return true;
+        }
     }
+    return false;
+}
+
+QStringList buildAvailableFonts(const QString &systemFont, const QString &currentFont) {
+    const QStringList installed = QFontDatabase::families();
+    QSet<QString> installedLower;
+    installedLower.reserve(installed.size());
+    for (const QString &family : installed)
+        installedLower.insert(family.toLower());
+
+    QStringList out;
+    QSet<QString> seenLower;
+    const auto addUnique = [&](const QString &family) {
+        const QString trimmed = family.trimmed();
+        if (trimmed.isEmpty())
+            return;
+        const QString key = trimmed.toLower();
+        if (seenLower.contains(key))
+            return;
+        seenLower.insert(key);
+        out << trimmed;
+    };
+
+    for (const QString &family : installed) {
+        if (family.isEmpty() || family.contains(',') || family.startsWith('.'))
+            continue;
+        if (isExcludedNotoFamily(family))
+            continue;
+        if (isWeightOrWidthVariant(family, installedLower))
+            continue;
+        addUnique(family);
+    }
+
+    addUnique(systemFont);
+    if (!currentFont.isEmpty())
+        addUnique(currentFont);
+
+    std::sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+} // namespace
+
+QString Theme::resolveSystemUiFont() {
+    const QStringList installed = QFontDatabase::families();
+    const QString fcFamily = readFontconfigFamily();
+    if (!fcFamily.isEmpty()) {
+        const QString matched = matchInstalledFamily(fcFamily, installed);
+        if (!matched.isEmpty())
+            return matched;
+    }
+    const QString general = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family().trimmed();
+    if (!general.isEmpty() && !general.contains(','))
+        return general;
+    const QString appFont = QGuiApplication::font().family().trimmed();
+    return appFont.isEmpty() ? QStringLiteral("sans-serif") : appFont;
+}
+
+QString Theme::resolveSystemMonoFont(const QString &activeUiFont) {
+    if (!activeUiFont.isEmpty() && QFontDatabase::isFixedPitch(activeUiFont))
+        return activeUiFont;
+    const QStringList installed = QFontDatabase::families();
+    const QString fcFamily = readFontconfigFamily();
+    if (!fcFamily.isEmpty()) {
+        const QString matched = matchInstalledFamily(fcFamily, installed);
+        if (!matched.isEmpty() && QFontDatabase::isFixedPitch(matched))
+            return matched;
+    }
+    const QString fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont).family().trimmed();
+    if (!fixed.isEmpty() && !fixed.contains(','))
+        return fixed;
     return QStringLiteral("monospace");
 }
 
@@ -131,8 +253,8 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     : QObject(parent),
       m_mode(directory.isEmpty() ? QStringLiteral("cascade") : QStringLiteral("omarchy")),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory),
-      m_uiFont(resolvePreferredUiFont()),
-      m_monoFont(resolvePreferredMonoFont()) {
+      m_trackSystemFonts(directory.isEmpty()) {
+    refreshFonts();
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -257,6 +379,29 @@ void Theme::setFontScale(qreal scale) {
         return;
     m_fontScale = normalized;
     emit changed();
+}
+
+void Theme::setFontFamily(const QString &family) {
+    const QString trimmed = family.trimmed();
+    if (trimmed == m_fontFamily)
+        return;
+    m_fontFamily = trimmed;
+    refreshFonts();
+    emit changed();
+}
+
+bool Theme::refreshFonts() {
+    const QString nextSystem = resolveSystemUiFont();
+    const QString nextUi = m_fontFamily.isEmpty() ? nextSystem : m_fontFamily;
+    const QString nextMono = resolveSystemMonoFont(nextUi);
+    const QStringList nextAvailable = buildAvailableFonts(nextSystem, m_fontFamily);
+    const bool updated = nextSystem != m_systemFont || nextUi != m_uiFont
+                         || nextMono != m_monoFont || nextAvailable != m_availableFonts;
+    m_systemFont = nextSystem;
+    m_uiFont = nextUi;
+    m_monoFont = nextMono;
+    m_availableFonts = nextAvailable;
+    return updated;
 }
 
 void Theme::setReducedMotion(bool reduced) {
@@ -404,6 +549,10 @@ void Theme::reload() {
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
                            m_directory + "/theme", m_directory + "/theme/colors.toml",
                            m_directory + "/theme/shell.toml", shellConfig};
+    if (m_trackSystemFonts) {
+        const QString fcPath = fontconfigPath();
+        candidates << QFileInfo(fcPath).absolutePath() << fcPath;
+    }
     candidates.removeDuplicates();
     for (const auto &path : candidates)
         if (QFileInfo::exists(path))
@@ -417,7 +566,8 @@ void Theme::reload() {
     if (textSize == 0)
         textSize = 12;
 
-    if (palette.colors != m_colors || light != m_omarchyLight || textSize != m_textSize) {
+    const bool fontsChanged = refreshFonts();
+    if (palette.colors != m_colors || light != m_omarchyLight || textSize != m_textSize || fontsChanged) {
         m_colors = palette.colors;
         m_omarchyLight = light;
         m_textSize = textSize;

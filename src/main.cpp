@@ -212,7 +212,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("cascade");
     app.setApplicationDisplayName("Cascade");
     app.setOrganizationName("Cascade");
-    app.setApplicationVersion("1.2.0");
+    app.setApplicationVersion("1.3.0");
 
     if (version) {
         QTextStream(stdout) << "Cascade " << app.applicationVersion() << "\n";
@@ -398,11 +398,13 @@ int main(int argc, char *argv[]) {
     QObject::connect(&theme, &Theme::changed, &app, applyThemeFont);
     theme.setFontScale(backend.settings().value(QStringLiteral("fontScale"), 1.0).toReal());
     theme.setReducedMotion(backend.settings().value(QStringLiteral("reducedMotion"), false).toBool());
+    theme.setFontFamily(backend.settings().value(QStringLiteral("fontFamily")).toString());
     applyThemeFont();
     QObject::connect(&backend, &Backend::settingsChanged, &theme, [&] {
         theme.setMode(backend.themeMode());
         theme.setFontScale(backend.settings().value(QStringLiteral("fontScale"), 1.0).toReal());
         theme.setReducedMotion(backend.settings().value(QStringLiteral("reducedMotion"), false).toBool());
+        theme.setFontFamily(backend.settings().value(QStringLiteral("fontFamily")).toString());
         applyThemeFont();
     });
 

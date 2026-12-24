@@ -243,6 +243,30 @@ AppDialog {
                 }
             }
 
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label { text: qsTr("Font"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
+                AppComboBox {
+                    Layout.fillWidth: true
+                    model: [qsTr("System default (%1)").arg(theme.systemFont)].concat(theme.availableFonts)
+                    currentIndex: {
+                        const current = String(backend.settings.fontFamily || "")
+                        if (!current)
+                            return 0
+                        const needle = current.toLowerCase()
+                        for (let i = 0; i < theme.availableFonts.length; ++i) {
+                            if (theme.availableFonts[i].toLowerCase() === needle)
+                                return i + 1
+                        }
+                        return 0
+                    }
+                    onActivated: function(idx) {
+                        backend.setSetting("fontFamily", idx === 0 ? "" : theme.availableFonts[idx - 1])
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 16

@@ -214,6 +214,7 @@ QVariantMap defaultSettings() {
     settings.insert(QStringLiteral("clearCookiesOnComplete"), true);
     settings.insert(QStringLiteral("reducedMotion"), false);
     settings.insert(QStringLiteral("fontScale"), 1.0);
+    settings.insert(QStringLiteral("fontFamily"), QString());
     settings.insert(QStringLiteral("verifySidecar"), true);
     settings.insert(QStringLiteral("torrentSeedMode"), QStringLiteral("off"));
     settings.insert(QStringLiteral("torrentSeedRatio"), 1.0);

@@ -53,8 +53,11 @@ class Theme : public QObject {
     Q_PROPERTY(int textSize READ textSize NOTIFY changed)
     Q_PROPERTY(qreal fontScale READ fontScale WRITE setFontScale NOTIFY changed)
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY changed)
-    Q_PROPERTY(QString uiFont READ uiFont CONSTANT)
-    Q_PROPERTY(QString monoFont READ monoFont CONSTANT)
+    Q_PROPERTY(QString uiFont READ uiFont NOTIFY changed)
+    Q_PROPERTY(QString monoFont READ monoFont NOTIFY changed)
+    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY changed)
+    Q_PROPERTY(QString systemFont READ systemFont NOTIFY changed)
+    Q_PROPERTY(QStringList availableFonts READ availableFonts NOTIFY changed)
 
 public:
     // Tests pass a temp directory, a fake hyprctl, and their own event socket.
@@ -107,6 +110,10 @@ public:
     void setReducedMotion(bool reduced);
     QString uiFont() const { return m_uiFont; }
     QString monoFont() const { return m_monoFont; }
+    QString fontFamily() const { return m_fontFamily; }
+    void setFontFamily(const QString &family);
+    QString systemFont() const { return m_systemFont; }
+    QStringList availableFonts() const { return m_availableFonts; }
 
     struct Palette {
         QHash<QString, QColor> colors;
@@ -114,8 +121,8 @@ public:
     };
     static Palette readThemeColors(const QString &path);
     static int readShellBaseSize(const QString &path);
-    static QString resolvePreferredUiFont();
-    static QString resolvePreferredMonoFont();
+    static QString resolveSystemUiFont();
+    static QString resolveSystemMonoFont(const QString &activeUiFont = {});
 
 signals:
     void changed();
@@ -123,11 +130,13 @@ signals:
 private:
     QColor color(const QString &key) const;
     void rebuildCache();
+    bool refreshFonts();
     void reload();
     void refreshRounding();
 
     QString m_mode = QStringLiteral("omarchy");
     QString m_directory;
+    bool m_trackSystemFonts = true;
     QHash<QString, QColor> m_colors;
     QColor m_accent;
     QColor m_accentHover;
@@ -174,6 +183,9 @@ private:
     bool m_reducedMotion = false;
     QString m_uiFont;
     QString m_monoFont;
+    QString m_fontFamily;
+    QString m_systemFont;
+    QStringList m_availableFonts;
     bool m_roundingAgain = false;
     QProcess m_roundingProcess;
     QTimer m_roundingTimeout;
