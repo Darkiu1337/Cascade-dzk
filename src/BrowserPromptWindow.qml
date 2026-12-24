@@ -159,9 +159,12 @@ ApplicationWindow {
     Rectangle {
         anchors.fill: parent
         color: theme.surface
+        border.width: 1
+        border.color: theme.borderStrong
 
     ColumnLayout {
         anchors.fill: parent
+        anchors.margins: 1
         spacing: 0
 
         // Compact draggable header (no system titlebar)
@@ -255,7 +258,7 @@ ApplicationWindow {
                 visible: promptWin.isTorrent
                 Layout.fillWidth: true
                 implicitHeight: torrentHintRow.implicitHeight + 18
-                radius: theme.radiusSm
+                radius: theme.panelRadius
                 color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10)
                 border.width: 1
                 border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
@@ -381,13 +384,13 @@ ApplicationWindow {
                         font.pixelSize: Math.max(10, theme.textSize - 1)
                         font.weight: Font.Medium
                     }
-                    Slider {
+                    AppSlider {
                         id: connectionsSlider
                         Layout.fillWidth: true
                         from: 1
                         to: 16
                         stepSize: 1
-                        Material.accent: theme.accent
+                        onMoved: function(v) { connectionsSlider.value = Math.round(v) }
                     }
                 }
             }
@@ -408,7 +411,7 @@ ApplicationWindow {
                 visible: promptWin.showAdvanced
                 Layout.fillWidth: true
                 implicitHeight: advCol.implicitHeight + 22
-                radius: theme.radiusSm
+                radius: theme.panelRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border

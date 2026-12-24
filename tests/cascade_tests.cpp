@@ -25,6 +25,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "iconprovider.h"
 #include "clivalidation.h"
 #include "extractor.h"
 #include "metalink.h"
@@ -514,6 +515,8 @@ private slots:
         QCOMPARE(theme.accentForeground(), QColor("#FFFFFF"));
         QVERIFY(!theme.light());
         QCOMPARE(theme.radius(), 5);
+        QCOMPARE(theme.controlRadius(), 6);
+        QCOMPARE(theme.panelRadius(), 10);
     }
 
     void themeFallsBack() {
@@ -523,6 +526,8 @@ private slots:
         QCOMPARE(theme.accentForeground(), QColor("black"));
         QVERIFY(!theme.light());
         QCOMPARE(theme.radius(), 0);
+        QCOMPARE(theme.controlRadius(), 6);
+        QCOMPARE(theme.panelRadius(), 10);
     }
 
     void themeReadsThePalette() {
@@ -1274,6 +1279,7 @@ private slots:
         Backend backend;
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -1454,6 +1460,7 @@ private slots:
         Backend backend;
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -2920,6 +2927,7 @@ private slots:
         Theme theme(themeDir.path());
         Backend backend;
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -3777,6 +3785,7 @@ private slots:
         Backend backend;
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)

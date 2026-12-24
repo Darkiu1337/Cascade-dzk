@@ -78,8 +78,18 @@ QColor blend(const QColor &a, const QColor &b, double t) {
         1.0);
 }
 
+QColor withAlpha(const QColor &c, double a) {
+    QColor out = c;
+    out.setAlphaF(static_cast<float>(std::clamp(a, 0.0, 1.0)));
+    return out;
+}
+
 QColor contrastOn(const QColor &bg) {
     return luminance(bg) > .179 ? QColor("black") : QColor("white");
+}
+
+QColor contrastOnDanger(const QColor &bg) {
+    return luminance(bg) > .179 ? QColor("#0a0a0c") : QColor("#ffffff");
 }
 
 } // namespace
@@ -286,23 +296,35 @@ void Theme::rebuildCache() {
         m_accentHover = p.value("accent_hover");
         m_accentSecondary = p.value("accent_secondary");
         m_background = p.value("background");
+        m_foreground = p.value("foreground");
         m_sidebar = p.value("sidebar");
         m_surface = p.value("surface");
-        m_surfaceRaised = p.value("surface_raised");
-        m_surfaceHover = p.value("surface_hover");
-        m_border = p.value("border");
-        m_borderStrong = p.value("border_strong");
+        m_surfaceElevated = p.value("surface_raised");
+        m_surfaceRaised = m_surfaceElevated;
+        m_surfaceElevatedHover = blend(m_surfaceElevated, m_foreground, 0.09);
+        m_surfaceElevatedPressed = blend(m_surfaceElevated, m_foreground, 0.15);
+        m_surfaceRecessed = blend(m_background, QColor("#000000"), 0.42);
+        m_surfaceHover = withAlpha(m_foreground, 0.09);
+        m_ghostPressed = withAlpha(m_foreground, 0.15);
+        m_surfaceHighlight = withAlpha(QColor("#ffffff"), 0.07);
+        m_borderSubtle = withAlpha(m_foreground, 0.11);
+        m_border = m_borderSubtle;
+        m_borderStrong = withAlpha(m_foreground, 0.22);
         m_scrim = QColor(0, 0, 0, 200);
-        m_foreground = p.value("foreground");
+        m_textSecondary = withAlpha(m_foreground, 0.72);
+        m_textMuted = withAlpha(m_foreground, 0.48);
         m_muted = p.value("muted");
         m_success = p.value("green");
         m_warning = p.value("yellow");
         m_danger = p.value("red");
         m_dangerHover = QColor("#DB4650");
+        m_dangerForeground = contrastOnDanger(m_danger);
         m_accentForeground = QColor("#FFFFFF");
         m_effectiveRadius = 5;
         m_radiusSm = 4;
         m_radiusLg = 6;
+        m_controlRadius = 6;
+        m_panelRadius = 10;
         m_colorsMap.clear();
         for (auto it = p.begin(); it != p.end(); ++it)
             m_colorsMap.insert(it.key(), it.value());
@@ -315,50 +337,40 @@ void Theme::rebuildCache() {
     m_accentSecondary = color("magenta");
     if (m_accentSecondary == m_accent)
         m_accentSecondary = color("cyan");
-    m_foreground = m_colors.value("light_foreground", color("foreground"));
+    m_background = color("background");
+    m_foreground = color("foreground");
     m_accentForeground = contrastOn(m_accent);
     m_success = color("green");
     m_warning = color("yellow");
     m_danger = color("red");
     m_dangerHover = m_light ? m_danger.darker(110) : m_danger.lighter(112);
+    m_dangerForeground = contrastOnDanger(m_danger);
+
+    // Unified Omarchy/Rune surface ramp (matches img-dzk).
+    m_surface = m_light ? blend(m_background, QColor("#ffffff"), 0.45)
+                        : blend(m_background, m_foreground, 0.045);
+    m_surfaceElevated = m_light ? blend(m_background, QColor("#ffffff"), 0.72)
+                                : blend(m_background, m_foreground, 0.085);
+    m_surfaceRaised = m_surfaceElevated;
+    m_surfaceElevatedHover = blend(m_surfaceElevated, m_foreground, m_light ? 0.07 : 0.09);
+    m_surfaceElevatedPressed = blend(m_surfaceElevated, m_foreground, m_light ? 0.12 : 0.15);
+    m_surfaceRecessed = m_light ? blend(m_background, m_foreground, 0.06)
+                                : blend(m_background, QColor("#000000"), 0.42);
+    m_sidebar = m_surfaceRecessed;
+    m_surfaceHover = withAlpha(m_foreground, m_light ? 0.07 : 0.09);
+    m_ghostPressed = withAlpha(m_foreground, m_light ? 0.12 : 0.15);
+    m_surfaceHighlight = m_light ? withAlpha(QColor("#ffffff"), 0.70)
+                                 : withAlpha(QColor("#ffffff"), 0.07);
+    m_borderSubtle = withAlpha(m_foreground, m_light ? 0.12 : 0.11);
+    m_border = m_borderSubtle;
+    m_borderStrong = withAlpha(m_foreground, m_light ? 0.24 : 0.22);
+    m_textSecondary = withAlpha(m_foreground, m_light ? 0.74 : 0.72);
+    m_textMuted = withAlpha(m_foreground, m_light ? 0.50 : 0.48);
 
     if (m_light) {
-        m_background = color("background");
-        m_sidebar = m_colors.value("dark_background", blend(m_background, m_foreground, 0.055));
-        m_surface = m_colors.value("lighter_background", blend(m_background, QColor("white"), 0.72));
-        m_surfaceRaised = blend(m_background, m_foreground, 0.07);
-        m_surfaceHover = blend(m_background, m_foreground, 0.125);
-        m_border = blend(m_background, m_foreground, 0.16);
-        m_borderStrong = blend(m_background, m_foreground, 0.28);
         m_scrim = QColor(15, 20, 35, 115);
         m_muted = blend(m_foreground, m_background, 0.38);
     } else {
-        const QColor baseBg = color("background");
-        const bool hasTonalRamp = m_colors.contains("dark_background") || m_colors.contains("darker_background");
-        if (hasTonalRamp) {
-            // Honor Omarchy's full dark tonal ramp for crisp surface separation:
-            // darker_background (chrome/sidebar) -> dark_background (canvas)
-            // -> background (elevated cards/dialogs) -> lighter_background (inputs/controls)
-            // -> selection (hover).
-            m_sidebar = m_colors.value("darker_background", blend(baseBg, QColor("black"), 0.42));
-            m_background = m_colors.value("dark_background", blend(baseBg, QColor("black"), 0.20));
-            m_surface = baseBg;
-            m_surfaceRaised = m_colors.value("lighter_background", blend(baseBg, m_foreground, 0.11));
-            const QColor rawSel = m_colors.value("selection");
-            m_surfaceHover = (rawSel.isValid() && rawSel != m_surfaceRaised && rawSel != baseBg)
-                                 ? rawSel
-                                 : blend(m_surfaceRaised, m_foreground, 0.10);
-            m_border = blend(m_surface, m_foreground, 0.15);
-            m_borderStrong = blend(m_surfaceRaised, m_foreground, 0.24);
-        } else {
-            m_background = baseBg;
-            m_sidebar = blend(baseBg, QColor("black"), 0.38);
-            m_surface = blend(baseBg, m_foreground, 0.075);
-            m_surfaceRaised = blend(baseBg, m_foreground, 0.14);
-            m_surfaceHover = blend(baseBg, m_foreground, 0.20);
-            m_border = blend(baseBg, m_foreground, 0.16);
-            m_borderStrong = blend(baseBg, m_foreground, 0.30);
-        }
         m_scrim = QColor(0, 0, 0, 175);
         // Ensure secondary text stays crisp and legible over elevated dark cards.
         const QColor rawMuted = m_colors.value("dark_foreground", color("muted"));
@@ -369,6 +381,8 @@ void Theme::rebuildCache() {
     m_effectiveRadius = m_radius;
     m_radiusSm = std::min(6, m_effectiveRadius);
     m_radiusLg = std::min(12, m_effectiveRadius);
+    m_controlRadius = std::clamp(m_radius > 0 ? m_radius : 6, 4, 8);
+    m_panelRadius = std::clamp(m_radius > 0 ? m_radius + 2 : 10, 6, 14);
 
     m_colorsMap.clear();
     for (auto it = fallbackColors().begin(); it != fallbackColors().end(); ++it)

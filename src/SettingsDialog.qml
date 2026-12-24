@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 AppDialog {
@@ -30,12 +29,18 @@ AppDialog {
         { label: qsTr("About"), torrent: false }
     ]
 
-    Shortcut { sequence: "1"; enabled: dialog.visible; onActivated: dialog.tab = 0 }
-    Shortcut { sequence: "2"; enabled: dialog.visible; onActivated: dialog.tab = 1 }
-    Shortcut { sequence: "3"; enabled: dialog.visible; onActivated: dialog.tab = 2 }
-    Shortcut { sequence: "4"; enabled: dialog.visible && backend.torrentsAvailable; onActivated: dialog.tab = 3 }
-    Shortcut { sequence: "5"; enabled: dialog.visible; onActivated: dialog.tab = 4 }
-    Shortcut { sequence: "6"; enabled: dialog.visible; onActivated: dialog.tab = 5 }
+    readonly property bool textInputFocused: {
+        const win = dialog.contentItem ? dialog.contentItem.Window.window : null
+        const item = win ? win.activeFocusItem : null
+        return Boolean(item && (item instanceof TextInput || item instanceof TextEdit))
+    }
+
+    Shortcut { sequence: "1"; enabled: dialog.visible && !dialog.textInputFocused; onActivated: dialog.tab = 0 }
+    Shortcut { sequence: "2"; enabled: dialog.visible && !dialog.textInputFocused; onActivated: dialog.tab = 1 }
+    Shortcut { sequence: "3"; enabled: dialog.visible && !dialog.textInputFocused; onActivated: dialog.tab = 2 }
+    Shortcut { sequence: "4"; enabled: dialog.visible && !dialog.textInputFocused && backend.torrentsAvailable; onActivated: dialog.tab = 3 }
+    Shortcut { sequence: "5"; enabled: dialog.visible && !dialog.textInputFocused; onActivated: dialog.tab = 4 }
+    Shortcut { sequence: "6"; enabled: dialog.visible && !dialog.textInputFocused; onActivated: dialog.tab = 5 }
     onTabChanged: if (tab === 3 && !backend.torrentsAvailable) tab = 0
 
     function parsePositiveDecimal(raw) {
@@ -135,10 +140,10 @@ AppDialog {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 38
-        radius: theme.radiusSm
-        color: theme.background
+        radius: theme.controlRadius + 2
+        color: theme.surfaceRecessed
         border.width: 1
-        border.color: theme.border
+        border.color: theme.borderSubtle
 
         RowLayout {
             anchors.fill: parent
@@ -174,7 +179,7 @@ AppDialog {
         // 0 — General
         ColumnLayout {
             id: generalPage
-            spacing: 14
+            spacing: 12
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -249,12 +254,11 @@ AppDialog {
                         Label { Layout.fillWidth: true; text: qsTr("Text scale"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.Medium }
                         Label { text: Math.round((backend.settings.fontScale || 1.0) * 100) + "%"; color: theme.accent; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
                     }
-                    Slider {
+                    AppSlider {
                         Layout.fillWidth: true
                         from: 0.85; to: 1.4; stepSize: 0.05
                         value: backend.settings.fontScale || 1.0
-                        Material.accent: theme.accent
-                        onMoved: backend.setSetting("fontScale", Math.round(value * 100) / 100)
+                        onMoved: function(v) { backend.setSetting("fontScale", Math.round(v * 100) / 100) }
                     }
                 }
                 ColumnLayout {
@@ -271,97 +275,127 @@ AppDialog {
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
-            AppSwitch {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: qsTr("Organize downloads into category subfolders")
-                checked: backend.settings.organizeByCategory || false
-                onToggled: backend.setSetting("organizeByCategory", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Ask where to save a browser download")
-                checked: backend.settings.askWhereToSave
-                onToggled: backend.setSetting("askWhereToSave", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Resume interrupted downloads at startup")
-                checked: backend.settings.autoResume
-                onToggled: backend.setSetting("autoResume", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Retry transient failures automatically")
-                checked: backend.settings.autoRetry !== undefined ? backend.settings.autoRetry : true
-                onToggled: backend.setSetting("autoRetry", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Extract archives automatically after download")
-                checked: backend.settings.extractAfterDownload || false
-                onToggled: backend.setSetting("extractAfterDownload", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Keep the system awake while downloading")
-                checked: backend.settings.inhibitSleep !== undefined ? backend.settings.inhibitSleep : true
-                onToggled: backend.setSetting("inhibitSleep", checked)
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 12
-                ColumnLayout {
+                spacing: 6
+                AppSwitch {
                     Layout.fillWidth: true
-                    spacing: 6
-                    Label { text: qsTr("Keep archived history (days, 0 = forever)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
-                    AppTextField {
+                    text: qsTr("Organize downloads into category subfolders")
+                    checked: backend.settings.organizeByCategory || false
+                    onToggled: backend.setSetting("organizeByCategory", checked)
+                }
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Ask where to save a browser download")
+                    checked: backend.settings.askWhereToSave
+                    onToggled: backend.setSetting("askWhereToSave", checked)
+                }
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Resume interrupted downloads at startup")
+                    checked: backend.settings.autoResume
+                    onToggled: backend.setSetting("autoResume", checked)
+                }
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Retry transient failures automatically")
+                    checked: backend.settings.autoRetry !== undefined ? backend.settings.autoRetry : true
+                    onToggled: backend.setSetting("autoRetry", checked)
+                }
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Extract archives automatically after download")
+                    checked: backend.settings.extractAfterDownload || false
+                    onToggled: backend.setSetting("extractAfterDownload", checked)
+                }
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Keep the system awake while downloading")
+                    checked: backend.settings.inhibitSleep !== undefined ? backend.settings.inhibitSleep : true
+                    onToggled: backend.setSetting("inhibitSleep", checked)
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 16
+                    AppSwitch {
+                        Layout.preferredWidth: 160
+                        Layout.alignment: Qt.AlignVCenter
+                        text: qsTr("Lane mode")
+                        checked: backend.settings.caronaMode || false
+                        onToggled: backend.setCaronaMode(checked)
+                    }
+                    Item { Layout.fillWidth: true }
+                    RowLayout {
+                        spacing: 10
+                        Layout.alignment: Qt.AlignVCenter
+                        Label {
+                            text: qsTr("Lane mode limit (KiB/s)")
+                            color: theme.muted
+                            font.pixelSize: Math.max(10, theme.textSize - 1)
+                            font.weight: Font.Medium
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        AppTextField {
+                            Layout.preferredWidth: 160
+                            compact: true
+                            text: Math.round((backend.settings.caronaLimit || 204800) / 1024)
+                            inputMethodHints: Qt.ImhDigitsOnly
+                            onEditingFinished: backend.setSetting("caronaLimit", Math.max(16, parseInt(text || "200") || 200) * 1024)
+                        }
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 16
+                    Label {
                         Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        text: qsTr("Keep archived history (days, 0 = forever)")
+                        color: theme.muted
+                        font.pixelSize: Math.max(10, theme.textSize - 1)
+                        font.weight: Font.Medium
+                    }
+                    AppTextField {
+                        Layout.preferredWidth: 120
                         compact: true
                         text: backend.settings.historyRetentionDays !== undefined ? backend.settings.historyRetentionDays : 0
                         inputMethodHints: Qt.ImhDigitsOnly
                         onEditingFinished: backend.setSetting("historyRetentionDays", Math.max(0, parseInt(text || "0") || 0))
                     }
                 }
-                ColumnLayout {
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                AppSwitch {
                     Layout.fillWidth: true
-                    spacing: 6
-                    Label { text: qsTr("Lane mode limit (KiB/s)"); color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 1); font.weight: Font.Medium }
-                    AppTextField {
-                        Layout.fillWidth: true
-                        compact: true
-                        text: Math.round((backend.settings.caronaLimit || 204800) / 1024)
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        onEditingFinished: backend.setSetting("caronaLimit", Math.max(16, parseInt(text || "200") || 200) * 1024)
-                    }
+                    text: qsTr("Watch the clipboard for direct file links")
+                    checked: backend.settings.clipboardWatch
+                    onToggled: backend.setSetting("clipboardWatch", checked)
                 }
-                ColumnLayout {
-                    Layout.preferredWidth: 200
-                    spacing: 4
-                    AppSwitch {
-                        Layout.fillWidth: true
-                        text: qsTr("Lane mode")
-                        checked: backend.settings.caronaMode || false
-                        onToggled: backend.setCaronaMode(checked)
-                    }
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Show a message when a download finishes")
+                    checked: backend.settings.notifyOnComplete
+                    onToggled: backend.setSetting("notifyOnComplete", checked)
                 }
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Watch the clipboard for direct file links")
-                checked: backend.settings.clipboardWatch
-                onToggled: backend.setSetting("clipboardWatch", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Show a message when a download finishes")
-                checked: backend.settings.notifyOnComplete
-                onToggled: backend.setSetting("notifyOnComplete", checked)
-            }
-            AppSwitch {
-                Layout.fillWidth: true
-                text: qsTr("Keep running in the system tray when closed")
-                checked: backend.settings.closeToTray !== false
-                onToggled: backend.setSetting("closeToTray", checked)
+                AppSwitch {
+                    Layout.fillWidth: true
+                    text: qsTr("Keep running in the system tray when closed")
+                    checked: backend.settings.closeToTray !== false
+                    onToggled: backend.setSetting("closeToTray", checked)
+                }
             }
             Item { Layout.fillHeight: true }
         }
@@ -382,12 +416,11 @@ AppDialog {
                         Label { Layout.fillWidth: true; text: qsTr("Connections per download"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.Medium }
                         Label { text: backend.settings.connections; color: theme.accent; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
                     }
-                    Slider {
+                    AppSlider {
                         Layout.fillWidth: true
                         from: 1; to: 16; stepSize: 1
                         value: backend.settings.connections
-                        Material.accent: theme.accent
-                        onMoved: backend.setSetting("connections", value)
+                        onMoved: function(v) { backend.setSetting("connections", Math.round(v)) }
                     }
                 }
                 ColumnLayout {
@@ -398,12 +431,11 @@ AppDialog {
                         Label { Layout.fillWidth: true; text: qsTr("Downloads at the same time"); color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.Medium }
                         Label { text: backend.settings.maxConcurrent; color: theme.accent; font.pixelSize: theme.textSize; font.weight: Font.DemiBold }
                     }
-                    Slider {
+                    AppSlider {
                         Layout.fillWidth: true
                         from: 1; to: 8; stepSize: 1
                         value: backend.settings.maxConcurrent
-                        Material.accent: theme.accent
-                        onMoved: backend.setSetting("maxConcurrent", value)
+                        onMoved: function(v) { backend.setSetting("maxConcurrent", Math.round(v)) }
                     }
                 }
             }
@@ -530,15 +562,18 @@ AppDialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 58
-                    radius: theme.radiusSm
-                    color: siteRulesArea.activeFocus ? theme.background : theme.surfaceRaised
+                    radius: theme.controlRadius
+                    color: siteRulesArea.activeFocus ? theme.background : theme.surfaceElevated
                     border.width: 1
-                    border.color: siteRulesArea.activeFocus ? theme.accent : theme.border
+                    border.color: siteRulesArea.activeFocus ? theme.accent : theme.borderSubtle
                     ScrollView {
                         anchors.fill: parent
                         anchors.margins: 7
+                        ScrollBar.vertical: AppScrollBar { id: siteRulesScroll }
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                         TextArea {
                             id: siteRulesArea
+                            rightPadding: siteRulesScroll.visible ? siteRulesScroll.width + 6 : 0
                             color: theme.foreground
                             placeholderText: "example.com 2 512 1"
                             placeholderTextColor: theme.muted
@@ -671,8 +706,8 @@ AppDialog {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 46
-                radius: theme.radiusSm
-                color: theme.surfaceRaised
+                radius: theme.panelRadius
+                color: theme.surfaceElevated
                 border.width: 1
                 border.color: theme.border
 
@@ -1029,8 +1064,8 @@ AppDialog {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 62
-                radius: theme.radiusSm
-                color: theme.surfaceRaised
+                radius: theme.panelRadius
+                color: theme.surfaceElevated
                 border.width: 1
                 border.color: backend.browserConnected
                               ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.45)
@@ -1183,15 +1218,18 @@ AppDialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 62
-                    radius: theme.radiusSm
-                    color: excludedArea.activeFocus ? theme.background : theme.surfaceRaised
+                    radius: theme.controlRadius
+                    color: excludedArea.activeFocus ? theme.background : theme.surfaceElevated
                     border.width: 1
-                    border.color: excludedArea.activeFocus ? theme.accent : theme.border
+                    border.color: excludedArea.activeFocus ? theme.accent : theme.borderSubtle
                     ScrollView {
                         anchors.fill: parent
                         anchors.margins: 7
+                        ScrollBar.vertical: AppScrollBar { id: excludedScroll }
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                         TextArea {
                             id: excludedArea
+                            rightPadding: excludedScroll.visible ? excludedScroll.width + 6 : 0
                             color: theme.foreground
                             placeholderText: "example.com\n*.bank.com"
                             placeholderTextColor: theme.muted

@@ -11,8 +11,8 @@ Rectangle {
 
     width: Math.min(maxWidth, contentRow.implicitWidth + 30)
     height: 36
-    radius: theme.radiusLg
-    color: theme.surfaceRaised
+    radius: theme.panelRadius
+    color: theme.surfaceElevated
     border.width: 1
     border.color: kind === "error" ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.65)
                 : kind === "success" ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.65)
@@ -22,7 +22,10 @@ Rectangle {
     anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
     y: (parent ? parent.height : 600) - height - 22
 
-    Behavior on opacity { NumberAnimation { duration: 140 } }
+    Behavior on opacity {
+        enabled: !theme.reducedMotion
+        NumberAnimation { duration: 140 }
+    }
 
     RowLayout {
         id: contentRow

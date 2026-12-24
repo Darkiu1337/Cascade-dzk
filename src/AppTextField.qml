@@ -77,7 +77,9 @@ TextField {
         Rectangle {
             anchors.fill: parent
             radius: 11
-            color: clearHover.hovered ? theme.surfaceHover : "transparent"
+            color: clearHover.hovered
+                   ? theme.surfaceHover
+                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
         }
 
         AppIcon {
@@ -101,12 +103,15 @@ TextField {
 
     background: Rectangle {
         anchors.fill: parent
-        radius: theme.radiusSm
-        color: field.activeFocus ? theme.background : theme.surfaceRaised
+        radius: theme.controlRadius
+        color: field.activeFocus ? theme.background : theme.surfaceElevated
         border.width: 1
         border.color: field.activeFocus
                       ? theme.accent
-                      : (fieldHover.hovered ? theme.borderStrong : theme.border)
-        Behavior on border.color { ColorAnimation { duration: 95 } }
+                      : (fieldHover.hovered ? theme.borderStrong : theme.borderSubtle)
+        Behavior on border.color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 95 }
+        }
     }
 }

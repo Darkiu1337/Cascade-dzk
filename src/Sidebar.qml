@@ -34,11 +34,11 @@ Rectangle {
             contentHeight: navColumn.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.vertical: AppScrollBar { id: sidebarScroll }
 
             ColumnLayout {
                 id: navColumn
-                width: parent.width
+                width: parent.width - (sidebarScroll.visible ? sidebarScroll.width + 2 : 0)
                 spacing: 2
 
                 Label {

@@ -31,7 +31,6 @@ Popup {
     x: Overlay.overlay ? Math.round((Overlay.overlay.width - width) / 2) : 0
     y: Overlay.overlay ? Math.round((Overlay.overlay.height - height) / 2) : 0
     width: Math.min((Overlay.overlay ? Overlay.overlay.width : 900) - 48, dialogWidth + 48)
-    Material.roundedScale: theme.radiusLg
     Overlay.modal: Rectangle { color: theme.scrim }
 
     enter: Transition {
@@ -45,7 +44,7 @@ Popup {
 
     background: Rectangle {
         color: theme.surface
-        radius: theme.radiusLg
+        radius: theme.panelRadius
         border.width: 1
         border.color: theme.borderStrong
         clip: true
@@ -135,7 +134,10 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: 60
             color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, theme.light ? 0.35 : 0.45)
-            radius: Math.max(0, theme.radiusLg - 1)
+            topLeftRadius: 0
+            topRightRadius: 0
+            bottomLeftRadius: Math.max(0, theme.panelRadius - 1)
+            bottomRightRadius: Math.max(0, theme.panelRadius - 1)
 
             RowLayout {
                 anchors.fill: parent

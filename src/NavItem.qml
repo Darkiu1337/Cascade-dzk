@@ -30,7 +30,7 @@ Item {
         anchors.rightMargin: 8
         anchors.topMargin: -1
         anchors.bottomMargin: -1
-        radius: theme.radiusSm + 1
+        radius: theme.controlRadius + 1
         color: "transparent"
         border.width: 2
         border.color: theme.accent
@@ -42,14 +42,17 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 8
         anchors.rightMargin: 8
-        radius: theme.radiusSm
+        radius: theme.controlRadius
         color: root.selected
-               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, hover.hovered ? 0.20 : 0.16)
                : hover.hovered ? theme.surfaceHover
-                               : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
+                               : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
         border.width: root.selected ? 1 : 0
         border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.38)
-        Behavior on color { ColorAnimation { duration: 60 } }
+        Behavior on color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 75 }
+        }
     }
 
     Rectangle {
@@ -94,13 +97,14 @@ Item {
             radius: 9
             color: root.selected
                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.22)
-                   : theme.surfaceRaised
+                   : theme.surfaceElevated
             Label {
                 id: countLabel
                 anchors.centerIn: parent
                 text: root.count
                 color: root.selected ? theme.accent : theme.muted
                 font.pixelSize: Math.max(10, theme.textSize - 2)
+                font.family: theme.monoFont
                 font.weight: Font.DemiBold
             }
         }

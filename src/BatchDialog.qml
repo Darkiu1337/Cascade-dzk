@@ -84,15 +84,18 @@ AppDialog {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 196
-            radius: theme.radiusSm
-            color: textArea.activeFocus ? theme.background : theme.surfaceRaised
+            radius: theme.controlRadius
+            color: textArea.activeFocus ? theme.background : theme.surfaceElevated
             border.width: 1
-            border.color: textArea.activeFocus ? theme.accent : theme.border
+            border.color: textArea.activeFocus ? theme.accent : theme.borderSubtle
             ScrollView {
                 anchors.fill: parent
                 anchors.margins: 8
+                ScrollBar.vertical: AppScrollBar { id: batchTextScroll }
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 TextArea {
                     id: textArea
+                    rightPadding: batchTextScroll.visible ? batchTextScroll.width + 6 : 0
                     placeholderText: "https://example.com/file.zip\nhttps://example.com/set[01-20].rar"
                     color: theme.foreground
                     placeholderTextColor: theme.muted
@@ -135,7 +138,7 @@ AppDialog {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 260
-            radius: theme.radiusSm
+            radius: theme.panelRadius
             color: theme.background
             border.width: 1
             border.color: theme.border
@@ -144,19 +147,22 @@ AppDialog {
                 anchors.fill: parent
                 anchors.margins: 4
                 clip: true
+                pixelAligned: true
                 model: items
                 spacing: 2
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: AppScrollBar {}
+                ScrollBar.vertical: AppScrollBar { id: batchListScroll }
                 delegate: Rectangle {
                     required property int index
                     required property string url
                     required property string fileName
                     required property bool selected
-                    width: ListView.view.width
+                    width: itemList.width - (batchListScroll.visible ? batchListScroll.width + 4 : 0)
                     height: 38
-                    radius: theme.radiusSm
-                    color: rowHover.hovered ? theme.surfaceHover : "transparent"
+                    radius: theme.controlRadius
+                    color: rowHover.hovered
+                           ? theme.surfaceHover
+                           : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
                     HoverHandler { id: rowHover }
                     RowLayout {
                         anchors.fill: parent

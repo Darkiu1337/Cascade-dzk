@@ -1,13 +1,14 @@
-# Maintainer: Cascade authors <dzk@localhost>
+# Maintainer: Darkiu1337 <88014739+Darkiu1337@users.noreply.github.com>
 pkgname=cascade
-pkgver=1.0.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Fast, native Qt Quick download manager with browser capture, video and torrent downloads"
 arch=('x86_64')
 url="https://github.com/Darkiu1337/Cascade-dzk"
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'curl' 'sqlite' 'libarchive' 'libtorrent-rasterbar' 'hicolor-icon-theme')
-makedepends=('cmake' 'pkgconf' 'boost' 'nodejs' 'npm')
+makedepends=('cmake' 'ninja' 'git' 'pkgconf' 'boost' 'nodejs' 'npm')
+checkdepends=('ttf-dejavu')
 optdepends=(
   'yt-dlp: video and audio downloads'
   'ffmpeg: merge video and audio streams'
@@ -25,25 +26,27 @@ post_remove() {
   update-desktop-database -q usr/share/applications 2>/dev/null || true
 }
 
-# Place a release archive with a top-level cascade-$pkgver/ directory next to
-# this PKGBUILD (see packaging/README.md). Replace the checksum with the
-# output of `sha256sum cascade-$pkgver.tar.gz`, or run `updpkgsums`.
-source=("cascade-$pkgver.tar.gz")
-sha256sums=('REPLACE_WITH_SHA256SUM')
+source=("git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
 
 build() {
-  cd "$srcdir/cascade-$pkgver"
-  cmake -S . -B build \
+  cd "$srcdir/$pkgname"
+  cmake -S . -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr
-  cmake --build build --target cascade cascade-native-host -j"$(nproc)"
+  cmake --build build --target cascade cascade-native-host cascade_tests
   if [ -f extension/package.json ]; then
     (cd extension && npm ci --silent && npm run build)
   fi
 }
 
+check() {
+  cd "$srcdir/$pkgname"
+  QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error
+}
+
 package() {
-  cd "$srcdir/cascade-$pkgver"
+  cd "$srcdir/$pkgname"
   DESTDIR="$pkgdir" cmake --install build
 
   # Idempotent fallback matching the top-level CMake install rules, kept so

@@ -214,7 +214,7 @@ AppDialog {
         visible: dialog.probing
         Layout.fillWidth: true
         Layout.preferredHeight: 46
-        radius: theme.radiusSm
+        radius: theme.panelRadius
         color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.08)
         border.width: 1
         border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.25)
@@ -241,8 +241,8 @@ AppDialog {
         Rectangle {
             Layout.preferredWidth: 112
             Layout.preferredHeight: 64
-            radius: theme.radiusSm
-            color: theme.surfaceRaised
+            radius: theme.controlRadius
+            color: theme.surfaceElevated
             border.width: 1
             border.color: theme.border
             clip: true
@@ -294,7 +294,7 @@ AppDialog {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 300
-        radius: theme.radiusSm
+        radius: theme.panelRadius
         color: theme.background
         border.width: 1
         border.color: theme.border
@@ -316,14 +316,15 @@ AppDialog {
             anchors.fill: parent
             anchors.margins: 5
             clip: true
+            pixelAligned: true
             model: dialog.entries
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.vertical: AppScrollBar { id: formatScroll }
             delegate: Item {
                 required property int index
                 required property var modelData
-                width: ListView.view.width
+                width: formatList.width - (formatScroll.visible ? formatScroll.width + 4 : 0)
                 height: modelData.header ? 28 : 38
                 Label {
                     visible: modelData.header
@@ -340,10 +341,11 @@ AppDialog {
                     visible: !modelData.header
                     anchors.fill: parent
                     anchors.margins: 1
-                    radius: theme.radiusSm
+                    radius: theme.controlRadius
                     color: dialog.selectedKey === modelData.key
                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
-                           : (rowHover.hovered ? theme.surfaceHover : "transparent")
+                           : (rowHover.hovered ? theme.surfaceHover
+                                               : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                     border.width: dialog.selectedKey === modelData.key ? 1 : 0
                     border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.40)
 
@@ -406,7 +408,7 @@ AppDialog {
         visible: dialog.errorText !== ""
         Layout.fillWidth: true
         implicitHeight: errRow.implicitHeight + 16
-        radius: theme.radiusSm
+        radius: theme.panelRadius
         color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.10)
         border.width: 1
         border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.35)

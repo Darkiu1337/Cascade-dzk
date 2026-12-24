@@ -22,6 +22,7 @@ Usage: ./install.sh [OPTIONS]
 Install Cascade for the current user (default), or remove it.
 
 Options:
+  --prefix <dir>  Install prefix (default: ~/.local, or $PREFIX)
   --autostart     Also create an XDG autostart entry running `cascade --background`
   --no-autostart  Remove any Cascade autostart entry instead of creating one
   --uninstall     Remove Cascade application files: binaries, desktop entry,
@@ -50,8 +51,8 @@ check_dependencies() {
   done
   if command -v pkg-config >/dev/null 2>&1; then
     pkg-config --exists libcurl 2>/dev/null || missing+=("libcurl (curl)")
-    if ! pkg-config --exists Qt6Core Qt6Quick Qt6QuickControls2 Qt6Sql 2>/dev/null; then
-      missing+=("Qt 6 development files (qt6-base, qt6-declarative)")
+    if ! pkg-config --exists Qt6Core Qt6Quick Qt6QuickControls2 Qt6Svg Qt6Sql 2>/dev/null; then
+      missing+=("Qt 6 development files (qt6-base, qt6-declarative, qt6-svg)")
     fi
   fi
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -167,6 +168,11 @@ autostart=0
 no_autostart=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --prefix)
+      [ "$#" -ge 2 ] || die "--prefix requires a directory argument"
+      prefix="$2"
+      shift
+      ;;
     --uninstall) mode=uninstall ;;
     --purge) purge=1 ;;
     --autostart) autostart=1 ;;
@@ -207,7 +213,11 @@ if [ "$mode" = "uninstall" ]; then
   fi
   for share_root in "${share_roots[@]}"; do
     remove_file "$share_root/applications/cascade.desktop"
-    remove_file "$share_root/icons/hicolor/scalable/apps/cascade.svg"
+    if [ -L "$share_root/icons/hicolor/scalable/apps/cascade.svg" ]; then
+      say "Preserving symlinked icon $share_root/icons/hicolor/scalable/apps/cascade.svg"
+    else
+      remove_file "$share_root/icons/hicolor/scalable/apps/cascade.svg"
+    fi
     remove_file "$share_root/licenses/cascade/LICENSE"
     remove_file "$share_root/metainfo/dev.cascade.Cascade.metainfo.xml"
     remove_file "$share_root/metainfo/cascade.metainfo.xml"
@@ -515,7 +525,17 @@ cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$root/build" -j"$(nproc)"
 
 say "Installing to $prefix"
+installed_icon="$prefix/share/icons/hicolor/scalable/apps/cascade.svg"
+saved_icon_symlink=""
+if [ -L "$installed_icon" ]; then
+  saved_icon_symlink="$(readlink "$installed_icon")"
+  rm -f -- "$installed_icon"
+fi
 cmake --install "$root/build" --prefix "$prefix" >/dev/null
+if [ -n "$saved_icon_symlink" ]; then
+  ln -sfn -- "$saved_icon_symlink" "$installed_icon"
+  say "Preserved symlinked icon $installed_icon -> $saved_icon_symlink"
+fi
 installed_desktop="$prefix/share/applications/cascade.desktop"
 if [ -f "$installed_desktop" ]; then
   python3 - "$installed_desktop" "$prefix/bin/cascade" <<'PY'

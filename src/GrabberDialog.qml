@@ -260,8 +260,8 @@ AppDialog {
         Layout.fillWidth: true
         Layout.preferredHeight: 38
         visible: backend.grabbing || results.count > 0 || pages > 0
-        radius: theme.radiusSm
-        color: theme.surfaceRaised
+        radius: theme.controlRadius
+        color: theme.surfaceElevated
         border.width: 1
         border.color: theme.border
         RowLayout {
@@ -316,18 +316,20 @@ AppDialog {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 240
-        radius: theme.radiusSm
+        radius: theme.panelRadius
         color: theme.background
         border.width: 1
         border.color: theme.border
         ListView {
+            id: grabList
             anchors.fill: parent
             anchors.margins: 4
             clip: true
+            pixelAligned: true
             model: results
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.vertical: AppScrollBar { id: grabListScroll }
             delegate: Rectangle {
                 required property int index
                 required property string url
@@ -339,11 +341,11 @@ AppDialog {
                                                       || fileName.toLowerCase().indexOf(filterField.text.trim().toLowerCase()) >= 0
                                                       || subFolder.toLowerCase().indexOf(filterField.text.trim().toLowerCase()) >= 0
                 visible: matchesFilter
-                width: ListView.view.width
+                width: grabList.width - (grabListScroll.visible ? grabListScroll.width + 4 : 0)
                 height: matchesFilter ? 40 : 0
-                radius: theme.radiusSm
+                radius: theme.controlRadius
                 color: rowHover.hovered ? theme.surfaceHover
-                                        : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
+                                        : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
                 HoverHandler { id: rowHover }
                 RowLayout {
                     visible: parent.matchesFilter
@@ -384,6 +386,7 @@ AppDialog {
                         text: Format.bytes(size)
                         color: theme.muted
                         font.pixelSize: Math.max(10, theme.textSize - 1)
+                        font.family: theme.monoFont
                         font.weight: Font.Medium
                     }
                 }

@@ -111,12 +111,17 @@ void Tray::updateMenuState() {
 void Tray::updateTooltip() {
     if (!m_tray || !m_backend)
         return;
+    QString tip;
     if (m_backend->activeCount() > 0) {
         const QString speed = m_backend->totalSpeed() > 0
                                   ? m_backend->humanSize(static_cast<qint64>(m_backend->totalSpeed())) + QStringLiteral("/s")
                                   : tr("connecting");
-        m_tray->setToolTip(QStringLiteral("Cascade · %1 (%2)").arg(speed).arg(m_backend->activeCount()));
+        tip = QStringLiteral("Cascade · %1 (%2)").arg(speed).arg(m_backend->activeCount());
     } else {
-        m_tray->setToolTip(QStringLiteral("Cascade"));
+        tip = QStringLiteral("Cascade");
     }
+    if (tip == m_lastTooltip)
+        return;
+    m_lastTooltip = tip;
+    m_tray->setToolTip(tip);
 }

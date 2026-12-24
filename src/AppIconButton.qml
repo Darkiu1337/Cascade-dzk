@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Crisp square icon button with centered glyph and hover elevation.
+// Crisp square icon button with centered glyph, flicker-free hover tint, and lazy tooltip.
 Item {
     id: control
     property string iconName: "sliders"
@@ -32,7 +32,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -2
-        radius: theme.radiusSm + 2
+        radius: theme.controlRadius + 2
         color: "transparent"
         border.width: 2
         border.color: theme.accent
@@ -42,21 +42,32 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: theme.radiusSm
+        radius: theme.controlRadius
         color: {
-            if (control.danger && hover.hovered)
-                return Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, tap.pressed ? 0.24 : 0.14)
+            if (control.danger)
+                return hover.hovered
+                       ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, tap.pressed ? 0.24 : 0.14)
+                       : Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0)
             if (control.active)
-                return Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
-            return tap.pressed ? theme.surfaceHover
-                               : (hover.hovered ? theme.surfaceRaised
-                                                : Qt.rgba(theme.surfaceRaised.r, theme.surfaceRaised.g, theme.surfaceRaised.b, 0))
+                return Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, hover.hovered ? 0.22 : 0.16)
+            return tap.pressed ? theme.ghostPressed
+                               : (hover.hovered ? theme.surfaceHover
+                                                : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
         }
         border.width: 1
         border.color: control.active
-                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
-                      : (hover.hovered && !control.danger ? theme.border : "transparent")
-        Behavior on color { ColorAnimation { duration: 60 } }
+                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                      : (hover.hovered && !control.danger
+                         ? theme.borderSubtle
+                         : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+        Behavior on color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 75 }
+        }
+        Behavior on border.color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 75 }
+        }
     }
 
     AppIcon {
@@ -75,13 +86,37 @@ Item {
     }
 
     TapHandler {
-        gesturePolicy: TapHandler.ReleaseWithinBounds
         id: tap
+        gesturePolicy: TapHandler.ReleaseWithinBounds
         enabled: control.enabled
         onTapped: control.clicked()
     }
 
-    ToolTip.visible: hover.hovered && control.tip !== ""
-    ToolTip.text: control.tip
-    ToolTip.delay: 400
+    Loader {
+        active: control.tip !== "" && hover.hovered && !tap.pressed
+        sourceComponent: ToolTip {
+            id: tipPopup
+            visible: true
+            delay: 450
+            y: control.height + 6
+            padding: 0
+            text: control.tip
+            contentItem: Text {
+                text: tipPopup.text
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.family: theme.uiFont
+                color: theme.foreground
+                leftPadding: 9
+                rightPadding: 9
+                topPadding: 5
+                bottomPadding: 5
+            }
+            background: Rectangle {
+                color: theme.surfaceElevated
+                border.width: 1
+                border.color: theme.borderStrong
+                radius: theme.controlRadius
+            }
+        }
+    }
 }

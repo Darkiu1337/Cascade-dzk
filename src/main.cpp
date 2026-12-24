@@ -24,6 +24,7 @@
 
 #include "backend.h"
 #include "clivalidation.h"
+#include "iconprovider.h"
 #include "theme.h"
 #include "translator.h"
 #include "tray.h"
@@ -211,7 +212,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("cascade");
     app.setApplicationDisplayName("Cascade");
     app.setOrganizationName("Cascade");
-    app.setApplicationVersion("1.1.1");
+    app.setApplicationVersion("1.2.0");
 
     if (version) {
         QTextStream(stdout) << "Cascade " << app.applicationVersion() << "\n";
@@ -265,10 +266,13 @@ int main(int argc, char *argv[]) {
         return response.trimmed();
     };
 
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    const bool screenshotMode = !shot.isEmpty();
+
     // A running copy takes over; hand it the message rather than starting a
     // second process over the same database, port and browser host.
     const QString serverName = Backend::instanceServerName();
-    {
+    if (!screenshotMode) {
         QLocalSocket socket;
         socket.connectToServer(serverName);
         if (socket.waitForConnected(250)) {
@@ -353,7 +357,19 @@ int main(int argc, char *argv[]) {
             return;
         QFont uiFont(theme.uiFont());
         uiFont.setPixelSize(theme.textSize());
+        uiFont.setStyleStrategy(QFont::PreferAntialias);
+        uiFont.setHintingPreference(QFont::PreferNoHinting);
         app.setFont(uiFont);
+    };
+    const auto opaqueHex = [](const QColor &fg, const QColor &bg) -> QString {
+        if (fg.alpha() >= 255)
+            return fg.name();
+        const double a = fg.alphaF();
+        return QColor::fromRgbF(
+            bg.redF() * (1.0 - a) + fg.redF() * a,
+            bg.greenF() * (1.0 - a) + fg.greenF() * a,
+            bg.blueF() * (1.0 - a) + fg.blueF() * a,
+            1.0).name();
     };
     const auto syncThemeTokens = [&]() {
         QVariantMap tokens;
@@ -361,10 +377,10 @@ int main(int argc, char *argv[]) {
         tokens.insert(QStringLiteral("bg"), theme.background().name());
         tokens.insert(QStringLiteral("sidebar"), theme.sidebar().name());
         tokens.insert(QStringLiteral("surface"), theme.surface().name());
-        tokens.insert(QStringLiteral("surfaceRaised"), theme.surfaceRaised().name());
-        tokens.insert(QStringLiteral("surfaceHover"), theme.surfaceHover().name());
-        tokens.insert(QStringLiteral("border"), theme.border().name());
-        tokens.insert(QStringLiteral("borderStrong"), theme.borderStrong().name());
+        tokens.insert(QStringLiteral("surfaceRaised"), theme.surfaceElevated().name());
+        tokens.insert(QStringLiteral("surfaceHover"), theme.surfaceElevatedHover().name());
+        tokens.insert(QStringLiteral("border"), opaqueHex(theme.borderSubtle(), theme.surface()));
+        tokens.insert(QStringLiteral("borderStrong"), opaqueHex(theme.borderStrong(), theme.surface()));
         tokens.insert(QStringLiteral("text"), theme.foreground().name());
         tokens.insert(QStringLiteral("muted"), theme.muted().name());
         tokens.insert(QStringLiteral("accent"), theme.accent().name());
@@ -390,8 +406,6 @@ int main(int argc, char *argv[]) {
         applyThemeFont();
     });
 
-    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
-    const bool screenshotMode = !shot.isEmpty();
     const bool offscreenMode = QGuiApplication::platformName() == QStringLiteral("offscreen");
 
     // The window and its QML engine are built only when someone needs to see
@@ -418,6 +432,7 @@ int main(int argc, char *argv[]) {
         if (engine)
             return window;
         engine = std::make_unique<QQmlApplicationEngine>();
+        engine->addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QObject::connect(&translator, &Translator::changed, engine.get(), &QQmlEngine::retranslate);
         engine->rootContext()->setContextProperty("translator", &translator);
         engine->rootContext()->setContextProperty("theme", &theme);
@@ -442,6 +457,7 @@ int main(int argc, char *argv[]) {
         if (promptEngine)
             return promptWindow;
         promptEngine = std::make_unique<QQmlApplicationEngine>();
+        promptEngine->addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QObject::connect(&translator, &Translator::changed, promptEngine.get(), &QQmlEngine::retranslate);
         promptEngine->rootContext()->setContextProperty("translator", &translator);
         promptEngine->rootContext()->setContextProperty("theme", &theme);
@@ -460,6 +476,7 @@ int main(int argc, char *argv[]) {
         if (duplicateEngine)
             return duplicateWindow;
         duplicateEngine = std::make_unique<QQmlApplicationEngine>();
+        duplicateEngine->addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QObject::connect(&translator, &Translator::changed, duplicateEngine.get(), &QQmlEngine::retranslate);
         duplicateEngine->rootContext()->setContextProperty("translator", &translator);
         duplicateEngine->rootContext()->setContextProperty("theme", &theme);

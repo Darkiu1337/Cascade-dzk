@@ -110,6 +110,15 @@ Item {
     function syncItem() {
         const it = item || emptyItem
         const vId = it.id || ""
+        if (!root.visible && root.itId === "" && vId === "")
+            return
+        if (vId !== root.currentItemId) {
+            root.currentItemId = vId
+            root.newUrl = ""
+            root.fileSelectionError = ""
+            if (typeof renewField !== "undefined")
+                renewField.text = ""
+        }
         if (itId !== vId) itId = vId
         const vStatus = it.status || ""
         if (itStatus !== vStatus) itStatus = vStatus
@@ -217,6 +226,7 @@ Item {
         if (!sameNumbers(itTorrentFileProgress, vFileProgress)) itTorrentFileProgress = vFileProgress
     }
     onItemChanged: syncItem()
+    onVisibleChanged: if (visible) syncItem()
     Component.onCompleted: syncItem()
 
     readonly property var segments: itSegments
@@ -284,11 +294,12 @@ Item {
         Layout.fillWidth: true
         spacing: 2
         Label { text: label; color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 2) }
-        Label { text: value; color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+        Label { text: value; color: theme.foreground; font.pixelSize: theme.textSize; font.family: theme.monoFont; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
     }
 
     Connections {
         target: backend
+        enabled: root.visible
         function onDetailChanged() {
             const detail = backend.detail
             const id = (detail && detail.id) ? detail.id : ""
@@ -319,11 +330,11 @@ Item {
         contentWidth: width
         contentHeight: content.implicitHeight + 24
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: AppScrollBar {}
+        ScrollBar.vertical: AppScrollBar { id: detailScroll }
 
         ColumnLayout {
             id: content
-            width: parent.width
+            width: parent.width - (detailScroll.visible ? detailScroll.width + 2 : 0)
             spacing: 0
 
             // Header
@@ -334,7 +345,7 @@ Item {
                 Rectangle {
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 40
-                    radius: theme.radiusSm
+                    radius: theme.controlRadius
                     color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.14)
                     border.width: 1
                     border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.3)
@@ -362,6 +373,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 6
                         Label {
+                            visible: root.itHost !== ""
                             text: root.itHost || ""
                             color: theme.muted
                             font.pixelSize: Math.max(10, theme.textSize - 1)
@@ -410,7 +422,7 @@ Item {
                     visible: root.itError !== ""
                     Layout.fillWidth: true
                     implicitHeight: errRow.implicitHeight + 20
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.10)
                     border.width: 1
                     border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.35)
@@ -446,7 +458,7 @@ Item {
                     visible: (root.failed || root.itStatus === "paused") && root.itId !== "" && root.itKind !== "torrent"
                     Layout.fillWidth: true
                     implicitHeight: renewCol.implicitHeight + 22
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -500,7 +512,7 @@ Item {
                     visible: root.hasSegments
                     Layout.fillWidth: true
                     implicitHeight: segCol.implicitHeight + 24
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -584,7 +596,7 @@ Item {
                     visible: root.hasGraph
                     Layout.fillWidth: true
                     implicitHeight: graphCol.implicitHeight + 24
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -609,6 +621,7 @@ Item {
                                 text: Format.speed(root.peakSpeed)
                                 color: theme.accent
                                 font.pixelSize: Math.max(10, theme.textSize - 2)
+                                font.family: theme.monoFont
                                 font.weight: Font.Medium
                             }
                         }
@@ -695,7 +708,7 @@ Item {
                     visible: root.isTorrent && root.itId !== ""
                     Layout.fillWidth: true
                     implicitHeight: torrentCol.implicitHeight + 24
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -812,7 +825,7 @@ Item {
                     visible: root.isTorrent && root.itId !== ""
                     Layout.fillWidth: true
                     implicitHeight: filesCol.implicitHeight + 24
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -897,7 +910,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Math.min(230, Math.max(48, filesListView.contentHeight + 2))
                                 visible: root.itTorrentFiles.length > 0
-                                radius: theme.radiusSm
+                                radius: theme.controlRadius
                                 color: theme.background
                                 border.width: 1
                                 border.color: theme.border
@@ -909,15 +922,16 @@ Item {
                                     anchors.fill: parent
                                     anchors.margins: 1
                                     clip: true
+                                    pixelAligned: true
                                     boundsBehavior: Flickable.StopAtBounds
-                                    ScrollBar.vertical: AppScrollBar {}
+                                    ScrollBar.vertical: AppScrollBar { id: filesScroll }
                                     model: root.itTorrentFiles
 
                                     delegate: Item {
                                         id: fileRow
                                         required property var modelData
                                         required property int index
-                                        width: filesListView.width
+                                        width: filesListView.width - (filesScroll.visible ? filesScroll.width + 4 : 0)
                                         height: fileRowLayout.implicitHeight + 8
 
                                         RowLayout {
@@ -956,6 +970,7 @@ Item {
                                                         text: Format.bytes(fileRow.modelData.size || 0)
                                                         color: theme.muted
                                                         font.pixelSize: Math.max(9, theme.textSize - 3)
+                                                        font.family: theme.monoFont
                                                     }
                                                     AppProgressBar {
                                                         Layout.fillWidth: true
@@ -969,6 +984,7 @@ Item {
                                                         text: Format.percent(root.itTorrentFileProgress[fileRow.index] || 0)
                                                         color: theme.muted
                                                         font.pixelSize: Math.max(9, theme.textSize - 3)
+                                                        font.family: theme.monoFont
                                                     }
                                                 }
                                             }
@@ -993,7 +1009,7 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: metricsGrid.implicitHeight + 24
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1009,29 +1025,34 @@ Item {
                         component Metric: ColumnLayout {
                             property string label
                             property string value
+                            property bool mono: false
                             Layout.fillWidth: true
                             spacing: 2
                             Label { text: label; color: theme.muted; font.pixelSize: Math.max(10, theme.textSize - 2) }
-                            Label { text: value; color: theme.foreground; font.pixelSize: theme.textSize; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Label { text: value; color: theme.foreground; font.pixelSize: theme.textSize; font.family: mono ? theme.monoFont : theme.uiFont; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
 
                         Metric {
                             label: qsTr("Size")
                             value: root.itSize > 0 ? Format.bytes(root.itSize) : "—"
+                            mono: true
                         }
                         Metric {
                             label: root.completed ? qsTr("Category") : qsTr("Downloaded")
                             value: root.completed ? (root.itCategory || "—") : Format.bytes(root.itReceived)
+                            mono: !root.completed
                         }
                         Metric {
                             visible: root.active
                             label: qsTr("Speed")
                             value: root.itSpeed > 0 ? Format.speed(root.itSpeed) : "—"
+                            mono: true
                         }
                         Metric {
                             visible: root.active
                             label: qsTr("Time left")
                             value: root.itEta >= 0 ? Format.eta(root.itEta) : "—"
+                            mono: true
                         }
                         Metric {
                             label: qsTr("Added")
@@ -1057,7 +1078,7 @@ Item {
                              || (root.completed && root.isArchive)
                     Layout.fillWidth: true
                     implicitHeight: verifyCol.implicitHeight + 22
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1149,7 +1170,7 @@ Item {
                     enabled: !root.itRemoving
                     Layout.fillWidth: true
                     implicitHeight: ctrlCol.implicitHeight + 20
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1182,6 +1203,7 @@ Item {
                                 text: root.itConnections || 1
                                 color: theme.foreground
                                 font.pixelSize: theme.textSize
+                                font.family: theme.monoFont
                                 font.weight: Font.DemiBold
                             }
                             AppIconButton {
@@ -1269,7 +1291,7 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: pathCol.implicitHeight + 22
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border

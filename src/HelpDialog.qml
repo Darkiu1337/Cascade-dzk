@@ -34,8 +34,8 @@ AppDialog {
         property string label
         implicitWidth: Math.max(28, keyLabel.implicitWidth + 14)
         implicitHeight: 24
-        radius: theme.radiusSm
-        color: theme.surfaceRaised
+        radius: theme.controlRadius
+        color: theme.surfaceElevated
         border.width: 1
         border.color: theme.borderStrong
         Label {

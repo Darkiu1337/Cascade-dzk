@@ -794,45 +794,84 @@ void Backend::initialize() {
                     if (!record || record->kind != QStringLiteral("torrent") || m_removingIds.contains(id))
                         return;
                     if (stats.value(QStringLiteral("filesProgressOnly")).toBool()) {
-                        if (stats.contains(QStringLiteral("filesProgress")))
-                            m_torrentFileProgress.insert(id, stats.value(QStringLiteral("filesProgress")).toList());
+                        if (stats.contains(QStringLiteral("filesProgress"))) {
+                            const QVariantList nextFiles = stats.value(QStringLiteral("filesProgress")).toList();
+                            if (m_torrentFileProgress.value(id) == nextFiles)
+                                return;
+                            m_torrentFileProgress.insert(id, nextFiles);
+                        }
                         if (id == m_selected)
                             updateDetail();
                         return;
                     }
                     const qint64 nextSize = static_cast<qint64>(stats.value(QStringLiteral("size")).toDouble());
+                    const qint64 resolvedSize = nextSize > 0 ? nextSize : record->size;
                     const qint64 received = static_cast<qint64>(stats.value(QStringLiteral("received")).toDouble());
                     const double downloadRate = stats.value(QStringLiteral("downloadRate")).toDouble();
+                    const double uploadRate = stats.value(QStringLiteral("uploadRate")).toDouble();
+                    const int peers = stats.value(QStringLiteral("peers")).toInt();
+                    const int seeds = stats.value(QStringLiteral("seeds")).toInt();
+                    const qint64 uploaded = static_cast<qint64>(stats.value(QStringLiteral("uploaded")).toDouble());
+                    const qint64 downloaded = static_cast<qint64>(stats.value(QStringLiteral("downloaded")).toDouble());
+                    const qint64 seedSeconds = static_cast<qint64>(stats.value(QStringLiteral("seedSeconds")).toDouble());
+                    const double ratio = stats.value(QStringLiteral("ratio")).toDouble();
+                    const QString tracker = stats.value(QStringLiteral("tracker")).toString();
+                    const int trackerCount = stats.value(QStringLiteral("trackerCount")).toInt();
+                    const qint64 eta = stats.contains(QStringLiteral("eta"))
+                                           ? static_cast<qint64>(stats.value(QStringLiteral("eta")).toDouble())
+                                           : -1;
+                    const bool hasFilesProgress = stats.contains(QStringLiteral("filesProgress"));
+                    const QVariantList nextFilesProgress = hasFilesProgress
+                                                               ? stats.value(QStringLiteral("filesProgress")).toList()
+                                                               : QVariantList();
+                    const bool filesChanged = hasFilesProgress && (m_torrentFileProgress.value(id) != nextFilesProgress);
+                    const bool speedChangedNow = !qFuzzyCompare(record->speed + 1.0, downloadRate + 1.0);
+                    const bool uploadRateChanged = !qFuzzyCompare(record->torrentUploadRate + 1.0, uploadRate + 1.0);
+                    const bool ratioChanged = !qFuzzyCompare(record->torrentRatio + 1.0, ratio + 1.0);
+                    const bool fieldsChanged = resolvedSize != record->size
+                                               || received != record->received
+                                               || speedChangedNow
+                                               || uploadRateChanged
+                                               || peers != record->torrentPeers
+                                               || seeds != record->torrentSeeds
+                                               || uploaded != record->torrentUploaded
+                                               || downloaded != record->torrentDownloaded
+                                               || seedSeconds != record->torrentSeedSeconds
+                                               || ratioChanged
+                                               || tracker != record->torrentTracker
+                                               || trackerCount != record->torrentTrackerCount
+                                               || eta != record->eta
+                                               || filesChanged;
                     const bool statusDownloading = record->status == QStringLiteral("downloading");
+                    if (!fieldsChanged && (!statusDownloading || downloadRate <= 0.0))
+                        return;
                     if (statusDownloading) {
                         record->speedHistory.append(downloadRate);
                         while (record->speedHistory.size() > 80)
                             record->speedHistory.removeFirst();
                     }
-                    if (nextSize > 0)
-                        record->size = nextSize;
+                    record->size = resolvedSize;
                     record->received = received;
                     record->speed = downloadRate;
-                    record->torrentUploadRate = stats.value(QStringLiteral("uploadRate")).toDouble();
-                    record->torrentPeers = stats.value(QStringLiteral("peers")).toInt();
-                    record->torrentSeeds = stats.value(QStringLiteral("seeds")).toInt();
-                    record->torrentUploaded = static_cast<qint64>(stats.value(QStringLiteral("uploaded")).toDouble());
-                    record->torrentDownloaded = static_cast<qint64>(stats.value(QStringLiteral("downloaded")).toDouble());
-                    record->torrentSeedSeconds = static_cast<qint64>(stats.value(QStringLiteral("seedSeconds")).toDouble());
-                    record->torrentRatio = stats.value(QStringLiteral("ratio")).toDouble();
-                    record->torrentTracker = stats.value(QStringLiteral("tracker")).toString();
-                    record->torrentTrackerCount = stats.value(QStringLiteral("trackerCount")).toInt();
-                    record->eta = stats.contains(QStringLiteral("eta"))
-                                      ? static_cast<qint64>(stats.value(QStringLiteral("eta")).toDouble())
-                                      : -1;
-                    if (stats.contains(QStringLiteral("filesProgress")))
-                        m_torrentFileProgress.insert(id, stats.value(QStringLiteral("filesProgress")).toList());
+                    record->torrentUploadRate = uploadRate;
+                    record->torrentPeers = peers;
+                    record->torrentSeeds = seeds;
+                    record->torrentUploaded = uploaded;
+                    record->torrentDownloaded = downloaded;
+                    record->torrentSeedSeconds = seedSeconds;
+                    record->torrentRatio = ratio;
+                    record->torrentTracker = tracker;
+                    record->torrentTrackerCount = trackerCount;
+                    record->eta = eta;
+                    if (filesChanged)
+                        m_torrentFileProgress.insert(id, nextFilesProgress);
                     persistTorrentRecord(*record, false);
                     emitRow(id, {ReceivedRole, SizeRole, ProgressRole, SpeedRole, EtaRole,
                                  TorrentUploadRateRole, TorrentRatioRole, TorrentPeersRole,
                                  TorrentSeedsRole, TorrentUploadedRole, TorrentDownloadedRole,
                                  TorrentSeedSecondsRole, TorrentTrackerRole});
-                    emit speedChanged();
+                    if (speedChangedNow || uploadRateChanged)
+                        emit speedChanged();
                     if (id == m_selected)
                         updateDetail();
                 });

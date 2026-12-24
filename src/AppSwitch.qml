@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Slim pill toggle switch with Migaki's 85ms transition and optional description.
+// Tactile Rune-style pill toggle switch (36x20 pill, opaque unchecked track, hover border, centered 14x14 thumb).
 Item {
     id: control
     property string text: ""
@@ -35,7 +35,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -2
-        radius: theme.radiusSm + 2
+        radius: theme.controlRadius + 2
         color: "transparent"
         border.width: 2
         border.color: theme.accent
@@ -78,12 +78,21 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 radius: 10
-                color: control.checked ? control.accentColor : theme.surfaceRaised
+                color: control.checked
+                       ? control.accentColor
+                       : (swHover.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
                 border.width: 1
-                border.color: control.checked ? control.accentColor
-                              : (swHover.hovered ? theme.borderStrong : theme.border)
-                Behavior on color { ColorAnimation { duration: 85 } }
-                Behavior on border.color { ColorAnimation { duration: 85 } }
+                border.color: control.checked
+                              ? control.accentColor
+                              : (swHover.hovered ? theme.foreground : theme.borderStrong)
+                Behavior on color {
+                    enabled: !theme.reducedMotion
+                    ColorAnimation { duration: 110 }
+                }
+                Behavior on border.color {
+                    enabled: !theme.reducedMotion
+                    ColorAnimation { duration: 95 }
+                }
 
                 Rectangle {
                     width: 14
@@ -91,9 +100,17 @@ Item {
                     radius: 7
                     anchors.verticalCenter: parent.verticalCenter
                     x: control.checked ? parent.width - width - 3 : 3
-                    color: control.checked ? theme.accentForeground : theme.muted
-                    Behavior on x { NumberAnimation { duration: 85; easing.type: Easing.OutCubic } }
-                    Behavior on color { ColorAnimation { duration: 85 } }
+                    color: control.checked ? theme.accentForeground : theme.foreground
+                    border.width: control.checked ? 0 : 1
+                    border.color: Qt.rgba(0, 0, 0, 0.18)
+                    Behavior on x {
+                        enabled: !theme.reducedMotion
+                        NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
+                    }
+                    Behavior on color {
+                        enabled: !theme.reducedMotion
+                        ColorAnimation { duration: 110 }
+                    }
                 }
             }
         }

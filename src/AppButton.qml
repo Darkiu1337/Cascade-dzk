@@ -2,10 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Slim desktop button with crisp hover/press states and Migaki visual hierarchy.
-Item {
+// Tactile desktop button: canonical Rune spec (30px/26px height, 12px/9px pad, 6px radius),
+// 1px borders + top specular highlight on secondary, 0.97 press scale, keyboard-only
+// 1px focus ring (via AbstractButton.visualFocus), and lazy tooltip.
+AbstractButton {
     id: control
-    property string text: ""
     property bool primary: false
     property bool ghost: false
     property bool danger: false
@@ -13,113 +14,158 @@ Item {
     property string iconName: ""
     property string tip: ""
 
-    signal clicked()
+    readonly property bool iconOnly: control.text === "" && control.iconName !== ""
+    readonly property int hPad: control.small ? 9 : 12
+    readonly property color contentColor: {
+        if (control.danger) return theme.dangerForeground
+        if (control.primary) return theme.accentForeground
+        if (control.ghost) return control.hovered ? theme.foreground : theme.muted
+        return theme.foreground
+    }
 
-    implicitHeight: small ? 28 : 32
-    implicitWidth: Math.max(small ? 28 : 34, contentRow.implicitWidth + (small ? 20 : 26))
-    opacity: enabled ? 1.0 : 0.42
+    implicitHeight: control.small ? 26 : 30
+    implicitWidth: iconOnly
+                   ? implicitHeight
+                   : Math.max(implicitHeight, contentRow.implicitWidth + hPad * 2)
+    padding: 0
+    topPadding: 0
+    bottomPadding: 0
+    leftPadding: iconOnly ? 0 : hPad
+    rightPadding: iconOnly ? 0 : hPad
+    topInset: 0
+    bottomInset: 0
+    leftInset: 0
+    rightInset: 0
+    hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
     activeFocusOnTab: enabled
+    opacity: enabled ? 1.0 : 0.42
     Accessible.role: Accessible.Button
     Accessible.name: control.text !== "" ? control.text : control.tip
-    Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-            if (control.enabled)
-                control.clicked()
-            event.accepted = true
-        }
+
+    Keys.onReturnPressed: function(event) {
+        if (control.enabled)
+            control.clicked()
+        event.accepted = true
+    }
+    Keys.onEnterPressed: function(event) {
+        if (control.enabled)
+            control.clicked()
+        event.accepted = true
     }
 
-    Rectangle {
-        anchors.fill: parent
-        anchors.margins: -2
-        radius: theme.radiusSm + 2
-        color: "transparent"
-        border.width: 2
-        border.color: theme.accent
-        visible: control.activeFocus
-        z: 5
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        radius: theme.radiusSm
-        color: {
-            if (control.danger)
-                return tap.pressed ? Qt.darker(theme.danger, 1.12)
-                                   : (hover.hovered ? theme.dangerHover : theme.danger)
-            if (control.primary)
-                return tap.pressed ? Qt.darker(theme.accent, 1.12)
-                                   : (hover.hovered ? theme.accentHover : theme.accent)
-            if (control.ghost)
-                return tap.pressed ? theme.surfaceHover
-                                   : (hover.hovered ? theme.surfaceRaised
-                                                    : Qt.rgba(theme.surfaceRaised.r, theme.surfaceRaised.g, theme.surfaceRaised.b, 0))
-            return tap.pressed ? theme.surface
-                               : (hover.hovered ? theme.surfaceHover : theme.surfaceRaised)
-        }
-        border.width: (control.primary || control.danger || control.ghost) ? 0 : 1
-        border.color: hover.hovered ? theme.borderStrong : theme.border
-        Behavior on color { ColorAnimation { duration: 60 } }
-    }
-
-    RowLayout {
-        id: contentRow
-        anchors.centerIn: parent
-        spacing: 6
-        AppIcon {
-            visible: control.iconName !== ""
-            name: control.iconName
-            size: control.small ? 13 : 15
-            color: {
-                if (control.danger) {
-                    const c = theme.danger
-                    const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
-                              + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
-                              + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
-                    return lum > 0.179 ? "#050505" : "#ffffff"
-                }
-                if (control.primary) return theme.accentForeground
-                if (control.ghost) return hover.hovered ? theme.foreground : theme.muted
-                return theme.foreground
-            }
-            Layout.alignment: Qt.AlignVCenter
-        }
-        Label {
-            visible: control.text !== ""
-            text: control.text
-            color: {
-                if (control.danger) {
-                    const c = theme.danger
-                    const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
-                              + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
-                              + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
-                    return lum > 0.179 ? "#050505" : "#ffffff"
-                }
-                if (control.primary) return theme.accentForeground
-                if (control.ghost) return hover.hovered ? theme.foreground : theme.muted
-                return theme.foreground
-            }
-            font.pixelSize: Math.max(10, control.small ? theme.textSize - 1 : theme.textSize)
-            font.weight: (control.primary || control.danger) ? Font.DemiBold : Font.Medium
-            elide: Text.ElideRight
-            verticalAlignment: Text.AlignVCenter
-        }
+    scale: (!control.ghost && control.down && control.enabled) ? 0.97 : 1.0
+    Behavior on scale {
+        enabled: !theme.reducedMotion
+        NumberAnimation { duration: 70; easing.type: Easing.OutCubic }
     }
 
     HoverHandler {
-        id: hover
         enabled: control.enabled
         cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 
-    TapHandler {
-        gesturePolicy: TapHandler.ReleaseWithinBounds
-        id: tap
-        enabled: control.enabled
-        onTapped: control.clicked()
+    background: Rectangle {
+        radius: theme.controlRadius
+        color: {
+            if (control.danger)
+                return control.down ? Qt.darker(theme.danger, 1.12)
+                                    : (control.hovered ? theme.dangerHover : theme.danger)
+            if (control.primary)
+                return control.down ? Qt.darker(theme.accent, 1.12)
+                                    : (control.hovered ? theme.accentHover : theme.accent)
+            if (control.ghost)
+                return control.down ? theme.ghostPressed
+                                    : (control.hovered ? theme.surfaceHover
+                                                       : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+            return control.down ? theme.surfaceElevatedPressed
+                                : (control.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
+        }
+        border.width: control.ghost ? 0 : 1
+        border.color: {
+            if (control.danger) return theme.danger
+            if (control.primary) return theme.accent
+            if (control.ghost) return "transparent"
+            return control.hovered ? theme.borderStrong : theme.borderSubtle
+        }
+        Behavior on color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 85 }
+        }
+        Behavior on border.color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 85 }
+        }
+
+        // Keyboard-only subtle 1px focus ring (never triggered by click or forceActiveFocus)
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -2
+            radius: theme.controlRadius + 2
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.72)
+            visible: control.visualFocus
+            z: 5
+        }
     }
 
-    ToolTip.visible: control.tip !== "" && hover.hovered
-    ToolTip.delay: 400
-    ToolTip.text: control.tip
+    contentItem: Item {
+        RowLayout {
+            id: contentRow
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, Math.max(0, control.width - (control.iconOnly ? 0 : control.hPad * 2)))
+            spacing: control.small ? 5 : 6
+
+            AppIcon {
+                visible: control.iconName !== ""
+                name: control.iconName
+                size: control.small ? 13 : 14
+                color: control.contentColor
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            Label {
+                visible: control.text !== ""
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: control.text
+                color: control.contentColor
+                font.family: theme.uiFont
+                font.pixelSize: control.small ? 11 : 12
+                font.weight: (control.primary || control.danger) ? Font.DemiBold : Font.Medium
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+    }
+
+    Loader {
+        active: control.tip !== "" && control.hovered && !control.down
+        sourceComponent: ToolTip {
+            id: tipPopup
+            visible: true
+            delay: 450
+            y: control.height + 6
+            padding: 0
+            text: control.tip
+            contentItem: Text {
+                text: tipPopup.text
+                font.pixelSize: Math.max(10, theme.textSize - 1)
+                font.family: theme.uiFont
+                color: theme.foreground
+                leftPadding: 9
+                rightPadding: 9
+                topPadding: 5
+                bottomPadding: 5
+            }
+            background: Rectangle {
+                color: theme.surfaceElevated
+                border.width: 1
+                border.color: theme.borderStrong
+                radius: theme.controlRadius
+            }
+        }
+    }
 }

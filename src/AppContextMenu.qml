@@ -19,9 +19,11 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     enter: Transition {
+        enabled: !theme.reducedMotion
         NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 75; easing.type: Easing.OutCubic }
     }
     exit: Transition {
+        enabled: !theme.reducedMotion
         NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 50 }
     }
 
@@ -36,7 +38,7 @@ Popup {
     }
 
     background: Rectangle {
-        radius: Math.max(theme.radiusSm, Math.min(10, theme.radius))
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
         border.color: theme.borderStrong
@@ -75,15 +77,17 @@ Popup {
                 Rectangle {
                     visible: !row.isSep
                     anchors.fill: parent
-                    radius: theme.radiusSm
+                    radius: theme.controlRadius
                     color: {
                         if (!row.isEnabled)
-                            return "transparent"
-                        if (row.isDanger && itemHover.hovered)
-                            return Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.16)
+                            return Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
+                        if (row.isDanger)
+                            return itemHover.hovered
+                                   ? Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.16)
+                                   : Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0)
                         return itemHover.hovered
                                ? theme.surfaceHover
-                               : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
+                               : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
                     }
 
                     RowLayout {

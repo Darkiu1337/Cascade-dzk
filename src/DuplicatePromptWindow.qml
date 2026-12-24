@@ -79,9 +79,12 @@ ApplicationWindow {
     Rectangle {
         anchors.fill: parent
         color: theme.surface
+        border.width: 1
+        border.color: theme.borderStrong
 
         ColumnLayout {
             anchors.fill: parent
+            anchors.margins: 1
             spacing: 0
 
             // Compact draggable header
@@ -103,7 +106,7 @@ ApplicationWindow {
                     Rectangle {
                         Layout.preferredWidth: 26
                         Layout.preferredHeight: 26
-                        radius: theme.radiusSm
+                        radius: theme.controlRadius
                         color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.16)
                         AppIcon {
                             anchors.centerIn: parent
@@ -151,7 +154,7 @@ ApplicationWindow {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: summaryCol.implicitHeight + 22
-                    radius: theme.radiusSm
+                    radius: theme.panelRadius
                     color: theme.background
                     border.width: 1
                     border.color: theme.border

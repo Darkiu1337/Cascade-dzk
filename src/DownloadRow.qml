@@ -41,6 +41,7 @@ Item {
 
     signal removeRequested(string id)
     signal deleteFileRequested(string id, string name)
+    signal contextMenuRequested(var rowData, real px, real py)
 
     readonly property bool selected: backend.selectedId === downloadId
     readonly property bool active: status === "downloading" || status === "probing"
@@ -49,23 +50,34 @@ Item {
     readonly property bool completed: status === "completed"
     readonly property bool failed: status === "failed"
     readonly property bool isArchive: /\.(zip|7z|rar|tar|gz|tgz|xz|txz|bz2|tbz2|zst)$/i.test(fileName)
+    readonly property bool compactRow: width < 650
 
     width: ListView.view ? ListView.view.width : 800
     height: 62
+    clip: true
 
     Rectangle {
         anchors.fill: parent
-        anchors.leftMargin: 10
-        anchors.rightMargin: 10
-        radius: theme.radiusSm
-        color: root.selected ? theme.surface
-               : hover.hovered ? theme.surfaceHover
-                               : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0)
+        anchors.leftMargin: root.compactRow ? 6 : 10
+        anchors.rightMargin: root.compactRow ? 6 : 10
+        radius: theme.controlRadius
+        color: root.selected ? theme.surfaceElevated
+               : hover.hovered ? theme.surface
+                               : theme.background
         border.width: 1
         border.color: root.selected
                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.48)
-                      : (hover.hovered ? theme.border : "transparent")
-        Behavior on color { ColorAnimation { duration: 60 } }
+                      : (hover.hovered
+                         ? theme.borderSubtle
+                         : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+        Behavior on color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 75 }
+        }
+        Behavior on border.color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 75 }
+        }
     }
 
     Rectangle {
@@ -75,21 +87,21 @@ Item {
         radius: 1.5
         color: theme.accent
         anchors.left: parent.left
-        anchors.leftMargin: 10
+        anchors.leftMargin: root.compactRow ? 6 : 10
         anchors.verticalCenter: parent.verticalCenter
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 20
-        anchors.rightMargin: 16
-        spacing: 10
+        anchors.leftMargin: root.compactRow ? 14 : 20
+        anchors.rightMargin: root.compactRow ? 12 : 16
+        spacing: root.compactRow ? 8 : 10
 
         Rectangle {
             Layout.preferredWidth: 36
             Layout.preferredHeight: 36
             Layout.alignment: Qt.AlignVCenter
-            radius: theme.radiusSm
+            radius: theme.controlRadius
             color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.14)
             border.width: 1
             border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.28)
@@ -119,11 +131,12 @@ Item {
                 Layout.fillWidth: true
                 spacing: 5
                 Label {
+                    visible: root.host !== ""
                     text: root.host
                     color: theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 1)
                     elide: Text.ElideRight
-                    Layout.maximumWidth: 135
+                    Layout.maximumWidth: root.compactRow ? 96 : 135
                 }
                 Label {
                     text: "·"
@@ -144,7 +157,14 @@ Item {
                     Layout.fillWidth: true
                 }
                 Label {
-                    visible: root.packageName !== ""
+                    visible: root.compactRow && root.size > 0
+                    text: "· " + Format.bytes(root.size)
+                    color: theme.muted
+                    font.pixelSize: Math.max(9, theme.textSize - 2)
+                    font.family: theme.monoFont
+                }
+                Label {
+                    visible: !root.compactRow && root.packageName !== ""
                     text: "· " + root.packageName
                     color: theme.muted
                     font.pixelSize: Math.max(9, theme.textSize - 2)
@@ -162,17 +182,19 @@ Item {
         }
 
         Label {
+            visible: !root.compactRow
             Layout.preferredWidth: 62
             Layout.alignment: Qt.AlignVCenter
             horizontalAlignment: Text.AlignRight
             text: root.size > 0 ? Format.bytes(root.size) : "—"
             color: theme.muted
             font.pixelSize: Math.max(10, theme.textSize - 1)
+            font.family: theme.monoFont
         }
 
         ColumnLayout {
             Layout.fillWidth: false
-            Layout.preferredWidth: 128
+            Layout.preferredWidth: root.compactRow ? 92 : 128
             Layout.alignment: Qt.AlignVCenter
             spacing: 5
             AppProgressBar {
@@ -192,6 +214,7 @@ Item {
                           : root.status === "queued" ? qsTr("Waiting") : "")
                     color: theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.family: theme.monoFont
                 }
                 Item { Layout.fillWidth: true }
                 Label {
@@ -199,14 +222,15 @@ Item {
                     text: root.activeConnections + "×"
                     color: theme.accent
                     font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.family: theme.monoFont
                     font.weight: Font.DemiBold
                 }
             }
         }
 
-        // Speed / ETA / Completed checkmark — perfectly vertically centered
+        // Speed / ETA / Completed checkmark — fixed-height stack so live ticks never jitter
         Item {
-            Layout.preferredWidth: 86
+            Layout.preferredWidth: root.compactRow ? 76 : 86
             Layout.preferredHeight: 32
             Layout.alignment: Qt.AlignVCenter
 
@@ -227,20 +251,26 @@ Item {
                 spacing: 2
                 Label {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(14, theme.textSize + 2)
                     horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
                     text: root.speed > 0 ? Format.speed(root.speed) : ""
-                    visible: text !== ""
                     color: theme.foreground
                     font.pixelSize: Math.max(10, theme.textSize - 1)
+                    font.family: theme.monoFont
                     font.weight: Font.DemiBold
+                    elide: Text.ElideRight
                 }
                 Label {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(12, theme.textSize)
                     horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
                     text: root.eta >= 0 ? Format.eta(root.eta) : ""
-                    visible: text !== ""
                     color: theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.family: theme.monoFont
+                    elide: Text.ElideRight
                 }
             }
 
@@ -252,18 +282,26 @@ Item {
                 spacing: 2
                 Label {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(14, theme.textSize + 1)
                     horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
                     text: "↑ " + (root.torrentUploadRate > 0 ? Format.speed(root.torrentUploadRate) : "—")
                     color: theme.foreground
                     font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.family: theme.monoFont
                     font.weight: Font.DemiBold
+                    elide: Text.ElideRight
                 }
                 Label {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(12, theme.textSize)
                     horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
                     text: qsTr("Ratio") + " " + Number(root.torrentRatio || 0).toFixed(2)
                     color: theme.muted
                     font.pixelSize: Math.max(10, theme.textSize - 2)
+                    font.family: theme.monoFont
+                    elide: Text.ElideRight
                 }
             }
         }
@@ -306,56 +344,6 @@ Item {
 
     HoverHandler { id: hover }
 
-    AppContextMenu {
-        id: rowMenu
-        items: [
-            { text: qsTr("Open"), icon: "external", enabled: root.completed && !root.removing, action: function() { backend.openFile(root.downloadId) } },
-            { text: qsTr("Show in folder"), icon: "folder", enabled: !root.removing, action: function() { backend.revealFile(root.downloadId) } },
-            {
-                text: root.failed ? qsTr("Retry") : (root.status === "paused" || root.status === "queued") ? qsTr("Resume") : qsTr("Pause"),
-                icon: root.failed ? "refresh" : (root.status === "paused" || root.status === "queued") ? "play" : "pause",
-                enabled: !root.removing && (root.failed || !root.completed),
-                action: function() {
-                    if (root.failed)
-                        backend.resumeDownload(root.downloadId)
-                    else
-                        backend.toggleDownload(root.downloadId)
-                }
-            },
-            {
-                text: qsTr("Stop seeding"), icon: "stop",
-                enabled: root.seeding && !root.removing,
-                action: function() { backend.stopSeeding(root.downloadId) }
-            },
-            {
-                text: qsTr("Move up"), icon: "chevron-up",
-                enabled: !root.removing && !root.completed && !root.failed,
-                action: function() { backend.moveDownload(root.downloadId, -1) }
-            },
-            {
-                text: qsTr("Move down"), icon: "chevron-down",
-                enabled: !root.removing && !root.completed && !root.failed,
-                action: function() { backend.moveDownload(root.downloadId, 1) }
-            },
-            { text: qsTr("Restart from scratch"), icon: "refresh", enabled: !root.removing, action: function() { backend.restartDownload(root.downloadId) } },
-            {
-                text: qsTr("Verify checksum"), icon: "check",
-                enabled: !root.removing && root.completed && root.checksumStatus !== "none",
-                action: function() { backend.verifyDownload(root.downloadId) }
-            },
-            {
-                text: qsTr("Extract archive"), icon: "archive",
-                enabled: !root.removing && root.completed && root.isArchive && !root.extracted,
-                action: function() { backend.extractDownload(root.downloadId) }
-            },
-            { text: qsTr("Download again"), icon: "download", enabled: !root.removing && root.completed && root.kind !== "torrent", action: function() { backend.redownloadDownload(root.downloadId) } },
-            { separator: true },
-            { text: qsTr("Copy link"), icon: "link", enabled: !root.removing, action: function() { backend.copyText(root.url) } },
-            { text: qsTr("Remove from list"), icon: "close", enabled: !root.removing, action: function() { backend.removeDownload(root.downloadId, false) } },
-            { text: qsTr("Delete file…"), icon: "trash", danger: true, enabled: !root.archived && !root.removing, action: function() { root.deleteFileRequested(root.downloadId, root.fileName) } }
-        ]
-    }
-
     MouseArea {
         anchors.fill: parent
         z: -1
@@ -364,7 +352,22 @@ Item {
         propagateComposedEvents: true
         onClicked: function(mouse) {
             if (mouse.button === Qt.RightButton) {
-                rowMenu.openAt(mouse.x, mouse.y)
+                const pos = root.mapToItem(null, mouse.x, mouse.y)
+                root.contextMenuRequested({
+                    downloadId: root.downloadId,
+                    fileName: root.fileName,
+                    url: root.url,
+                    status: root.status,
+                    kind: root.kind,
+                    completed: root.completed,
+                    failed: root.failed,
+                    seeding: root.seeding,
+                    removing: root.removing,
+                    archived: root.archived,
+                    extracted: root.extracted,
+                    isArchive: root.isArchive,
+                    checksumStatus: root.checksumStatus
+                }, pos.x, pos.y)
                 return
             }
             backend.selectDownload(root.downloadId)

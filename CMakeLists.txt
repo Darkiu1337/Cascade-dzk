@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cascade LANGUAGES CXX)
+project(cascade VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickControls2 DBus Sql Test Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickControls2 Svg DBus Sql Test Concurrent)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 pkg_check_modules(ARCHIVE IMPORTED_TARGET libarchive)
@@ -24,7 +24,7 @@ list(REMOVE_ITEM cascade_sources
 add_library(cascade_core STATIC ${cascade_sources})
 target_include_directories(cascade_core PUBLIC src)
 target_link_libraries(cascade_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Sql Qt6::Concurrent
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::DBus Qt6::Sql Qt6::Concurrent
   PkgConfig::CURL)
 if(ARCHIVE_FOUND)
   target_link_libraries(cascade_core PUBLIC PkgConfig::ARCHIVE)

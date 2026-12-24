@@ -39,4 +39,5 @@ private:
     QAction *m_openFolderAction = nullptr;
     QAction *m_caronaAction = nullptr;
     QAction *m_quitAction = nullptr;
+    QString m_lastTooltip;
 };

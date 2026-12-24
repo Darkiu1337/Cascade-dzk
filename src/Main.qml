@@ -22,6 +22,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool narrowInspector: backend.selectedId !== "" && win.width < 1160
     readonly property bool compactHeader: win.width < 1040
+    readonly property bool compactColumns: downloadList.width < 650
     readonly property bool anyDialogOpen: addDialog.visible || helpDialog.visible
                                           || quitDialog.visible || deleteFileDialog.visible
                                           || (batchLoader.item ? batchLoader.item.visible : false)
@@ -96,6 +97,62 @@ ApplicationWindow {
         deleteFileDialog.open()
     }
 
+    function openRowContextMenu(row, px, py) {
+        if (!row || !row.downloadId)
+            return
+        const id = row.downloadId
+        rowContextMenu.items = [
+            { text: qsTr("Open"), icon: "external", enabled: row.completed && !row.removing, action: function() { backend.openFile(id) } },
+            { text: qsTr("Show in folder"), icon: "folder", enabled: !row.removing, action: function() { backend.revealFile(id) } },
+            {
+                text: row.failed ? qsTr("Retry") : (row.status === "paused" || row.status === "queued") ? qsTr("Resume") : qsTr("Pause"),
+                icon: row.failed ? "refresh" : (row.status === "paused" || row.status === "queued") ? "play" : "pause",
+                enabled: !row.removing && (row.failed || !row.completed),
+                action: function() {
+                    if (row.failed)
+                        backend.resumeDownload(id)
+                    else
+                        backend.toggleDownload(id)
+                }
+            },
+            {
+                text: qsTr("Stop seeding"), icon: "stop",
+                enabled: row.seeding && !row.removing,
+                action: function() { backend.stopSeeding(id) }
+            },
+            {
+                text: qsTr("Move up"), icon: "chevron-up",
+                enabled: !row.removing && !row.completed && !row.failed,
+                action: function() { backend.moveDownload(id, -1) }
+            },
+            {
+                text: qsTr("Move down"), icon: "chevron-down",
+                enabled: !row.removing && !row.completed && !row.failed,
+                action: function() { backend.moveDownload(id, 1) }
+            },
+            { text: qsTr("Restart from scratch"), icon: "refresh", enabled: !row.removing, action: function() { backend.restartDownload(id) } },
+            {
+                text: qsTr("Verify checksum"), icon: "check",
+                enabled: !row.removing && row.completed && row.checksumStatus !== "none",
+                action: function() { backend.verifyDownload(id) }
+            },
+            {
+                text: qsTr("Extract archive"), icon: "archive",
+                enabled: !row.removing && row.completed && row.isArchive && !row.extracted,
+                action: function() { backend.extractDownload(id) }
+            },
+            { text: qsTr("Download again"), icon: "download", enabled: !row.removing && row.completed && row.kind !== "torrent", action: function() { backend.redownloadDownload(id) } },
+            { separator: true },
+            { text: qsTr("Copy link"), icon: "link", enabled: !row.removing, action: function() { backend.copyText(row.url) } },
+            { text: qsTr("Remove from list"), icon: "close", enabled: !row.removing, action: function() { backend.removeDownload(id, false) } },
+            { text: qsTr("Delete file…"), icon: "trash", danger: true, enabled: !row.archived && !row.removing, action: function() { win.requestDeleteFile(id, row.fileName) } }
+        ]
+        const approxH = 13 * 32 + 12 + 12
+        const cx = Math.max(8, Math.min(px, win.width - rowContextMenu.width - 8))
+        const cy = Math.max(8, Math.min(py, win.height - approxH - 8))
+        rowContextMenu.openAt(cx, cy)
+    }
+
     function openAddDialog() {
         addDialog.openManual()
     }
@@ -150,6 +207,7 @@ ApplicationWindow {
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: win.openBatchManual() }
     Shortcut { sequence: "G"; enabled: !win.typing; onActivated: win.openGrabberManual() }
     Shortcut { sequence: ","; enabled: !win.typing; onActivated: win.openSettings("settings") }
+    Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: win.openSettings("settings") }
     Shortcut { sequence: "?"; enabled: !win.textInputFocused; onActivated: helpDialog.visible ? helpDialog.close() : helpDialog.open() }
     Shortcut { sequence: "Space"; enabled: !win.typing && backend.selectedId !== ""; onActivated: backend.toggleDownload(backend.selectedId) }
     Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: win.selectRelative(-1) }
@@ -236,6 +294,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 54
                         color: theme.sidebar
+                        clip: true
 
                         RowLayout {
                             anchors.fill: parent
@@ -338,6 +397,7 @@ ApplicationWindow {
                             Item {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 58
+                                clip: true
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: 18
@@ -405,6 +465,7 @@ ApplicationWindow {
                                 Layout.preferredHeight: 28
                                 visible: downloadList.count > 0
                                 color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.55)
+                                clip: true
 
                                 Rectangle {
                                     anchors.left: parent.left
@@ -423,19 +484,21 @@ ApplicationWindow {
 
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 20
-                                    anchors.rightMargin: 16
-                                    spacing: 10
+                                    anchors.leftMargin: win.compactColumns ? 14 : 20
+                                    anchors.rightMargin: (win.compactColumns ? 12 : 16) + (listScroll.visible ? listScroll.width + 2 : 0)
+                                    spacing: win.compactColumns ? 8 : 10
                                     Item { Layout.preferredWidth: 36; Layout.preferredHeight: 1 }
                                     Label {
                                         Layout.fillWidth: true; Layout.preferredWidth: 0
                                         text: qsTr("NAME") + (backend.sortKey === "name" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "name" ? theme.accent : theme.muted
                                         font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
                                         TapHandler { onTapped: win.sortBy("name") }
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
+                                        visible: !win.compactColumns
                                         Layout.preferredWidth: 62; horizontalAlignment: Text.AlignRight
                                         text: qsTr("SIZE") + (backend.sortKey === "size" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "size" ? theme.accent : theme.muted
@@ -444,15 +507,16 @@ ApplicationWindow {
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
-                                        Layout.preferredWidth: 128
+                                        Layout.preferredWidth: win.compactColumns ? 92 : 128
                                         text: qsTr("PROGRESS") + (backend.sortKey === "progress" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "progress" ? theme.accent : theme.muted
                                         font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
                                         TapHandler { onTapped: win.sortBy("progress") }
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     }
                                     Label {
-                                        Layout.preferredWidth: 86; horizontalAlignment: Text.AlignRight
+                                        Layout.preferredWidth: win.compactColumns ? 76 : 86; horizontalAlignment: Text.AlignRight
                                         text: qsTr("SPEED") + (backend.sortKey === "speed" ? (backend.sortDescending ? " ↓" : " ↑") : "")
                                         color: backend.sortKey === "speed" ? theme.accent : theme.muted
                                         font.pixelSize: Math.max(9, theme.textSize - 2); font.letterSpacing: 0.7; font.weight: Font.DemiBold
@@ -473,14 +537,17 @@ ApplicationWindow {
                                     anchors.topMargin: 6
                                     anchors.bottomMargin: 6
                                     clip: true
+                                    pixelAligned: true
                                     model: backend
                                     spacing: 4
                                     boundsBehavior: Flickable.StopAtBounds
-                                    ScrollBar.vertical: AppScrollBar {}
+                                    ScrollBar.vertical: AppScrollBar { id: listScroll }
                                     currentIndex: -1
                                     delegate: DownloadRow {
+                                        width: downloadList.width - (listScroll.visible ? listScroll.width + 2 : 0)
                                         onRemoveRequested: function(id) { backend.removeDownload(id, false) }
                                         onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
+                                        onContextMenuRequested: function(row, px, py) { win.openRowContextMenu(row, px, py) }
                                     }
                                     onCurrentIndexChanged: {
                                         if (currentIndex >= 0)
@@ -566,6 +633,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 32
                                 color: theme.sidebar
+                                clip: true
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -574,11 +642,15 @@ ApplicationWindow {
                                     spacing: 10
 
                                     Item {
-                                        implicitWidth: browserRow.implicitWidth + 8
+                                        Layout.preferredWidth: Math.min(browserRow.implicitWidth + 8, Math.max(96, win.width * 0.36))
+                                        Layout.minimumWidth: 60
+                                        Layout.maximumWidth: Math.max(96, win.width * 0.36)
                                         implicitHeight: 22
                                         RowLayout {
                                             id: browserRow
-                                            anchors.centerIn: parent
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 4
+                                            anchors.rightMargin: 4
                                             spacing: 6
                                             Rectangle {
                                                 Layout.preferredWidth: 7
@@ -587,11 +659,13 @@ ApplicationWindow {
                                                 color: backend.browserConnected ? theme.success : theme.muted
                                             }
                                             Label {
+                                                Layout.fillWidth: true
                                                 text: backend.browserConnected
                                                       ? qsTr("Browser connected%1").arg(backend.browserName !== "" ? " · " + backend.browserName : "")
                                                       : qsTr("Browser not connected")
                                                 color: browserFootHover.hovered ? theme.foreground : theme.muted
                                                 font.pixelSize: Math.max(10, theme.textSize - 1)
+                                                elide: Text.ElideRight
                                             }
                                         }
                                         HoverHandler {
@@ -603,7 +677,7 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    Item { Layout.fillWidth: true }
+                                    Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
 
                                     Label {
                                         visible: backend.scheduleBlocked
@@ -612,7 +686,7 @@ ApplicationWindow {
                                         font.pixelSize: Math.max(10, theme.textSize - 1)
                                         font.weight: Font.Medium
                                         elide: Text.ElideRight
-                                        Layout.maximumWidth: 220
+                                        Layout.maximumWidth: 200
                                     }
                                     Label {
                                         visible: backend.queuePaused
@@ -620,6 +694,8 @@ ApplicationWindow {
                                         color: theme.warning
                                         font.pixelSize: Math.max(10, theme.textSize - 1)
                                         font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: 130
                                     }
                                     Label {
                                         visible: {
@@ -635,13 +711,18 @@ ApplicationWindow {
                                               + (backend.settings.caronaMode ? " · " + qsTr("Lane mode") : "")
                                         color: theme.warning
                                         font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        font.family: theme.monoFont
                                         font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: 190
                                     }
                                     Label {
                                         text: backend.activeCount > 0 ? Format.speed(backend.totalSpeed) : ""
                                         color: theme.accent
                                         font.pixelSize: Math.max(10, theme.textSize - 1)
+                                        font.family: theme.monoFont
                                         font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
                                     }
                                 }
                             }
@@ -682,7 +763,7 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.topMargin: 57
+            anchors.topMargin: 55
             width: Math.min(390, parent.width - 24)
             visible: win.narrowInspector
             color: theme.sidebar
@@ -700,6 +781,7 @@ ApplicationWindow {
 
             DetailPane {
                 anchors.fill: parent
+                anchors.margins: 1
                 visible: win.narrowInspector
                 onCloseRequested: backend.selectDownload("")
                 onDeleteFileRequested: function(id, name) { win.requestDeleteFile(id, name) }
@@ -744,6 +826,11 @@ ApplicationWindow {
         }
 
         Toast { id: toast; z: 100 }
+    }
+
+    AppContextMenu {
+        id: rowContextMenu
+        parent: Overlay.overlay
     }
 
     AddDownloadDialog {

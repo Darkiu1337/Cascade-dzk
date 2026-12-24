@@ -45,7 +45,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -2
-        radius: theme.radiusSm + 2
+        radius: theme.controlRadius + 2
         color: "transparent"
         border.width: 2
         border.color: theme.accent
@@ -115,13 +115,16 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: theme.radiusSm
-        color: menuPopup.visible ? theme.surfaceHover
-               : (triggerHover.hovered ? theme.surfaceHover : theme.surfaceRaised)
+        radius: theme.controlRadius
+        color: menuPopup.visible ? theme.surfaceElevatedHover
+               : (triggerHover.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
         border.width: 1
         border.color: menuPopup.visible ? theme.accent
-                      : (triggerHover.hovered ? theme.borderStrong : theme.border)
-        Behavior on border.color { ColorAnimation { duration: 95 } }
+                      : (triggerHover.hovered ? theme.borderStrong : theme.borderSubtle)
+        Behavior on border.color {
+            enabled: !theme.reducedMotion
+            ColorAnimation { duration: 95 }
+        }
 
         RowLayout {
             anchors.fill: parent
@@ -143,7 +146,10 @@ Item {
                 size: 14
                 color: menuPopup.visible ? theme.accent : theme.muted
                 rotation: menuPopup.visible ? 180 : 0
-                Behavior on rotation { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                Behavior on rotation {
+                    enabled: !theme.reducedMotion
+                    NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
+                }
             }
         }
     }
@@ -176,14 +182,16 @@ Item {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         enter: Transition {
+            enabled: !theme.reducedMotion
             NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 85; easing.type: Easing.OutCubic }
         }
         exit: Transition {
+            enabled: !theme.reducedMotion
             NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 60 }
         }
 
         background: Rectangle {
-            radius: Math.max(theme.radiusSm, Math.min(10, theme.radius))
+            radius: theme.panelRadius
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
@@ -193,6 +201,7 @@ Item {
         contentItem: ListView {
             id: listView
             clip: true
+            pixelAligned: true
             model: root.model
             currentIndex: root.currentIndex
             spacing: 2
@@ -213,10 +222,10 @@ Item {
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: theme.radiusSm
+                    radius: theme.controlRadius
                     color: optRow.isCurrent
                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
-                           : (optHover.hovered ? theme.surfaceHover : Qt.rgba(theme.surfaceHover.r, theme.surfaceHover.g, theme.surfaceHover.b, 0))
+                           : (optHover.hovered ? theme.surfaceHover : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                     border.width: optRow.isCurrent ? 1 : 0
                     border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
 
